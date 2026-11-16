@@ -114,9 +114,18 @@ def _create(name: str, uid: int, gid: int) -> None:
     -K overrides UID_MIN/GID_MIN..MAX for this invocation only. Ubuntu's
     login.defs caps both at 60000, so without it useradd warns on every
     account (and, with --user-group, silently allocates the wrong gid).
+
+    Tolerates a group that already exists. That case is reachable and it used
+    to wedge the pool permanently: if groupadd succeeded and useradd then
+    failed (disk full, an interrupted run, a name collision), every retry
+    began with groupadd, which then failed with "group already exists" -- the
+    account could never be created again by this code path. Checking the
+    group first makes the operation resumable, which is the only useful
+    property for a step that touches two separate databases.
     """
-    _run(["groupadd", "--gid", str(gid),
-          "-K", f"GID_MIN={gid}", "-K", f"GID_MAX={POOL_UID_MAX}", name])
+    if not _group_exists(name):
+        _run(["groupadd", "--gid", str(gid),
+              "-K", f"GID_MIN={gid}", "-K", f"GID_MAX={POOL_UID_MAX}", name])
     _run(["useradd",
           "--no-create-home",
           "--shell", "/usr/sbin/nologin",
@@ -124,6 +133,15 @@ def _create(name: str, uid: int, gid: int) -> None:
           "--gid", str(gid),
           "-K", f"UID_MIN={uid}", "-K", f"UID_MAX={POOL_UID_MAX}",
           name])
+
+
+def _group_exists(name: str) -> bool:
+    try:
+        import grp
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
 
 
 def _run(argv: list[str]) -> None:
@@ -148,6 +166,19 @@ class UidPool:
     Thread-safe because the supervisor thread and the caller both touch the
     pool through spawn/teardown paths. Contention is nil (one borrow per
     spawn), so a plain Lock is the right size of machinery.
+
+    **Process-local.** Each process that imports unisolate gets its own free
+    list, so two processes will both hand out slot 0. That is a real
+    limitation and it is deliberate for v1: the pool tracks WHICH ACCOUNTS
+    EXIST (a machine-wide fact, and ensure_users reconciles it safely) and
+    WHICH ARE IN USE (a per-process fact). Making the second one machine-wide
+    would need cross-process locking, and unisolate has exactly one consumer
+    per host today: the sandbox daemon. If that ever stops being true, the
+    place to fix it is here, not in the callers.
+
+    Accounts left behind by a crashed process are handled separately: the
+    cgroup tree outlives the process, so sweep_orphans finds and kills
+    whatever is still running (架构设计.md §5.3).
     """
 
     def __init__(self) -> None:
