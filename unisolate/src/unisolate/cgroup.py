@@ -104,14 +104,43 @@ def _enable_controllers(path: str) -> None:
 # --- leaves ----------------------------------------------------------------
 
 
+def create_group(path: str) -> str:
+    """Make `path` a cgroup that can hold child cgroups with live limits.
+
+    For callers who want to own a tree of their own -- one cgroup per
+    evaluation, with a memory budget written on it and players underneath.
+    Creating the directory is not enough: a cgroup only gains its controller
+    files when its parent delegates them, so a plain mkdir produces a
+    directory whose memory.max does not exist and whose children inherit
+    nothing. That failure is silent until someone tries to write a limit.
+
+    Idempotent, and safe on a path that already exists.
+
+    Note the asymmetry with create_leaf, and it is not cosmetic: a GROUP
+    enables controllers so its children get them, a LEAF must not have any or
+    it cannot hold processes (EBUSY on cgroup.procs). This function is for the
+    middle of a tree. Do not use it on the cgroup that will hold a child.
+    """
+    os.makedirs(path, exist_ok=True)
+    _enable_chain(path)
+    _enable_controllers(path)
+    return path
+
+
 def create_leaf(parent: str, name: str) -> str:
     """Create `<parent>/<name>` as a limit-bearing leaf and return its path.
 
-    Two steps, in this order:
+    Three steps, in this order, and each is load-bearing:
 
-      1. enable controllers on `parent` -- the LEAF must not have any, or it
-         cannot hold the child (EBUSY on cgroup.procs)
-      2. mkdir the leaf
+      1. enable controllers on every ANCESTOR of parent, outermost first --
+         a cgroup only HAS a cgroup.subtree_control file if its own parent
+         enabled controllers, so a caller who made their own tree with mkdir
+         gets a parent that cannot delegate anything. Fixing the chain is
+         this function's job: a caller should not have to know that creating
+         a directory in cgroupfs is not enough.
+      2. enable controllers on `parent` itself -- the LEAF must not have any,
+         or it cannot hold the child (EBUSY on cgroup.procs)
+      3. mkdir the leaf
 
     Raises SpawnError(cgroup_exists) rather than reusing a name: a leftover
     leaf means a leftover process, and silently adopting it would hand the
@@ -121,6 +150,7 @@ def create_leaf(parent: str, name: str) -> str:
     if os.path.exists(leaf):
         raise SpawnError("cgroup_exists", leaf)
 
+    _enable_chain(parent)
     _enable_controllers(parent)
 
     try:
@@ -139,6 +169,38 @@ def create_leaf(parent: str, name: str) -> str:
             hint=f"enable controllers on {parent!r} first: echo '+cpu +memory +pids' > {parent}/cgroup.subtree_control",
         )
     return leaf
+
+
+def _enable_chain(path: str) -> None:
+    """Enable controllers on every ancestor of `path`, outermost first.
+
+    cgroupfs propagates controllers downward only one level at a time: a
+    directory gains its controller files when its PARENT writes them into
+    subtree_control, and passes them on only if it writes them itself. So a
+    four-level tree needs the switch flipped at four levels, in order, or the
+    bottom levels simply do not have the files.
+
+    Cheap and idempotent -- writing '+cpu' to a cgroup that already lists cpu
+    does nothing -- so this runs on every leaf creation rather than tracking
+    what has been done already.
+
+    Bounded at the mount point: /sys/fs/cgroup always has processes, and
+    `/` is not a cgroup. Walking up until the path stops changing avoids
+    depending on a hardcoded depth.
+    """
+    ancestors = []
+    cur = os.path.dirname(path.rstrip("/"))
+    while cur and cur != "/" and os.path.isdir(cur):
+        if not os.path.exists(os.path.join(cur, "cgroup.controllers")):
+            break                      # not inside cgroupfs any more
+        ancestors.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+    for ancestor in reversed(ancestors):
+        _enable_controllers(ancestor)
 
 
 def remove(leaf: str) -> bool:

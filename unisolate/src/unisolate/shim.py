@@ -32,8 +32,10 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import select
 import shutil
 import sys
+import time
 
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 
@@ -53,6 +55,15 @@ MASK_DIRS = ("/mnt", "/root", "/home", "/tmp", "/dev/shm")
 FIXED_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 EXIT_SETUP_FAILED = 90
+
+#: How long to wait for the parent to send the spec before giving up.
+#:
+#: Short on purpose. This process is root and -- until step 5 -- is in no
+#: cgroup, so NOTHING can kill it. A generous timeout would mean a root
+#: process parked for however long the caller is stuck, visible to nobody.
+#: A spec is a few megabytes at most and arrives in one or two reads over a
+#: pipe, so ten seconds is already far more than a healthy caller needs.
+SPEC_IDLE_TIMEOUT_S = 10.0
 
 
 class SetupFailure(Exception):
@@ -93,6 +104,9 @@ def main(argv: list[str]) -> int:
     # something unparseable, better to say so now than halfway through.
     try:
         spec = _read_spec(spec_fd)
+    except SetupFailure as e:
+        _report(error_fd, e.step, e.detail)
+        return EXIT_SETUP_FAILED
     except Exception as e:  # noqa: BLE001 -- report anything, never crash silently
         _report(error_fd, "read-spec", repr(e))
         return EXIT_SETUP_FAILED
@@ -268,14 +282,71 @@ def _mount(source, target: str, fstype, flags: int) -> None:
 
 
 def _read_spec(fd: int) -> dict:
-    """One JSON object, read to EOF. The parent closes its end afterwards."""
-    chunks = []
+    """One JSON object, read to EOF. The parent closes its end afterwards.
+
+    Bounded by an idle timeout rather than a total one: a large spec arrives
+    in several reads and each one may legitimately take a moment, but a gap
+    this long means the writer is gone.
+
+    The timeout exists because this process is root and, at the point this
+    runs, is not yet in a cgroup -- so nothing can kill it. If the caller dies
+    or hangs between starting us and closing the pipe, an unbounded read would
+    leave a root process parked forever with no supervisor and no limit.
+    Killing ourselves is strictly better: the caller's own cleanup handles a
+    dead child, and a dead child cannot be exploited.
+    """
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + SPEC_IDLE_TIMEOUT_S
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SetupFailure("read-spec", f"no spec data for {SPEC_IDLE_TIMEOUT_S}s")
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            raise SetupFailure("read-spec", f"no spec data for {SPEC_IDLE_TIMEOUT_S}s")
         chunk = os.read(fd, 65536)
         if not chunk:
             break
         chunks.append(chunk)
-    return json.loads(b"".join(chunks).decode())
+        deadline = time.monotonic() + SPEC_IDLE_TIMEOUT_S   # progress resets the clock
+    if not chunks:
+        raise SetupFailure("read-spec", "spec pipe was closed without any data")
+    try:
+        spec = json.loads(b"".join(chunks).decode())
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise SetupFailure("read-spec", f"spec is not valid JSON: {e}") from e
+    return _validate_spec(spec)
+
+
+def _validate_spec(spec) -> dict:
+    """Reject a malformed spec here, with the caller's mistake named.
+
+    Without this, a wrong type surfaces much later as an AttributeError from
+    somewhere inside the six steps, reported as "unexpected" -- which tells
+    the caller nothing about what they did wrong. Everything below is an
+    assumption the rest of the file makes; stating them once, up front, is
+    the difference between a fixable error and a stack trace.
+    """
+    if not isinstance(spec, dict):
+        raise SetupFailure("validate-spec", f"spec must be a JSON object, got {type(spec).__name__}")
+
+    files = spec.get("files", {})
+    if not isinstance(files, dict):
+        raise SetupFailure("validate-spec", f"spec.files must be an object, got {type(files).__name__}")
+    for name, content in files.items():
+        if not isinstance(name, str):
+            raise SetupFailure("validate-spec", f"spec.files keys must be strings, got {type(name).__name__}")
+        if not isinstance(content, str):
+            raise SetupFailure(
+                "validate-spec",
+                f"spec.files[{name!r}] must be a string, got {type(content).__name__}",
+            )
+
+    work_dir = spec.get("workDir", "/work")
+    if not isinstance(work_dir, str):
+        raise SetupFailure("validate-spec", f"spec.workDir must be a string, got {type(work_dir).__name__}")
+
+    return {"files": files, "workDir": work_dir}
 
 
 def _report(error_fd: int, step: str, detail: str) -> None:
