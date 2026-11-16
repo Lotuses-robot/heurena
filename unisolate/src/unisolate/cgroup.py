@@ -18,6 +18,7 @@ pooled or reused: every spawn gets a fresh leaf, every teardown removes it.
 from __future__ import annotations
 
 import os
+import time
 
 from .config import CGROUP_ROOT
 from .errors import SetupError, SpawnError
@@ -33,8 +34,14 @@ def _write(path: str, value: str) -> None:
 
 
 def _read(path: str) -> str:
+    """Read a cgroupfs file, without its trailing newline.
+
+    Every one of these files ends in a newline, and comparing '8\\n' against
+    '8' is a bug waiting to happen in every caller. Normalising here means
+    callers compare values, not formatting.
+    """
     with open(path) as f:
-        return f.read()
+        return f.read().strip()
 
 
 # --- the root --------------------------------------------------------------
@@ -134,33 +141,46 @@ def create_leaf(parent: str, name: str) -> str:
     return leaf
 
 
-def remove(leaf: str) -> None:
-    """Remove an empty leaf. Never raises: teardown runs in finally blocks.
+def remove(leaf: str) -> bool:
+    """Remove a leaf, returning whether it is gone.
 
-    A leaf that still holds processes cannot be removed, and that is fine --
-    kill() is the caller's job before teardown, and a failed rmdir leaves a
-    directory that the next spawn's cgroup_exists error will surface.
+    Does not raise: every call site is teardown, where an exception would
+    mask the real failure. But it reports, because a leaf left behind is a
+    real condition the caller may want to surface rather than assume away.
+
+    A populated cgroup cannot be removed (EBUSY). kill() waits for emptiness
+    by default so the usual sequence works; if this still fails, something is
+    still alive in there.
     """
     try:
         os.rmdir(leaf)
+        return True
+    except FileNotFoundError:
+        return True
     except OSError:
-        pass
+        return False
 
 
 # --- limits ----------------------------------------------------------------
 
 
-def apply_limits(leaf: str, *, mem_mb: int | None, cpu_ms: int | None,
-                 proc_limit: int | None) -> None:
-    """Write the limits this leaf enforces in the kernel.
+def apply_limits(leaf: str, *, mem_mb: int | None, proc_limit: int | None) -> None:
+    """Write the limits cgroupfs can enforce: memory and process count.
 
-    Only the kernel-enforced ones live here. The wall clock and the CPU
-    deadline are enforced by the supervisor (nothing in cgroupfs can stop a
-    process after N milliseconds of CPU), so they are NOT written here --
-    cpu_ms only sizes the swap-free memory headroom, see below.
+    Deliberately takes no CPU limit. `cpu.max` is a RATE quota (50% of a core)
+    and `cpu.weight` is a share, so neither expresses "after N milliseconds of
+    CPU, stop" -- that is a cumulative budget, and cgroupfs has no knob for it.
+    The supervisor polls cpu.stat and kills instead (架构设计.md §4.3). Passing
+    a cpu_ms argument here would suggest otherwise, so there is none.
 
-    mem_mb is required by spawn() and proc_limit is optional, but both are
-    accepted as None here so this function can also be used for inspection.
+    Deliberately does not touch memory.oom.group either. Its default (0) kills
+    the process that went over, which is the honest primitive: unisolate reports
+    what happened, and whether the caller wants to abort the whole evaluation in
+    response is the caller's policy. A budget that a child can blow is a
+    budgeting mistake one layer up, not something this layer should paper over.
+
+    Both parameters accept None, meaning "do not constrain", so this can also
+    be used to inspect a leaf without changing it.
     """
     if mem_mb is not None:
         _write_checked(os.path.join(leaf, "memory.max"), f"{mem_mb}M")
@@ -212,7 +232,7 @@ def read_mem_peak_kb(leaf: str) -> int | None:
     """
     for name in ("memory.peak", "memory.current"):
         try:
-            return int(_read(os.path.join(leaf, name)).strip()) // 1024
+            return int(_read(os.path.join(leaf, name))) // 1024
         except (OSError, ValueError):
             continue
     return None
@@ -238,28 +258,48 @@ def oom_killed(leaf: str) -> bool:
 # --- killing ---------------------------------------------------------------
 
 
-def kill(leaf: str) -> None:
+def kill(leaf: str, *, wait: bool = True, timeout_s: float = 2.0) -> bool:
     """Kill every process in this cgroup and all its descendants.
 
     One recursive write, no pid enumeration, so a child that forks during
     the kill still dies. Verified against a double-fork + setsid escapee
     (Step0 report §3). Falls back to signalling the listed pids on kernels
     older than 5.14, where cgroup.kill does not exist.
+
+    **The write is not synchronous.** Measured: cgroup.procs is still
+    populated immediately after the write and empties within ~50 ms. That
+    matters because rmdir on a populated cgroup fails with EBUSY, and
+    teardown would then leave the leaf behind. With wait=True (the default)
+    this blocks until the cgroup is empty or the timeout expires.
+
+    Returns True if the cgroup is empty afterwards. Callers that cannot
+    afford to block can pass wait=False and poll cgroup.procs themselves --
+    the spawn path does exactly that, since it has a supervisor thread that
+    would otherwise be blocked here.
     """
     kill_path = os.path.join(leaf, "cgroup.kill")
+    wrote = True
     try:
         _write(kill_path, "1")
-        return
     except OSError:
-        pass
+        wrote = False
+        import signal
 
-    import signal
+        for pid in procs(leaf):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
 
-    for pid in procs(leaf):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
+    if not wait:
+        return not procs(leaf)
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not procs(leaf):
+            return True
+        time.sleep(0.01)
+    return not procs(leaf)
 
 
 def procs(leaf: str) -> list[int]:
@@ -286,7 +326,9 @@ def sweep_orphans(root: str = CGROUP_ROOT) -> list[str]:
     their CPU deadline. Called once when unisolate first touches the tree.
 
     Only names starting with LEAF_PREFIX are touched. Returns the leaves that
-    were swept, for logging.
+    were killed AND removed -- a leaf that refuses to be removed (something
+    still alive in it) is left off the list, so the caller can tell the
+    difference between "cleaned" and "tried".
     """
     swept: list[str] = []
     try:
@@ -301,6 +343,6 @@ def sweep_orphans(root: str = CGROUP_ROOT) -> list[str]:
         if not os.path.isdir(leaf):
             continue
         kill(leaf)
-        remove(leaf)
-        swept.append(leaf)
+        if remove(leaf):
+            swept.append(leaf)
     return swept
