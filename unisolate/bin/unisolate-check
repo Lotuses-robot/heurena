@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""unisolate-check -- report whether this host can run unisolate.
+
+Read-only. Never creates, never repairs, never changes a setting. Everything
+it reports as missing has a stated remedy; running `sudo ./install.sh`
+fixes the install-shaped problems and nothing here fixes the rest.
+
+Exit code 0 if every check passed, 1 otherwise, so it can gate CI or a
+pre-flight script.
+
+The distinction from spawn's attitude: spawn assumes the host is fine and
+fails loudly if it is not. This is the tool that lets you find out why
+without a stack trace.
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from unisolate import config                      # noqa: E402
+from unisolate import cgroup                      # noqa: E402
+
+OK = "[ok]  "
+BAD = "[FAIL]"
+WARN = "[warn]"
+
+
+class Report:
+    def __init__(self) -> None:
+        self.failures: list[str] = []
+        self.warnings: list[str] = []
+
+    def ok(self, label: str, detail: str = "") -> None:
+        print(f"{OK} {label}" + (f"  ->  {detail}" if detail else ""))
+
+    def fail(self, label: str, detail: str = "", hint: str = "") -> None:
+        self.failures.append(label)
+        print(f"{BAD} {label}" + (f"  ->  {detail}" if detail else ""))
+        if hint:
+            print(f"        hint: {hint}")
+
+    def warn(self, label: str, detail: str = "") -> None:
+        self.warnings.append(label)
+        print(f"{WARN} {label}" + (f"  ->  {detail}" if detail else ""))
+
+
+# --- individual checks -----------------------------------------------------
+
+
+def check_root(r: Report) -> None:
+    if os.geteuid() == 0:
+        r.ok("root")
+    else:
+        r.fail("root", f"euid={os.geteuid()}",
+               "unisolate needs root: unshare, mount, cgroup and setuid all require it")
+
+
+def check_python(r: Report) -> None:
+    major, minor = sys.version_info[:2]
+    if (major, minor) >= (3, 10):
+        r.ok("python", f"{major}.{minor}.{sys.version_info[2]} (>= 3.10)")
+    else:
+        r.fail("python", f"{major}.{minor} is too old", "unisolate needs 3.10 or newer")
+
+
+def check_cgroup_v2(r: Report) -> None:
+    fstype_path = "/sys/fs/cgroup/cgroup.controllers"
+    if not os.path.exists(fstype_path):
+        r.fail("cgroup v2 mounted", "no /sys/fs/cgroup/cgroup.controllers",
+               "mount a cgroup2 filesystem; on WSL2 it is present by default")
+        return
+    with open(fstype_path) as f:
+        present = f.read().split()
+    missing = [c for c in cgroup.CONTROLLERS if c not in present]
+    if missing:
+        r.fail("cgroup v2 controllers", f"missing {', '.join(missing)}",
+               "enable them in the kernel command line, or use a kernel that has them")
+    else:
+        r.ok("cgroup v2 controllers", " ".join(present))
+
+
+def check_install_location(r: Report) -> None:
+    """The package must live on a native filesystem, never /mnt (9p).
+
+    Measured 22 ms vs 89 ms per spawn -- and this is paid on EVERY spawn,
+    because the shim is read from disk each time.
+    """
+    here = os.path.dirname(os.path.abspath(config.__file__))
+    if here.startswith("/mnt/"):
+        r.fail("installed on native filesystem", f"{here} is under /mnt (9p)",
+               "reinstall from a copy on the native filesystem: "
+               "cp -r <repo> ~/unisolate && sudo ~/unisolate/install.sh")
+    else:
+        r.ok("installed on native filesystem", here)
+
+
+def check_shim_trust(r: Report) -> None:
+    """The shim runs as root; nothing in the pool may be able to edit it.
+
+    This is the whole reason the package has to be root-owned: a pool uid
+    that can write the shim can run arbitrary code as root on the next spawn.
+    Checked as "no write bit for group or other" -- the pool accounts are in
+    neither root's group nor a group with write access.
+    """
+    from unisolate import uidpool
+
+    here = os.path.dirname(os.path.abspath(config.__file__))
+    st = os.stat(here)
+    mode = st.st_mode & 0o777
+    owner = pwd.getpwuid(st.st_uid).pw_name
+
+    if st.st_uid in {uid for _, uid, _ in uidpool.all_slots()}:
+        r.fail("package not owned by a pool uid", f"{here} is owned by {owner}")
+        return
+    if mode & 0o022:
+        r.fail("package not writable by group/other", f"{here} mode {oct(mode)}",
+               "sudo chown -R root:root <pkg> && sudo chmod -R go-w <pkg>")
+        return
+    r.ok("package safe from pool uids", f"{owner}, mode {oct(mode)}")
+
+
+def check_pool(r: Report) -> None:
+    from unisolate import uidpool
+
+    present, wrong = [], []
+    for name, uid, gid in uidpool.all_slots():
+        try:
+            entry = pwd.getpwnam(name)
+        except KeyError:
+            present.append((name, None))
+            continue
+        if entry.pw_uid == uid and entry.pw_gid == gid:
+            present.append((name, True))
+        else:
+            wrong.append(f"{name}={entry.pw_uid}:{entry.pw_gid} (want {uid}:{gid})")
+
+    good = sum(1 for _, state in present if state is True)
+    total = config.POOL_SIZE
+
+    if wrong:
+        r.fail("uid pool", f"wrong uid/gid on {', '.join(wrong[:3])}",
+               "another account is using this range; free it or set UNISOLATE_POOL_UID_BASE")
+    elif good == total:
+        r.ok("uid pool", f"{good}/{total}  ({uidpool.slot_name(0)}..{uidpool.slot_name(total - 1)})")
+    else:
+        # Not a failure: spawn creates them on first use.
+        r.warn("uid pool", f"{good}/{total} present; the rest are created on first spawn")
+
+
+def check_workdir(r: Report) -> None:
+    path = config.WORK_DIR
+    if not os.path.isdir(path):
+        r.warn(path, "missing; created on first spawn")
+        return
+    st = os.stat(path)
+    owner = pwd.getpwuid(st.st_uid).pw_name
+    r.ok(path, f"mode {oct(st.st_mode & 0o777)}, {owner}:{st.st_gid}")
+
+
+def check_cgroup_root(r: Report) -> None:
+    root = config.CGROUP_ROOT
+    if not os.path.isdir(root):
+        r.warn(root, "missing; created on first spawn (cgroupfs does not survive a reboot)")
+        return
+    leaves = [n for n in os.listdir(root) if n.startswith(cgroup.LEAF_PREFIX)]
+    if leaves:
+        r.warn(root, f"exists with {len(leaves)} leftover leaf/leaves (swept on first spawn)")
+    else:
+        r.ok(root, "ready")
+
+
+def check_smoke(r: Report) -> bool:
+    """End-to-end: run one real shim and verify what the child sees.
+
+    This is the only check that exercises the six steps; everything above
+    inspects preconditions. Kept last because it needs all of them.
+    """
+    from unisolate import uidpool
+
+    missing = [n for n, u, g in uidpool.all_slots() if not _exists(n)]
+    if missing:
+        r.warn("smoke test", f"skipped, {len(missing)} pool accounts missing "
+                             f"(the first spawn creates them)")
+        return False
+    if not os.path.isdir(config.WORK_DIR):
+        r.warn("smoke test", f"skipped, {config.WORK_DIR} missing")
+        return False
+    if not os.path.isdir(config.CGROUP_ROOT):
+        r.warn("smoke test", f"skipped, {config.CGROUP_ROOT} missing")
+        return False
+
+    name, uid, gid = uidpool.all_slots()[0]
+    leaf = os.path.join(config.CGROUP_ROOT, cgroup.LEAF_PREFIX + "smoke")
+    if os.path.isdir(leaf):
+        cgroup.kill(leaf)
+        cgroup.remove(leaf)
+
+    probe = (
+        "import json, os\n"
+        "print(json.dumps({'uid': os.getuid(), 'cwd': os.getcwd(),\n"
+        "                  'mnt': os.listdir('/mnt'), 'work': sorted(os.listdir('/work')),\n"
+        "                  'env': sorted(os.environ)}))\n"
+    )
+    try:
+        cgroup.ensure_root()
+        leaf = cgroup.create_leaf(config.CGROUP_ROOT, cgroup.LEAF_PREFIX + "smoke")
+        completed = _run_shim(leaf, uid, gid, {"main.py": probe},
+                              ["python3", "-u", "-I", "main.py"])
+    except Exception as e:  # noqa: BLE001 -- a failed smoke test is a report, not a crash
+        r.fail("smoke: six-step setup", repr(e),
+               "check the order: unshare, mount, mask, write, cgroup, setuid, exec")
+        return False
+    finally:
+        if os.path.isdir(leaf):
+            cgroup.kill(leaf)
+            cgroup.remove(leaf)
+
+    import json
+
+    if completed.returncode != 0:
+        lines = completed.stderr.decode(errors="replace").strip().splitlines()
+        r.fail("smoke: shim exits cleanly",
+               f"exit {completed.returncode}: {lines[-1] if lines else '(no output)'}")
+        return False
+
+    try:
+        info = json.loads(completed.stdout.decode().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        r.fail("smoke: child output", completed.stdout.decode(errors="replace")[:200])
+        return False
+
+    problems = []
+    if info["uid"] != uid:
+        problems.append(f"uid={info['uid']} want {uid}")
+    if info["cwd"] != config.WORK_DIR:
+        problems.append(f"cwd={info['cwd']} want {config.WORK_DIR}")
+    if info["mnt"]:
+        problems.append(f"/mnt not masked: {info['mnt']}")
+    if info["work"] != ["main.py"]:
+        problems.append(f"/work contains {info['work']}")
+    if set(info["env"]) != {"PATH", "LANG", "HOME", "TMPDIR"}:
+        problems.append(f"env leaked: {info['env']}")
+
+    if problems:
+        r.fail("smoke: child sees the right world", "; ".join(problems))
+        return False
+
+    r.ok("smoke: child sees the right world",
+         f"uid={uid}, cwd={config.WORK_DIR}, /mnt masked, env exactly 4 vars")
+    return True
+
+
+def _exists(name: str) -> bool:
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def _run_shim(leaf: str, uid: int, gid: int, files: dict, command: list[str]):
+    """Start shim.py with the spec on a pipe. Mirrors what spawn() will do.
+
+    The shim reports setup failures on a dedicated fd, so anything it writes
+    there is appended to stderr for the caller to see -- the shim's own exit
+    code says only "setup failed", never which step.
+    """
+    spec_r, spec_w = os.pipe()
+    err_r, err_w = os.pipe()
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-S", "-B", config.SHIM_PATH,
+             str(spec_r), str(err_w), str(uid), str(gid), leaf, "--"] + command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pass_fds=(spec_r, err_w),
+            close_fds=True,
+        )
+    finally:
+        os.close(spec_r)
+        os.close(err_w)      # parent's copy; the shim holds the only writer
+
+    import json
+
+    os.write(spec_w, json.dumps({"files": files, "workDir": config.WORK_DIR}).encode())
+    os.close(spec_w)
+
+    setup_error = b""
+    try:
+        setup_error = os.read(err_r, 65536)
+    except OSError:
+        pass
+    finally:
+        os.close(err_r)
+
+    out, err = proc.communicate(timeout=60)
+    if setup_error:
+        err = err + b"\n  setup: " + setup_error.strip()
+
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+# --- main ------------------------------------------------------------------
+
+
+def main() -> int:
+    print("unisolate-check\n" + "=" * 60)
+
+    r = Report()
+    check_root(r)
+    check_python(r)
+    check_cgroup_v2(r)
+    check_install_location(r)
+    check_shim_trust(r)
+    check_pool(r)
+    check_workdir(r)
+    check_cgroup_root(r)
+    check_smoke(r)
+
+    print("=" * 60)
+    if r.failures:
+        print(f"FAILED: {len(r.failures)} check(s) failed")
+        return 1
+    if r.warnings:
+        print(f"OK with {len(r.warnings)} warning(s) -- first spawn will create what is missing")
+    else:
+        print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

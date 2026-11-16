@@ -1,0 +1,306 @@
+"""cgroup v2 plumbing: create the tree, set limits, kill, read usage.
+
+Two facts drive almost every line here, both measured (Step0-实测报告.md):
+
+1. **A cgroup whose subtree_control is non-empty cannot hold processes.**
+   Writing a pid into it gives EBUSY. So controllers are enabled on the
+   ANCESTORS and the leaf is left bare -- backwards from what "set up the
+   limits on the leaf" suggests.
+
+2. **cgroup.kill is recursive.** One write takes out the process and every
+   descendant, including ones that double-forked and called setsid. That is
+   what makes "kill the whole tree" a single syscall instead of a walk.
+
+Creating and removing a cgroup costs about 0.02 ms, so nothing here is
+pooled or reused: every spawn gets a fresh leaf, every teardown removes it.
+"""
+
+from __future__ import annotations
+
+import os
+
+from .config import CGROUP_ROOT
+from .errors import SetupError, SpawnError
+
+# Controllers unisolate needs. cpu for time accounting, memory for the cap,
+# pids for fork bombs.
+CONTROLLERS = ("cpu", "memory", "pids")
+
+
+def _write(path: str, value: str) -> None:
+    with open(path, "w") as f:
+        f.write(value)
+
+
+def _read(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+# --- the root --------------------------------------------------------------
+
+
+def ensure_root(root: str = CGROUP_ROOT) -> None:
+    """Create unisolate's cgroup root and enable controllers beneath it.
+
+    Idempotent, and cheap enough to call on every spawn. Needed because
+    /sys/fs/cgroup is a tmpfs: it does not survive a reboot, so a root that
+    existed last session is simply gone this session.
+
+    Enables controllers in THREE places, and all three are needed:
+
+      grandparent  so the root itself has cpu.stat / memory.max to read
+      root         so leaves created under it get the whole set
+      (leaf        deliberately NONE -- see create_leaf)
+
+    Skipping the root's own subtree_control is the subtle one: leaves still
+    appear to work, because a controller enabled higher up leaks a few files
+    into the child cgroup, but memory.max and pids.max are missing and the
+    limits enforced are not the ones you configured.
+    """
+    parent = os.path.dirname(root.rstrip("/"))
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError as e:
+        raise SetupError(
+            f"cannot create cgroup root {root!r}: {e}",
+            hint="unisolate needs root and a mounted cgroup2 filesystem",
+        ) from e
+
+    _enable_controllers(parent)
+    _enable_controllers(root)
+
+
+def _enable_controllers(path: str) -> None:
+    """Turn on cpu/memory/pids in `path`'s subtree_control.
+
+    Writing is additive and idempotent: '+cpu' on a file that already lists
+    cpu does nothing.
+
+    Raises rather than passing silently. An earlier version swallowed the
+    error, betting that "the controllers are surely enabled already"; the bet
+    fails on a freshly created root, and the failure is invisible -- leaves
+    are created, spawns succeed, and memory.max is simply absent. Loud here,
+    with the exact write that failed, is the only version that is debuggable.
+    """
+    ctl = os.path.join(path, "cgroup.subtree_control")
+    try:
+        _write(ctl, "+" + " +".join(CONTROLLERS))
+    except OSError as e:
+        raise SetupError(
+            f"cannot enable {', '.join(CONTROLLERS)} in {ctl}: {e}",
+            hint=f"the kernel must offer these controllers and {path} must not "
+                 f"have processes of its own (that is what EBUSY means)",
+        ) from e
+
+
+# --- leaves ----------------------------------------------------------------
+
+
+def create_leaf(parent: str, name: str) -> str:
+    """Create `<parent>/<name>` as a limit-bearing leaf and return its path.
+
+    Two steps, in this order:
+
+      1. enable controllers on `parent` -- the LEAF must not have any, or it
+         cannot hold the child (EBUSY on cgroup.procs)
+      2. mkdir the leaf
+
+    Raises SpawnError(cgroup_exists) rather than reusing a name: a leftover
+    leaf means a leftover process, and silently adopting it would hand the
+    new child someone else's limits and someone else's CPU accounting.
+    """
+    leaf = os.path.join(parent, name)
+    if os.path.exists(leaf):
+        raise SpawnError("cgroup_exists", leaf)
+
+    _enable_controllers(parent)
+
+    try:
+        os.makedirs(leaf)
+    except OSError as e:
+        raise SpawnError("cgroup_io", f"mkdir {leaf}: {e}") from e
+
+    # Verify the leaf actually got its limit files. A leaf under a parent
+    # with no controllers looks fine and enforces nothing, which is worse
+    # than failing loudly.
+    missing = [f for f in ("cpu.stat", "memory.max", "pids.max") if not os.path.exists(os.path.join(leaf, f))]
+    if missing:
+        remove(leaf)
+        raise SetupError(
+            f"cgroup leaf {leaf!r} has no {', '.join(missing)}",
+            hint=f"enable controllers on {parent!r} first: echo '+cpu +memory +pids' > {parent}/cgroup.subtree_control",
+        )
+    return leaf
+
+
+def remove(leaf: str) -> None:
+    """Remove an empty leaf. Never raises: teardown runs in finally blocks.
+
+    A leaf that still holds processes cannot be removed, and that is fine --
+    kill() is the caller's job before teardown, and a failed rmdir leaves a
+    directory that the next spawn's cgroup_exists error will surface.
+    """
+    try:
+        os.rmdir(leaf)
+    except OSError:
+        pass
+
+
+# --- limits ----------------------------------------------------------------
+
+
+def apply_limits(leaf: str, *, mem_mb: int | None, cpu_ms: int | None,
+                 proc_limit: int | None) -> None:
+    """Write the limits this leaf enforces in the kernel.
+
+    Only the kernel-enforced ones live here. The wall clock and the CPU
+    deadline are enforced by the supervisor (nothing in cgroupfs can stop a
+    process after N milliseconds of CPU), so they are NOT written here --
+    cpu_ms only sizes the swap-free memory headroom, see below.
+
+    mem_mb is required by spawn() and proc_limit is optional, but both are
+    accepted as None here so this function can also be used for inspection.
+    """
+    if mem_mb is not None:
+        _write_checked(os.path.join(leaf, "memory.max"), f"{mem_mb}M")
+        # Without this, a child can exceed memory.max by swapping and never
+        # trip the OOM killer -- the limit would look enforced and not be.
+        # Some kernels have no swap accounting; that is not an error.
+        try:
+            _write(os.path.join(leaf, "memory.swap.max"), "0")
+        except OSError:
+            pass
+
+    if proc_limit is not None:
+        _write_checked(os.path.join(leaf, "pids.max"), str(proc_limit))
+
+
+def _write_checked(path: str, value: str) -> None:
+    try:
+        _write(path, value)
+    except OSError as e:
+        raise SpawnError("cgroup_io", f"write {path}={value!r}: {e}") from e
+
+
+# --- reading usage ---------------------------------------------------------
+
+
+def read_cpu_usec(leaf: str) -> int | None:
+    """Cumulative CPU time in microseconds, or None if unreadable.
+
+    Accurate at every point, including just after exit: measured spread was
+    0.00 ms over 600 ms of sampling, so there is no rstat lag to wait out.
+    The only systematic error is CPU burned BEFORE the process joined this
+    cgroup, which the shim avoids by joining before exec (Step0 report §7).
+    """
+    try:
+        for line in _read(os.path.join(leaf, "cpu.stat")).splitlines():
+            if line.startswith("usage_usec"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def read_mem_peak_kb(leaf: str) -> int | None:
+    """Peak memory in KiB.
+
+    memory.peak exists on kernel 5.19+; measured present here on 6.18.
+    Falls back to memory.current, which understates the peak but is better
+    than reporting nothing.
+    """
+    for name in ("memory.peak", "memory.current"):
+        try:
+            return int(_read(os.path.join(leaf, name)).strip()) // 1024
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def oom_killed(leaf: str) -> bool:
+    """Whether the kernel OOM-killed anything in this cgroup.
+
+    This is the only way to tell "the child hit memory.max" from "the child
+    was sent SIGKILL for some other reason": both arrive as signal 9, and by
+    the time we look, the usage numbers are already gone.
+    """
+    try:
+        for line in _read(os.path.join(leaf, "memory.events")).splitlines():
+            key, _, value = line.partition(" ")
+            if key == "oom_kill":
+                return int(value) > 0
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+# --- killing ---------------------------------------------------------------
+
+
+def kill(leaf: str) -> None:
+    """Kill every process in this cgroup and all its descendants.
+
+    One recursive write, no pid enumeration, so a child that forks during
+    the kill still dies. Verified against a double-fork + setsid escapee
+    (Step0 report §3). Falls back to signalling the listed pids on kernels
+    older than 5.14, where cgroup.kill does not exist.
+    """
+    kill_path = os.path.join(leaf, "cgroup.kill")
+    try:
+        _write(kill_path, "1")
+        return
+    except OSError:
+        pass
+
+    import signal
+
+    for pid in procs(leaf):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def procs(leaf: str) -> list[int]:
+    """Pids currently in this cgroup. Descendants are included by the kernel."""
+    try:
+        return [int(p) for p in _read(os.path.join(leaf, "cgroup.procs")).split()]
+    except (OSError, ValueError):
+        return []
+
+
+# --- orphan recovery -------------------------------------------------------
+
+#: Leaf names unisolate creates. Anything else under the root was put there
+#: by someone else and must not be swept up.
+LEAF_PREFIX = "child-"
+
+
+def sweep_orphans(root: str = CGROUP_ROOT) -> list[str]:
+    """Kill and remove every leftover leaf under `root`.
+
+    The cgroup tree outlives the process that made it (it lives in a tmpfs,
+    not in our memory), so a crashed caller leaves leaves behind -- with
+    children still running and, crucially, with no supervisor to enforce
+    their CPU deadline. Called once when unisolate first touches the tree.
+
+    Only names starting with LEAF_PREFIX are touched. Returns the leaves that
+    were swept, for logging.
+    """
+    swept: list[str] = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return swept
+
+    for name in names:
+        if not name.startswith(LEAF_PREFIX):
+            continue
+        leaf = os.path.join(root, name)
+        if not os.path.isdir(leaf):
+            continue
+        kill(leaf)
+        remove(leaf)
+        swept.append(leaf)
+    return swept
