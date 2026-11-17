@@ -118,6 +118,8 @@ class Handle:
         self._stderr_lock = stderr_lock
 
         self._closed = False
+        self._closed_while_running = False
+        """True when close() had to kill a live child. See wait()."""
         self._lock = threading.Lock()
         self._stdout_eof = False
 
@@ -149,11 +151,24 @@ class Handle:
         a "read exactly max_bytes". eof means every writer is gone, which
         includes the child and anything it forked.
 
+        max_bytes must be at least 1. A zero or negative value used to reach
+        os.read(), which either returns b"" (indistinguishable from EOF, so
+        the stream was marked finished and every later read returned eof --
+        data lost permanently) or raises EINVAL (which the handler reported
+        as ChildGone, blaming the child for the caller's argument). Both are
+        argument errors and are now raised as such, before any state is
+        touched.
+
         The guarantee that this returns at all rests on fd hygiene: the
         parent closes its copy of the write end at spawn, and the child's
         whole tree is killed by the supervisor, so the write end is always
         closed eventually.
         """
+        if not isinstance(max_bytes, int) or isinstance(max_bytes, bool):
+            raise TypeError(f"max_bytes must be an int, got {type(max_bytes).__name__}")
+        if max_bytes < 1:
+            raise ValueError(f"max_bytes must be at least 1, got {max_bytes}")
+
         if self._stdout_eof:
             return ReadResult(b"", True)
         try:
@@ -196,7 +211,16 @@ class Handle:
     # --- ending -----------------------------------------------------------
 
     def poll(self) -> Facts | None:
-        """Facts if the child has ended, None if it is still running."""
+        """Facts if the child has ended, None if it is still running.
+
+        After close() this returns None, not the facts from before closing.
+        The Handle no longer describes a live child, and the caller already
+        had its chance to read the verdict -- wait() before close() is the
+        documented order. Returning the old facts would suggest the object is
+        still usable.
+        """
+        if self._closed:
+            return None
         if not self._supervisor.finished:
             return None
         return self._facts()
@@ -235,6 +259,15 @@ class Handle:
             raise RuntimeError(
                 f"supervisor for pid {self._proc.pid} ended without recording "
                 f"an outcome; this is a unisolate bug")
+
+        if self._closed and self._closed_while_running:
+            # close() killed the child, so the KILLED verdict describes what
+            # close() did, not what the child did. Handing it back would let a
+            # caller who forgot to wait before closing believe its child ended
+            # normally. Say what actually happened instead.
+            raise RuntimeError(
+                "the child was killed by close(); its verdict belongs to "
+                "close(), not to the caller. Call wait() before close().")
         return self._facts()
 
     def kill(self) -> None:
@@ -305,6 +338,7 @@ class Handle:
         self.close_stdin()
 
         if not self._supervisor.finished:
+            self._closed_while_running = True
             self._supervisor.kill(Status.KILLED, "closed while still running")
         self._supervisor.finish()
         self._supervisor.join()

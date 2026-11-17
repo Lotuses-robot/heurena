@@ -62,6 +62,8 @@ class Supervisor:
         self._kill_requested = False
 
         self._started = time.monotonic()
+        self._ended_at: float | None = None
+        """Set once, when the supervisor stops watching. See wall_ms."""
         self._thread = threading.Thread(
             target=self._run, name=f"unisolate-supervisor-{pid}", daemon=True)
 
@@ -137,6 +139,10 @@ class Supervisor:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # Freeze the duration before anything else. This is the moment
+            # the child stopped being observed, and it is the last moment at
+            # which "how long did it run" has one answer.
+            self._ended_at = time.monotonic()
             # The event is what every waiter is blocked on, so it must be set
             # even when _reap fails -- and _reap can fail: it opens files in a
             # cgroup that may have been removed under us, and it calls
@@ -263,7 +269,19 @@ class Supervisor:
 
     @property
     def wall_ms(self) -> float:
-        return (time.monotonic() - self._started) * 1000.0
+        """How long the child ran, in milliseconds.
+
+        Frozen at the moment the supervisor stopped watching. Before that it
+        is the running elapsed time; after, it must not keep climbing -- a
+        Facts object is a record of something that already happened, and a
+        number that differs between two poll() calls misrepresents it. Before
+        this was a live subtraction, two waits on the same Handle reported
+        different durations two seconds apart.
+        """
+        ended = self._ended_at
+        if ended is None:
+            return (time.monotonic() - self._started) * 1000.0
+        return (ended - self._started) * 1000.0
 
     @property
     def pid(self) -> int:

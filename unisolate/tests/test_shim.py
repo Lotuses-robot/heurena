@@ -226,6 +226,37 @@ class TestContent(ShimTest):
 
 
 class TestSetupFailures(ShimTest):
+    def test_work_dir_must_be_an_absolute_path(self):
+        rc, _, _, e = run_shim(self.good_spec(workDir="relative/path"))
+        self.assertEqual(e["step"], "validate-spec")
+        self.assertIn("absolute", e["detail"])
+
+    def test_work_dir_root_is_refused(self):
+        """Mounting a tmpfs over / replaces the whole filesystem view.
+
+        It happened to "work" once because the command had already been
+        resolved to an absolute path, which is luck rather than correctness.
+        """
+        rc, _, _, e = run_shim(self.good_spec(workDir="/"))
+        self.assertEqual(rc, config.EXIT_SETUP_FAILED)
+        self.assertEqual(e["step"], "validate-spec")
+
+    def test_work_dir_traversal_is_refused(self):
+        rc, _, _, e = run_shim(self.good_spec(workDir="/work/../etc"))
+        self.assertEqual(e["step"], "validate-spec")
+
+    def test_empty_command_name(self):
+        rc, _, _, e = run_shim(self.good_spec(), [""])
+        self.assertEqual(e["step"], "resolve-command")
+        self.assertIn("empty command name", e["detail"])
+
+    def test_negative_uid_is_refused_as_an_argument_error(self):
+        """setuid(-1) fails deep in step 6 and reads like a system fault."""
+        rc, _, _, e = run_shim(self.good_spec(), uid=-1, gid=-1)
+        self.assertEqual(rc, config.EXIT_SETUP_FAILED)
+        self.assertEqual(e["step"], "validate")
+        self.assertIn("positive", e["detail"])
+
     def test_cgroup_dir_missing_fails_after_the_mounts(self):
         """Steps 1-4 have already run when step 5 fails; the child never starts."""
         rc, out, _, e = run_shim(self.good_spec(),

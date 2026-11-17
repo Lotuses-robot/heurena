@@ -285,7 +285,11 @@ class TestLifecycle(ApiTest):
         with self.spawn(SLEEPER, {"wallMs": 30_000, "memMb": 64}) as h:
             time.sleep(0.2)
         self.assertTrue(h._closed)
-        self.assertIsNotNone(h.poll(), "close() must end the child")
+        # poll() is None after close by contract, so the child being gone has
+        # to be established some other way: no process in its cgroup, and no
+        # leftover leaf directory.
+        self.assertFalse(os.path.isdir(h._leaf), "the leaf must be removed")
+        self.assertIsNone(h.poll(), "a closed Handle reports nothing")
 
     def test_poll_is_none_while_running_and_facts_after(self):
         with self.spawn("import time; time.sleep(0.4)\n",

@@ -58,6 +58,7 @@ class Child:
 
         self._stdin_r, self._stdin_w = os.pipe()
         self._stdout_r, self._stdout_w = os.pipe()
+        self._rx = b""          # bytes read but not yet returned to the caller
         self._stderr_r, self._stderr_w = os.pipe()
 
         spec_r, spec_w = os.pipe()
@@ -106,10 +107,14 @@ class Child:
         A caller-side read deadline is what a Judge uses to decide "this
         player is thinking too long" -- unisolate has no read timeout, by
         design (architecture doc §2.2a).
+
+        Whatever arrived after the newline is kept for the next call. A naive
+        version read a pipe-sized chunk, returned the first line, and threw
+        the rest away -- which silently loses data whenever the child writes
+        faster than one line per read.
         """
         deadline = time.monotonic() + timeout
-        buf = b""
-        while b"\n" not in buf:
+        while b"\n" not in self._rx:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
@@ -118,9 +123,28 @@ class Child:
                 return None
             chunk = os.read(self._stdout_r, 4096)
             if not chunk:
-                return buf.decode().strip() or None
-            buf += chunk
-        return buf.split(b"\n", 1)[0].decode()
+                line, self._rx = self._rx, b""
+                return line.decode().strip() or None
+            self._rx += chunk
+        line, self._rx = self._rx.split(b"\n", 1)
+        return line.decode()
+
+    def read_chunk(self, timeout: float = 5.0) -> bytes | None:
+        """Raw bytes, as soon as any are available, or None on timeout.
+
+        The bulk counterpart to read_line: used where the point is to drain a
+        flood rather than to parse a protocol.
+        """
+        if self._rx:
+            out, self._rx = self._rx, b""
+            return out
+        deadline = time.monotonic() + timeout
+        remaining = deadline - time.monotonic()
+        ready, _, _ = select.select([self._stdout_r], [], [], max(0.0, remaining))
+        if not ready:
+            return None
+        chunk = os.read(self._stdout_r, 65536)
+        return chunk if chunk else None
 
     def close_stdin(self) -> None:
         if self._stdin_w >= 0:
@@ -613,21 +637,19 @@ class TestMisbehaviour(RealisticTest):
         time.sleep(0.5)
         self.assertIsNone(c.proc.poll(), "backpressure, not death")
 
-        # Drain and let it finish. The SENT line arrives after ~2000 lines of
-        # 'x'*100, so the loop must keep reading past plenty of filler rather
-        # than stopping at the first line -- which is what it used to do.
-        total = 0
-        sent = None
+        # Drain in bulk. read_line() consumes at pipe granularity and would
+        # need thousands of round trips to reach the SENT line at 200 KB;
+        # reading whole chunks is both faster and closer to what a real judge
+        # does with a chatty player.
+        buf = b""
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            line = c.read_line(timeout=5)
-            if line is None:
+        while b"SENT " not in buf and time.monotonic() < deadline:
+            chunk = c.read_chunk(timeout=5)
+            if chunk is None:
                 break
-            if line.startswith("SENT"):
-                sent = int(line.split()[1])
-                break
-            total += len(line) + 1
-        self.assertIsNotNone(sent, f"never saw SENT after {total} bytes")
+            buf += chunk
+        self.assertIn(b"SENT ", buf, f"never saw SENT after {len(buf)} bytes")
+        sent = int(buf.rsplit(b"SENT ", 1)[1].split()[0])
         self.assertGreater(sent, 0, "the child got somewhere before blocking")
         c.close()
 

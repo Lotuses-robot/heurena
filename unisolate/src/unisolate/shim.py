@@ -94,10 +94,13 @@ def main(argv: list[str]) -> int:
 
     # Refuse to hand root to the child. The whole point of this process is to
     # STOP being root before the untrusted code starts; accepting uid 0 makes
-    # every isolation step above cosmetic.
-    if uid == 0 or gid == 0:
-        _report(error_fd, "validate", f"refusing uid/gid 0 ({uid}:{gid}); "
-                                      f"the child must never run as root")
+    # every isolation step above cosmetic. Negative ids are refused too:
+    # setuid(-1) fails with EINVAL deep in the drop-privileges step, which
+    # reads like a system fault rather than the bad argument it is.
+    if uid <= 0 or gid <= 0:
+        _report(error_fd, "validate",
+                f"refusing uid/gid {uid}:{gid}; must both be positive and nonzero "
+                f"(the child must never run as root)")
         return EXIT_SETUP_FAILED
 
     # Read the spec before touching the environment: if the caller handed us
@@ -169,6 +172,8 @@ def _resolve(prog: str) -> str:
                            runnable, however visible it was to us.
     """
     if "/" in prog:
+        if not prog:
+            raise SetupFailure("resolve-command", "empty command name")
         if not os.path.exists(prog):
             raise SetupFailure("resolve-command", f"{prog}: no such file")
         if os.path.isdir(prog):
@@ -182,6 +187,9 @@ def _resolve(prog: str) -> str:
                 f"arguments, they are not run directly",
             )
         return prog
+
+    if not prog:
+        raise SetupFailure("resolve-command", "empty command name")
 
     exe = shutil.which(prog, path=FIXED_PATH)
     if exe is None:
@@ -345,6 +353,19 @@ def _validate_spec(spec) -> dict:
     work_dir = spec.get("workDir", "/work")
     if not isinstance(work_dir, str):
         raise SetupFailure("validate-spec", f"spec.workDir must be a string, got {type(work_dir).__name__}")
+    # The work dir becomes a tmpfs mount point and the child's cwd. Anything
+    # that is not an ordinary absolute path is refused, and "/" especially:
+    # mounting a tmpfs over the root would replace the entire filesystem view
+    # with an empty one, and the only reason it "worked" in testing is that
+    # the command had already been resolved to an absolute path and exec'd
+    # from the old mount. That is luck, not correctness.
+    if not work_dir.startswith("/") or work_dir == "/":
+        raise SetupFailure(
+            "validate-spec",
+            f"spec.workDir must be an absolute path other than '/', got {work_dir!r}")
+    if "/../" in work_dir or work_dir.endswith("/.."):
+        raise SetupFailure("validate-spec",
+                           f"spec.workDir must not contain '..', got {work_dir!r}")
 
     return {"files": files, "workDir": work_dir}
 

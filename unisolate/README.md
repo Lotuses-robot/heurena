@@ -137,6 +137,19 @@ application policy and belongs in the application.
 | `stderr_tail` | last 4 KiB of stderr (unisolate drains it so the child never blocks) |
 | `reason` | human-readable. Branch on `status`, not this. |
 
+**`Facts` describes the child, not the tree.** If the child forks and the
+*grandchild* is OOM-killed while the child exits 0, the status is `OK` and
+`mem_peak_kb` shows the whole tree's peak. That is not a gap: two different
+questions, two different answers.
+
+```python
+h.wait().status                 # how THIS process ended
+cgroup.oom_killed(h._leaf)      # did anything in the tree get OOM-killed
+```
+
+A caller that treats "the game is over" as "the tree is healthy" should check
+the second one.
+
 ### Statuses
 
 Seven describe a way a child ended; the eighth describes unisolate failing to
