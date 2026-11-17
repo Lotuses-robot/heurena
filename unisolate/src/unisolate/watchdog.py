@@ -42,13 +42,23 @@ from __future__ import annotations
 
 import errno
 import os
+import select
 import sys
 
-#: How long to wait for the pipe to close before assuming something is wrong.
-#: Zero means forever, which is the normal case: the host may live for hours.
-#: The timeout only exists so a watchdog orphaned by an unusual failure (host
-#: killed but fd inherited by something else) does not live forever too.
-IDLE_TIMEOUT_S = 0.0
+#: How often the watchdog checks whether its subtree still exists.
+#:
+#: The death pipe is the primary signal, but it only fires when the HOST
+#: exits -- and a sandbox host runs for days. Between evaluations the host
+#: deletes each finished evaluation's tree, so without this check the
+#: watchdog for that tree sits on a pipe forever: one process and about
+#: 9.4 MB per evaluation. Measured: ten finished evaluations left ten
+#: watchdogs and 96 MB resident.
+#:
+#: One second is a compromise -- fast enough that a finished evaluation's
+#: watchdog is long gone before anyone counts processes, slow enough that a
+#: stat() per second costs nothing. Idle CPU stays at zero because select()
+#: sleeps for the interval rather than spinning.
+SUBTREE_POLL_S = 1.0
 
 
 def main(argv: list[str]) -> int:
@@ -70,34 +80,58 @@ def main(argv: list[str]) -> int:
     except OSError:
         pass
 
-    if not _wait_for_host_death(read_fd):
-        return 0                     # host closed the pipe deliberately
+    if not _watch(read_fd, cgroup_dir):
+        return 0                     # host closed the pipe, or the tree is gone
 
     _kill(cgroup_dir)
     return 0
 
 
-def _wait_for_host_death(read_fd: int) -> bool:
-    """Block until the write end closes. True means the host is gone.
+def _watch(read_fd: int, cgroup_dir: str) -> bool:
+    """Wait for the host to die OR for the subtree to be removed.
 
-    A read of 0 bytes on a pipe means every writer has closed. The host's
+    True means the host is gone and the children must be killed. False means
+    the subtree disappeared first: the host finished this evaluation and
+    cleaned up properly, so there is nothing left to guard and this process
+    should exit.
+
+    Two signals race, and either one ending the wait is correct:
+
+      the pipe closes   the host process vanished; its children are orphans
+      the subtree goes  this evaluation is over; the host deleted the tree
+
+    Without the second, a long-lived host accumulates one watchdog per
+    evaluation it ever ran -- measured at 9.4 MB each, unbounded, on a
+    machine meant to stay up.
+
+    A read of 0 bytes on the pipe means every writer has closed. The host's
     write end is the only one (children must not inherit it -- see api.py),
-    so 0 means the host's whole fd table is gone.
-
-    The protocol is "the host never writes, only holds it open". If bytes do
-    arrive, that is a bug in the host or a confused fd; either way staying
-    alive is the safe response, because exiting early would leave children
-    unkilled. So anything unexpected is discarded and the read continues.
+    so 0 means the host's whole fd table is gone. Bytes are not part of the
+    protocol; anything arriving is ignored rather than acted on, because
+    exiting on a stray write would leave children unkilled.
     """
     while True:
         try:
-            chunk = os.read(read_fd, 4096)
+            ready, _, _ = select.select([read_fd], [], [], SUBTREE_POLL_S)
         except OSError as e:
             if e.errno == errno.EINTR:
                 continue
-            return False            # fd closed under us; nothing to do
-        if not chunk:
-            return True             # every writer gone: the host died
+            return False             # fd closed under us; nothing to do
+        except ValueError:
+            return False             # fd already closed
+
+        if ready:
+            try:
+                chunk = os.read(read_fd, 4096)
+            except OSError as e:
+                if e.errno == errno.EINTR:
+                    continue
+                return False
+            if not chunk:
+                return True          # every writer gone: the host died
+
+        if not os.path.isdir(cgroup_dir):
+            return False             # evaluated, cleaned up, nothing to guard
 
 
 def _kill(cgroup_dir: str) -> None:

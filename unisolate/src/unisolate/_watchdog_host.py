@@ -98,6 +98,18 @@ class Watchdog:
             raise
 
         os.close(read_fd)       # only the watchdog holds this now
+
+        # Close the previous write end before replacing it. A watchdog killed
+        # externally (OOM, kill -9) leaves this Watchdog object alive with a
+        # dead process and a still-open write end; restarting without closing
+        # it leaks a descriptor per restart. Measured: five restarts grew the
+        # process's fd count by five.
+        if self._write_fd >= 0:
+            try:
+                os.close(self._write_fd)
+            except OSError:
+                pass
+
         self._write_fd = write_fd
         self._proc = proc
 

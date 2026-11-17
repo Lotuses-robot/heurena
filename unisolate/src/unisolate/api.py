@@ -219,8 +219,22 @@ class Handle:
 
         The supervisor's death is detected by its own thread; this waits for
         that thread rather than reaping, because only one thread may reap.
+
+        The wait is unbounded, and that is only safe because the supervisor
+        thread is guaranteed to release it: its finally block sets the event,
+        and that block is itself guarded (see Supervisor._run). The check
+        below costs one is_alive() on a thread that has already signalled and
+        turns a hypothetical hang into a clear error -- a caller blocked
+        forever with no way to find out why is the worst failure mode this
+        API can have.
         """
         self._supervisor.finish(timeout=None)
+        if not self._supervisor.finished:
+            # Reachable only if the thread vanished without setting the event,
+            # which _run's guarded finally should make impossible.
+            raise RuntimeError(
+                f"supervisor for pid {self._proc.pid} ended without recording "
+                f"an outcome; this is a unisolate bug")
         return self._facts()
 
     def kill(self) -> None:

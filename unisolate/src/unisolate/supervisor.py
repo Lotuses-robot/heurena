@@ -137,8 +137,25 @@ class Supervisor:
             except Exception:  # noqa: BLE001
                 pass
         finally:
-            self._reap()
-            self._done.set()
+            # The event is what every waiter is blocked on, so it must be set
+            # even when _reap fails -- and _reap can fail: it opens files in a
+            # cgroup that may have been removed under us, and it calls
+            # waitpid. A nested try is the difference between "the supervisor
+            # thread is gone" and "the supervisor thread is gone AND every
+            # caller is blocked forever", because Handle.wait() waits with no
+            # timeout by design.
+            try:
+                self._reap()
+            except Exception as e:  # noqa: BLE001
+                try:
+                    with self._lock:
+                        if self._reason is None:
+                            self._reason = Status.INTERNAL_ERROR
+                            self._detail = f"reap failed: {e!r}"
+                except Exception:  # noqa: BLE001
+                    pass            # recording why must not prevent the release
+            finally:
+                self._done.set()
 
     def _watch(self) -> None:
         deadline = self._started + self._wall_limit_s

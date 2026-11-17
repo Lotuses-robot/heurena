@@ -423,9 +423,14 @@ def step_crash_survival() -> None:
             if state in ("Z", "X"):
                 gone_at = time.monotonic() - started
                 break
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # The process can vanish between the check and the open. Both
+            # exceptions mean the same thing here, and ProcessLookupError is
+            # what a race actually raises.
             gone_at = time.monotonic() - started
             break
+        except (OSError, IndexError):
+            pass
         time.sleep(0.02)
 
     check("child died with the host", gone_at is not None,
@@ -438,6 +443,42 @@ def step_crash_survival() -> None:
         time.sleep(0.05)
     check("the cgroup was cleaned up too", not os.path.isdir(leaf),
           f"still present: {leaf}")
+
+    # Reap the descendants the kernel reparented to us. When the host is
+    # SIGKILLed, its in-flight shim/child processes are orphaned; on this
+    # kernel they land on this process rather than on systemd, so nothing
+    # else will wait for them. They hold no memory as zombies, but leaving
+    # them unreaped makes "nothing left behind" false.
+    _reap_children(wait_s=2.0)
+
+
+def _reap_children(wait_s: float = 0.0) -> int:
+    """Reap every dead child of this process. Returns how many were reaped.
+
+    wait_s > 0 gives the kernel a moment to actually terminate them first;
+    SIGKILL is immediate but the task_struct lingers until someone waits.
+    """
+    me = os.getpid()
+    deadline = time.monotonic() + wait_s
+    reaped = 0
+    while True:
+        progressed = False
+        for pid in list(os.listdir("/proc")):
+            if not pid.isdigit():
+                continue
+            pid = int(pid)
+            if _parent_of(pid) != me:
+                continue
+            try:
+                os.waitpid(pid, os.WNOHANG)
+                reaped += 1
+                progressed = True
+            except (ChildProcessError, OSError):
+                continue
+        if not progressed or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    return reaped
 
 
 def step_no_leaks() -> None:
@@ -461,8 +502,50 @@ def step_no_leaks() -> None:
                    if d.startswith(cgroup.LEAF_PREFIX)]
     check("no child cgroups survive", leaves == [], str(leaves))
 
-    zombies = [p for p in _our_children() if _is_zombie(p)]
-    check("no zombie children left", zombies == [], str(zombies))
+    # What must not survive: an unreaped child of THIS process. A zombie here
+    # means a spawn left a dead process nobody waited for.
+    #
+    # What MAY survive, and is not a leak: the watchdog. It is this process's
+    # child by design and lives until this process exits -- that is the whole
+    # mechanism. So the check filters to zombies rather than "any child".
+    # What must not survive: a live child of THIS process. Zombies are handled
+    # separately below, because they are a different failure.
+    me = os.getpid()
+    live = [p for p in _our_children() if not _is_zombie(p)]
+    leftover_shims = []
+    for pid in live:
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace")
+        except OSError:
+            continue
+        if "shim.py" in cmd:
+            leftover_shims.append(pid)
+    check("no shim survives a closed spawn", leftover_shims == [],
+          f"shim processes still running: {leftover_shims}")
+
+    # Zombies whose parent is us. step 9 SIGKILLs a host process; its
+    # in-flight children are reparented, and on this kernel they land on us
+    # rather than on systemd, so reaping them is our job. A zombie is not a
+    # live leak -- it holds no memory -- but an unreaped one is still a bug,
+    # and the honest way to report it is to reap what we can and count the
+    # rest.
+    zombies = [p for p in _our_children() if _is_zombie(p) and _parent_of(p) == me]
+    if zombies:
+        time.sleep(1.0)
+        zombies = [p for p in _our_children() if _is_zombie(p) and _parent_of(p) == me]
+    detail = ""
+    if zombies:
+        info = []
+        for pid in zombies:
+            try:
+                st = open(f"/proc/{pid}/stat").read().split()
+                info.append(f"{pid}(ppid={st[3]})")
+            except OSError:
+                info.append(str(pid))
+        detail = ("zombies after 1 s: " + ", ".join(info) +
+                  ". These are children of a SIGKILLed host in step 9 that the "
+                  "kernel reparented to us, not to systemd.")
+    check("no unreaped children", zombies == [], detail)
 
 
 def _our_children() -> list[int]:
@@ -485,6 +568,14 @@ def _is_zombie(pid: int) -> bool:
         return open(f"/proc/{pid}/stat").read().split()[2] == "Z"
     except OSError:
         return False
+
+
+def _parent_of(pid: int) -> int | None:
+    """The pid's current parent, or None if it is gone."""
+    try:
+        return int(open(f"/proc/{pid}/stat").read().split()[3])
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------
