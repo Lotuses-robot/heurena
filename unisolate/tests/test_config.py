@@ -57,11 +57,15 @@ class TestConfig(unittest.TestCase):
 class TestUidPoolNames(unittest.TestCase):
     def test_names_are_zero_padded(self):
         self.assertEqual(uidpool.slot_name(0), "unisolate-r00")
-        self.assertEqual(uidpool.slot_name(31), "unisolate-r31")
+        self.assertEqual(uidpool.slot_name(7), "unisolate-r07")
+        self.assertEqual(uidpool.slot_name(15), "unisolate-r15")
+        self.assertEqual(uidpool.slot_name(config.POOL_SIZE - 1),
+                         f"unisolate-r{config.POOL_SIZE - 1:02d}")
 
     def test_slot_uid_matches_index(self):
+        """Index i maps to BASE + i, and the last index lands on the max."""
         self.assertEqual(uidpool.slot_uid(0), config.POOL_UID_BASE)
-        self.assertEqual(uidpool.slot_uid(31), config.POOL_UID_MAX)
+        self.assertEqual(uidpool.slot_uid(config.POOL_SIZE - 1), config.POOL_UID_MAX)
 
     def test_all_slots_size(self):
         self.assertEqual(len(uidpool.all_slots()), config.POOL_SIZE)

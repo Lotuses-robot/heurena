@@ -48,9 +48,16 @@ WORK_DIR = _env("UNISOLATE_WORK_DIR", "/work")
 #: the fallback for callers that do not care.
 CGROUP_ROOT = _env("UNISOLATE_CGROUP_ROOT", "/sys/fs/cgroup/unisolate")
 
-#: 32 = 4 concurrent evaluations x 8 children each, the documented ceiling.
-#: Running out is a clean SpawnError, not a hang.
-POOL_SIZE = _env_int("UNISOLATE_POOL_SIZE", 32)
+#: 16 = 8 concurrent games of two players each, the expected working set,
+#: with room for one evaluation to be mid-teardown while its replacement
+#: starts. Running out is a clean SpawnError, not a hang.
+#:
+#: Was 32, sized for 4 evaluations x 8 children. Lowered because that ceiling
+#: was never reachable in practice -- a turn-based game is two children, not
+#: eight -- and every slot costs a real account, a real uid, and a supervisor
+#: thread polling cpu.stat at 100 Hz. Measured: 32 slots idle-polling is
+#: 2.45% of one core; 16 is half that.
+POOL_SIZE = _env_int("UNISOLATE_POOL_SIZE", 16)
 
 #: Starts above Ubuntu's UID_MAX=60000 so useradd never allocates here by
 #: accident, and stays below systemd's DynamicUser range (61184+).

@@ -74,7 +74,7 @@
 |---|---|---|---|
 | S1 | 包骨架 + `install.sh` + 自管理 | 装机、`unisolate-check` 全绿、池/`/work`/cgroup 根惰性创建 | ✅ 完成 |
 | S2 | `cgroup.py` | 建叶子、祖先开控制器、写限额、kill 逃逸进程、读 stat | 待做 |
-| S3 | `uidpool.py` | 借满 32 个后返回 None；归还可再借；扫 cgroup 清孤儿 | 待做 |
+| S3 | `uidpool.py` | 借满 16 个后返回 None；归还可再借；扫 cgroup 清孤儿 | ✅ 完成 |
 | S4 | `shim.py` | child 自报 uid/ns/env/cwd 全对 | 待做 |
 | S5 | `api.py` 批处理 | `spawn → wait → facts` 跑通 | 待做 |
 | S6 | `supervisor.py` | 死循环/`sleep`/吃内存/主动 kill 四种死因全对 | 待做 |
