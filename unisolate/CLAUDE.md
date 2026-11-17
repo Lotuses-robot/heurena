@@ -131,6 +131,13 @@ wsl -d Ubuntu-24.04 --user root -- bash -c \
 11. **`cgroup` 控制器只在父级写过之后才出现** → 自己 `mkdir` 的树没有 `memory.max`，
     用 `create_group` 而不是 `os.makedirs`
 12. **「死」不等于「从 /proc 消失」** → 僵尸还回答 `kill(pid, 0)`；用 `cgroup.procs` 判断
+13. **忘了 `memory.swap.max=0` 预算就形同虚设** → child 靠换页绕过 `memory.max`，
+    `oom_kill` 永远是 0。用 `set_budget()` 而不是手写 `memory.max`
+14. **`Handle.wait()` 不能有超时** → 它等的是 child，不是 teardown。曾经误用
+    `REAP_TIMEOUT_S`（5 秒），任何跑超过 5 秒的 child 都会抛 `RuntimeError`
+15. **watchdog 必须一个 subtree 一个进程** → 一个 watchdog 只守一个目录。
+    曾经只守第一个 `cgroup_parent`，其余 parent 下的 child 在宿主死后
+    以满速永远活着（限额全失效）
 
 ---
 

@@ -295,6 +295,25 @@ class TestLifecycle(ApiTest):
         self.assertIsNotNone(f)
         self.assertIs(f.status, Status.OK)
 
+    def test_wait_blocks_past_the_reap_timeout(self):
+        """wait() must wait for the child, not for five seconds.
+
+        Regression: Handle.wait() used the supervisor's REAP_TIMEOUT_S (5 s,
+        the teardown budget) as its own deadline and raised RuntimeError when
+        a child outlived it. Every test child died quickly, so the line was
+        never crossed -- while any real caller running a child longer than
+        five seconds got a RuntimeError from the most natural call in the API.
+        A Player thinking for six seconds is entirely normal.
+        """
+        with self.spawn("import time; time.sleep(7)\n",
+                        {"wallMs": 15_000, "memMb": 64}) as h:
+            started = time.monotonic()
+            facts = h.wait()          # must not raise
+            elapsed = time.monotonic() - started
+        self.assertIs(facts.status, Status.OK)
+        self.assertGreater(elapsed, 6.5, f"returned after {elapsed:.1f}s")
+        self.assertLess(elapsed, 12.0, f"took {elapsed:.1f}s")
+
     def test_nothing_is_left_behind(self):
         """No leaf and no borrowed slot survive a finished spawn.
 

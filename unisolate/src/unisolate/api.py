@@ -204,14 +204,23 @@ class Handle:
     def wait(self) -> Facts:
         """Block until the child has ended, then report what happened.
 
-        The child's death is detected by the supervisor; this waits for that
-        thread rather than reaping, because only one thread may reap and that
-        is the supervisor.
+        Blocks for as long as the child runs -- there is no timeout, for the
+        same reason read() has none (architecture doc §2.2a): the child's own
+        limits guarantee it ends, so waiting cannot hang. wallMs is mandatory,
+        the supervisor thread always fires at that deadline, and a child that
+        is already gone returns immediately.
+
+        A previous version reused the supervisor's REAP_TIMEOUT_S here, which
+        made this "wait up to five seconds and then raise". That is the wrong
+        contract in a way that is easy to miss: every test child died quickly,
+        so the line was never crossed, while any real caller running a child
+        for more than five seconds got a RuntimeError from the most natural
+        call in the API.
+
+        The supervisor's death is detected by its own thread; this waits for
+        that thread rather than reaping, because only one thread may reap.
         """
-        self._supervisor.finish()
-        if not self._supervisor.finished:
-            raise RuntimeError(
-                f"supervisor for pid {self._proc.pid} did not finish in time")
+        self._supervisor.finish(timeout=None)
         return self._facts()
 
     def kill(self) -> None:

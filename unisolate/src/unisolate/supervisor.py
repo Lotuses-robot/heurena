@@ -70,9 +70,20 @@ class Supervisor:
     def start(self) -> None:
         self._thread.start()
 
-    def finish(self, timeout: float = REAP_TIMEOUT_S) -> None:
-        """Wait for the thread to stop watching. Idempotent."""
-        self._done.wait(timeout)
+    def finish(self, timeout: float | None = REAP_TIMEOUT_S) -> bool:
+        """Wait for the thread to stop watching. Idempotent.
+
+        Returns whether it has finished. timeout=None waits indefinitely --
+        that is what Handle.wait() uses, and it is safe: the child's wallMs
+        guarantees the thread ends, so "forever" is bounded in practice by a
+        limit the caller itself set.
+
+        The default timeout stays finite for teardown paths, where the caller
+        is already inside a cleanup and blocking forever would be worse than
+        proceeding. Two callers, two contracts, one method -- the timeout is
+        the parameter that distinguishes them rather than a flag.
+        """
+        return self._done.wait(timeout)
 
     def join(self, timeout: float = REAP_TIMEOUT_S) -> None:
         if self._thread.is_alive():

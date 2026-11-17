@@ -105,7 +105,7 @@ in `sleep()` burns no CPU, so `cpuMs` can never fire.
 | `close_stdin()` | End of input. Safe to call twice. |
 | `fileno()` | The stdout read fd, for a caller that wants its own deadline with `select`. |
 | `poll()` | `Facts` if the child has ended, else `None`. |
-| `wait()` | Block until the child ends, return `Facts`. |
+| `wait()` | Block until the child ends, return `Facts`. No timeout: the child's own limits guarantee it ends. |
 | `kill()` | End the child and everything it started, now. |
 | `close()` | Kill if running, reap, remove the cgroup, return the uid. Idempotent. Also what `with` calls. |
 
@@ -184,12 +184,28 @@ runnable.
 ## Running two children of the same game
 
 ```python
+from unisolate import cgroup
+
 ev = cgroup.create_group("/sys/fs/cgroup/unisolate/my-eval")
-open(f"{ev}/memory.max", "w").write("300M")     # the game's budget
+cgroup.set_budget(ev, mem_mb=300)               # the game's budget
 
 black = unisolate.spawn(..., cgroup_parent=ev)
 white = unisolate.spawn(..., cgroup_parent=ev)
 ```
+
+`set_budget` writes **two** files, and the second is the one that matters:
+
+```
+memory.max       300M
+memory.swap.max  0        <- without this, the budget is not a budget
+```
+
+A child can exceed `memory.max` by swapping and never trip the OOM killer.
+Measured here with a 96 MiB budget and a child asking for 300 MiB: without
+`swap.max=0` it finished normally with `oom_kill 0`; with it, the kernel
+killed it at ~90 MiB. A limit that looks enforced and is not is the worst
+kind, so this is a helper rather than two lines in the README for you to
+remember.
 
 Both hold their own uid and their own cgroup, so neither can signal, read
 `/proc/<other>/environ`, or inspect the other's pipes. Measured: `kill(-1)`
@@ -209,8 +225,14 @@ A watchdog process holds the read end of a pipe whose write end lives in your
 fd table; when your whole process goes, the pipe closes and the watchdog
 kills the subtree.
 
-Measured: 200 ms from `kill -9` to the child and its cgroup being gone,
-with a sibling process's children untouched.
+**One watchdog per `cgroup_parent`.** A process spawning under three
+evaluation cgroups gets three watchdogs, each guarding its own subtree, each
+signalled by its own pipe. There is no upper bound and no "first parent only"
+special case.
+
+Measured: 200 ms from `kill -9` to the children and their cgroups being gone,
+with a sibling process's children untouched. Also measured with three
+parents: all three children dead, no host subtree left behind.
 
 A worker thread exiting does **not** trigger this, which is why
 `PR_SET_PDEATHSIG` is not used -- it fires on parent *thread* death.

@@ -127,6 +127,35 @@ def create_group(path: str) -> str:
     return path
 
 
+def set_budget(group: str, mem_mb: int) -> None:
+    """Set a memory budget on a group, swap included.
+
+    Two writes, not one, and the second is the one people forget:
+
+        memory.max       the budget
+        memory.swap.max  zero
+
+    Without disabling swap, a child can exceed `memory.max` by swapping and
+    never trip the OOM killer. Measured on this machine with a 96 MiB budget
+    and a child asking for 300 MiB: without swap.max=0 the child finished
+    normally with `oom_kill 0`; with it, the kernel killed it at ~90 MiB.
+
+    So the limit looked enforced and was not -- the worst kind of limit. This
+    function exists so a caller setting a per-evaluation budget writes one
+    call instead of two lines it has to remember.
+
+    The same pairing is applied to every child's own leaf by apply_limits();
+    this is the parent-cgroup equivalent for callers building their own tree.
+    """
+    _write_checked(os.path.join(group, "memory.max"), f"{mem_mb}M")
+    try:
+        _write(os.path.join(group, "memory.swap.max"), "0")
+    except OSError:
+        # A kernel without swap accounting cannot swap, so there is nothing
+        # to disable. Fine.
+        pass
+
+
 def create_leaf(parent: str, name: str) -> str:
     """Create `<parent>/<name>` as a limit-bearing leaf and return its path.
 
@@ -269,14 +298,7 @@ def apply_limits(leaf: str, *, mem_mb: int | None, proc_limit: int | None) -> No
     be used to inspect a leaf without changing it.
     """
     if mem_mb is not None:
-        _write_checked(os.path.join(leaf, "memory.max"), f"{mem_mb}M")
-        # Without this, a child can exceed memory.max by swapping and never
-        # trip the OOM killer -- the limit would look enforced and not be.
-        # Some kernels have no swap accounting; that is not an error.
-        try:
-            _write(os.path.join(leaf, "memory.swap.max"), "0")
-        except OSError:
-            pass
+        set_budget(leaf, mem_mb)
 
     if proc_limit is not None:
         _write_checked(os.path.join(leaf, "pids.max"), str(proc_limit))
