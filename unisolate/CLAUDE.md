@@ -64,7 +64,7 @@
 
 `tests/`：`test_config` / `test_cgroup` / `test_uidpool` / `test_shim` /
 `test_watchdog` / `test_api` / `test_edges` / `test_realistic` /
-`run_shim_e2e`。共 171 个单测 + 38 个端到端断言。
+`run_shim_e2e`。共 182 个单测 + 38 个端到端 + 60 个验收断言。
 
 ---
 

@@ -471,5 +471,5 @@ Sandbox 从零开始：
 | 2 | 临时目录 `/tmp/heurena/` 还是挂到 Windows 侧 | ✅ `/tmp`（9p 慢 4 倍，实测） |
 | 3 | ~~box 复用还是每次新建~~ | ✅ **问题消失**：unisolate 没有 box |
 | 4 | Judge 的 stdout 日志保留多久 | ✅ 保留到下次评测开始 |
-| 5 | ~~`callerTimeoutMs` 要不要加进 RPC~~ | ✅ **不加**：Judge 自己计时就够（§3.2 棋钟） |
+| 5 | ~~`callerTimeoutMs` 要不要加进 RPC~~ | ✅ **不加**：`wallMs` / `cpuMs` 已经覆盖两种超时（§3.2） |
 | 6 | ~~`stderrTail` 要不要透传给 Judge~~ | ✅ **不走协议，转发到 Judge 的 stderr**（§3.2） |

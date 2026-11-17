@@ -245,7 +245,7 @@ A worker thread exiting does **not** trigger this, which is why
 ## Tests
 
 ```bash
-sudo python3 -m unittest discover -s tests -v      # 171 tests
+sudo python3 -m unittest discover -s tests -v      # 182 tests
 sudo python3 tests/run_shim_e2e.py                  # 38 end-to-end assertions
 ```
 
