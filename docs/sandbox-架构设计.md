@@ -283,8 +283,8 @@ sequenceDiagram
 **第三种是唯一「没有响应」的情况**——这是刻意设计（S22）。
 
 **清理为什么是安全的**：`<eval-id>/cgroup.kill` 是递归的，一次写掉 Judge、
-所有 Player、以及它们 fork 出来的任何东西。unisolate 的 watchdog 只管自己的
-子树，Sandbox 的资源回收管整个评测。
+所有 Player、以及它们 fork 出来的任何东西。这才是评测级的兜底，与
+unisolate 自己的进程级兜底互不重叠。
 
 ---
 
@@ -294,11 +294,7 @@ sequenceDiagram
 
 ```
 ① unisolate.spawn(files, command, limits, cgroup_parent=<eval-id>)
-     ├── 借 uid（内部，Sandbox 不感知）
-     ├── 建 <eval-id>/host-<token>/child-N/
-     ├── 写 memory.max / pids.max
-     ├── 起 shim → 六步 → exec Player
-     └── 起监督线程
+     └── 内部做什么，Sandbox 不感知（见 unisolate 文档）
 ② 返回 Handle（Player 已在跑）
 ③ Judge 用 write / read / wait / kill / facts
 ④ handle.close() 或评测结束时统一 close
@@ -392,9 +388,9 @@ Judge 的 read()  → Sandbox ← Handle.read()  ← Player 的 stdout
 
 删之前如果失败，把 `judge.err` 尾部带进错误信息返回给 Server。
 
-**为什么两套清理都存在**：unisolate 的 watchdog 保的是「宿主进程死了，它的
-child 也死」；Sandbox 保的是「这次评测结束了，它的一切都消失」。前者是最后一道
-防线，后者是正常路径。
+**为什么两套清理都存在**：unisolate 保的是「**宿主进程**死了，它的 child 也死」；
+Sandbox 保的是「**这次评测**结束了，它的一切都消失」。前者是最后一道防线，
+后者是正常路径。两者互不替代。
 
 ---
 
@@ -407,7 +403,7 @@ child 也死」；Sandbox 保的是「这次评测结束了，它的一切都消
 | `judge_crashed` | Judge 非零退出或被信号杀 |
 | `no_outcome` | Judge 正常退出但没发 `finish` |
 | `bad_outcome` | Judge 的 outcome 不是合法 JSON / 超过大小上限 |
-| `spawn_failed` | unisolate 起不来（池耗尽 / 系统错误 / 六步失败） |
+| `spawn_failed` | unisolate 起不来（池耗尽 / 系统错误 / 建笼失败） |
 | `internal_error` | Sandbox 自己出错 |
 
 **「评测被安全墙钟杀掉」不在这张表里**——那种情况没有响应。
