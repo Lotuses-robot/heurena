@@ -41,13 +41,31 @@
 
 ## 项目状态
 
-**当前阶段：重新设计（2026-11-16 起）。旧设计已全部作废。**
+**当前阶段：两个子项目都已设计完成，`unisolate` 已交付，`heurena-sandbox` 待实现。**
 
-旧文档（`M1-技术设计.md`、`架构设计.md`）已移出仓库，归档在
-`Projects/.archived/heurena-design-v1/`。**只读参考，不再是权威**——里面的
-VPS 单核、50 case、isolate 等具体方案都基于已失效的前提。
+仓库是**三个部分**，边界清楚：
 
-**现在只定大方向，不写细节。** 未经用户明确批准，不创建实现文档、不写代码。
+```
+Heurena/
+├── docs/              跨项目决议（决议台账），不放任何单个项目的设计
+├── unisolate/         隔离执行层。已完成：211 单测 + 38 e2e + 61 验收
+└── heurena-sandbox/   评测执行器。设计完成，实现未开始
+```
+
+**每个子项目的设计文档跟着自己的代码走**，放在各自的 `docs/` 里：
+
+| 项目 | 入口 | 设计 |
+|---|---|---|
+| `unisolate/` | `README.md` / `CLAUDE.md` | `docs/架构设计.md` |
+| `heurena-sandbox/` | `README.md` / `CLAUDE.md` | `docs/协议设计.md` / `docs/架构设计.md` |
+
+根 `docs/决议台账.md` 只记「定了什么 + 为什么」，不复制设计。
+跨项目的决策（S / E / L / B / I / X 系列）都在那里。
+
+旧设计（M1 那套 VPS + isolate 方案）已移出仓库，归档在
+`Projects/.archived/heurena-design-v1/`。**只读参考，不再是权威。**
+
+**开工前先读对应子项目的 `CLAUDE.md`**——那里有该项目的铁律和已知陷阱。
 
 ---
 
@@ -60,10 +78,18 @@ VPS 单核、50 case、isolate 等具体方案都基于已失效的前提。
 - Python 解法峰值内存 23.4 MB
 - 判题是 CPU 密集型，耗时主要由「case 数 × 时限」决定
 
+**sandbox 相关的实测**（2026-11-17）记在
+`heurena-sandbox/docs/unisolate-缺陷反馈.md` 附二：评测 cgroup 的
+`cgroup.kill` 清空整棵树 0.000 s、`memory.oom.group` 不被子 cgroup 继承、
+`memory.max` 不配 `swap.max=0` 时预算不生效、watchdog 常驻约 9.4 MB。
+
 ---
 
 ## 工作环境
 
 - 开发机：Windows 11，18 核 / 15.6 GB
 - **不在用户本机跑重负载**（Docker 容器、大量并行进程）——用户明确要求过
+- 开发在 WSL：`wsl -d Ubuntu-24.04 --user root -- ...`（cgroup 与 unisolate 都要 root）
+- **仓库在 `/mnt/d`（9p）上，代码可以在那里跑；但 unisolate 必须装在原生盘**
+  （已装好，每次 spawn 差 4 倍：89 ms vs 22 ms）
 - 判题算力来源、部署形态：待定

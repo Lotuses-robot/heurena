@@ -1,5 +1,10 @@
 # unisolate 缺陷反馈
 
+> **状态：全部已修复并复验**（2026-11-17）。
+> 修复在后继提交里（`3a3e7ef` / `1ae8043`），每一条都补了回归测试。
+> 本文保留为**背景材料**：它记录了这些形状为什么是现在这样，
+> 写 Sandbox 时时不时会用到。不是待办清单。
+>
 > 来源：heurena-sandbox 开工前的接口复核（2026-11-17）
 > 环境：Ubuntu-24.04 on WSL2，内核 `6.18.33.2-microsoft-standard-WSL2`，
 > 以 root 运行，Python 3.12.3，unisolate 安装于
@@ -12,6 +17,28 @@
 优先级建议：**缺陷 1 会让调用方误以为 `wait()` 能等到 child 结束**，
 后果最隐蔽；**缺陷 2 让「宿主死了 child 也死」这条保证在多父节点用法下失效**，
 后果最严重。
+
+---
+
+## 复验结果（2026-11-17）
+
+| # | 修法 | 独立复验 |
+|---|---|---|
+| 1 | `finish(timeout=None)` + `wait()` 保留 `finished` 检查 | 7.02 秒的 child 正常返回；`wallMs=1200` 在 1.21 秒返回 `wall_exceeded`；读线程并发不死锁 |
+| 2 | 每个 subtree 一个 `Watchdog` | 3 个 parent，SIGKILL 宿主 → **3/3 在 0.01 秒内死**（旧版 1/3） |
+| 文档缺口 | `cgroup.set_budget(group, mem_mb)` | 96 MiB 预算下 300 MiB 分配器 **0.10 秒被 OOM kill**（`rc=-9`） |
+
+**修复引入的新问题也发现并修掉了**（`1ae8043`）：
+
+- watchdog 变成每 parent 一个之后**不再回收**——每评测泄漏 9.4 MB，
+  24/7 运行会无限增长。现在 watchdog 会在自己的子树消失后退出
+  （实测：10 次评测后 1.0 秒内归零）
+- `Watchdog._start()` 覆盖 `_write_fd` 不关旧的——外部杀掉后重启会泄漏 fd
+  （实测 5 次重启 +5 fd，已改为 +0）
+- `wait()` 改成无限等之后，若监督线程在 `_done.set()` 前异常退出会**永久挂死**。
+  `_run` 的 finally 已加保护，`wait()` 保留一道 `finished` 检查
+
+官方套件当前状态：**211 单测 / 38 e2e / 61 验收 / 12 回归，全绿**。
 
 ---
 
@@ -36,7 +63,7 @@ h.poll() -> None
 
 ### 根因
 
-`src/unisolate/api.py:204-215`：
+`../../unisolate/src/unisolate/api.py:204-215`：
 
 ```python
 def wait(self) -> Facts:
@@ -149,7 +176,7 @@ t=31.3s  survivors=2                     ↑ 一直活着
 
 ### 根因
 
-`src/unisolate/_watchdog_host.py`：
+`../../unisolate/src/unisolate/_watchdog_host.py`：
 
 ```python
 def ensure_subtree(parent: str) -> str:
@@ -285,6 +312,9 @@ EV/memory.max = 96M，同时 EV/memory.swap.max = 0
 `memory.swap.max = 0`，或者提供一个 `cgroup.set_budget(path, mem_mb)`
 之类的函数，把"父级预算"变成一个调用而不是两行裸写。
 
+**已采纳**：新增 `cgroup.set_budget(group, mem_mb)`，`apply_limits` 也改用它，
+叶子层和父级层因此不会再分叉。
+
 ---
 
 ## 附：环境与验证
@@ -296,10 +326,24 @@ EV/memory.max = 96M，同时 EV/memory.swap.max = 0
 | 内存 | MemTotal 7.46 GiB，SwapTotal 2 GiB |
 | cgroup | v2，控制器 `cpuset cpu io memory hugetlb pids rdma` |
 | `memory.oom.group` | 存在，可写，实测**不被子 cgroup 继承**（新 leaf 读到 0） |
-| unisolate | `/usr/local/lib/python3.12/dist-packages/unisolate`，182 单测状态未动 |
+| unisolate | `/usr/local/lib/python3.12/dist-packages/unisolate`，安装副本与源码逐字节一致 |
 
 两个缺陷都用**真跑**复现，没有 mock。复现脚本没有提交到 unisolate 仓库，
 也没有修改任何文件——`git status` 在复现前后都是干净的。
 
-需要的话我可以把这几段探针整理成 `tests/` 下的用例，但**不打算自己动手**，
-由你决定。
+---
+
+## 附二：额外的实测数字（Sandbox 会用到）
+
+同一次复核里量到的、不影响 unisolate 但 Sandbox 要拿来做决策的数字：
+
+| 事实 | 测量值 |
+|---|---|
+| 评测组 `cgroup.kill` 清空整棵树（Judge + 2 Player） | **0.000 s** |
+| 同上，Player 侧 `poll()` 翻成 `killed` | 同一次调用内 |
+| 子 cgroup 继承 `memory.oom.group` | **不继承**（新 leaf 读到 0） |
+| `memory.high` 在 64 MB 下让 200 MB 分配器跑完 | 只降速，不杀（`high` 计数 411，`oom_kill` 0） |
+| Player 超自己的叶子限额 | 只杀它，兄弟与 Judge 存活，评测级 `oom_group_kill` 仍为 0 |
+| 评测总量被击穿（`oom.group=1`） | 全组死，`oom_group_kill 1`，Judge `rc=-9` |
+| 整组 OOM 后幸存 Player 的 `Facts.status` | **`mem_exceeded`**（尽管它没超自己的限额） |
+| 每个 watchdog 常驻内存 | 约 9.4 MB |
