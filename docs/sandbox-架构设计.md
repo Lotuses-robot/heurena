@@ -39,7 +39,7 @@
 | 管什么 | 一个 child 的笼子 | 一次评测的全过程 |
 | 认识 Judge 吗 | 不认识 | 认识 |
 | 认识 Player 吗 | 不认识（它看到的是 child） | 认识（Judge 告诉它） |
-| 提供 | `spawn` / `Handle` / `Facts` | HTTP 入口、RPC、生命周期、心跳 |
+| 提供 | `spawn` / `Handle` / `Facts` | 长轮询、RPC、生命周期、清理 |
 
 **Sandbox 不自己 fork 进程**（除了 Judge）。Player 全部经 unisolate 起。
 
@@ -51,14 +51,14 @@
 ┌─ WSL ────────────────────────────────────────────────────────┐
 │                                                               │
 │  Sandbox（常驻进程，Python，root）                             │
-│  ├── HTTP 入口         ← Server 发任务 / 收结果                │
+│  ├── 长轮询客户端       → 向 Server 取任务 / 交结果            │
 │  ├── Evaluation 管理器  ← 每个原子评测一个实例                  │
 │  │     ├── 临时目录 /tmp/heurena/<eval-id>/                    │
 │  │     ├── cgroup 子树 /sys/fs/cgroup/unisolate/<eval-id>/     │
 │  │     │     └── 内存预算写在这里（评测级）                     │
 │  │     ├── Judge 子进程（独立 session，裸跑、受信）            │
 │  │     ├── 私有 Unix socket（Judge ↔ Sandbox）                │
-│  │     ├── 评测墙钟（到点杀 cgroup 子树，无返回值）             │
+│  │     ├── 评测墙钟（到点写 cgroup.kill，Judge 和 Player 一起死）│
 │  │     └── unisolate Handle 集合 ← Judge 要的每个 Player       │
 │  └── （无 box 池：unisolate 的 uid 池是它自己的内部事务）       │
 │                                                               │
@@ -72,47 +72,43 @@
 
 ## 三、两条协议
 
-### 3.1 Server ↔ Sandbox（HTTP）
+> ⚠️ **Server ↔ Sandbox 的方向已反转**（2026-11-17 grilling）。
+> 完整协议见 **`sandbox-协议设计.md`**，本节只保留结论摘要。
 
-```jsonc
-POST /evaluate
-{
-  "evaluationId": "eval-7f3a",
-  "files": {                        // 评测包：文件名 → 内容
-    "judge.py": "...",
-    "player_a.py": "...",
-    "player_b.py": "..."
-  },
-  "entry": "judge.py",              // 公开入口（S4）
-  "killLimits": {                   // 安全限制（S22 第②层）
-    "wallMs": 30000,
-    "memMb": 2048
-  }
-}
+### 3.1 Server ↔ Sandbox —— Sandbox 主动外拨
+
+**Sandbox 没有对外地址，不监听任何端口。** 所有请求由它发起：
+
+```
+Sandbox ──GET /api/sandbox/work（长轮询，挂 30 秒）──► Server
+        ◄── 200 {evaluationId, key, files, entry, killLimits}
+        ──POST /api/sandbox/result {evaluationId, key, ok, outcome}──► Server
 ```
 
-响应二选一：
+| 概念 | 语义 |
+|---|---|
+| **设备 token** | 真凭证。Sandbox 生成，用户手工填进 Server 白名单 |
+| **`key`** | 派发时生成，只用于「这一次派发」的对齐。超过 `killLimits.wallMs` 失效 |
+| **409 key_expired** | Server 拒绝过期结果 → Sandbox 丢弃（任务已重排） |
+| **满载** | 内存预算用完就停止轮询。不请求 = 不接受（并发数由 Sandbox 按预算算，见协议设计 §十） |
+| **长轮询断开** | Server 判定 Sandbox 失联的唯一信号 |
 
-```jsonc
-// 正常结束
-200 { "ok": true, "outcome": { ...opaque... }, "usage": { "wallMs": 2140 } }
+**没有心跳接口**：长轮询本身就是存活证明。
 
-// 失败
-200 { "ok": false, "error": { "kind": "judge_crashed", "detail": "..." } }
-```
-
-> `outcome` 对 Sandbox 完全不透明。它只做两件事：**保证是合法 JSON**、**限制大小**（防 Judge 返回 10 GB）。
-
-**心跳**：评测进行中，Sandbox 每 10 秒向 Server 发一次 `POST /heartbeat {evaluationId}`。
+**没有远程 kill**：Sandbox 保证自己停得下来（见 §3.2 与协议设计 §五）。
 
 **`killLimits` 怎么落地**：
 
 | 值 | 用在哪 |
 |---|---|
-| `wallMs` | Sandbox 自己的评测墙钟（到点杀 cgroup 子树） |
+| `wallMs` | Sandbox 自己的评测墙钟（到点 `cgroup.kill` + 报 `wall_killed`） |
 | `memMb` | 写在 `<eval-id>/` cgroup 上的 `memory.max` |
 
 后者是**评测级预算**，Player 的 `memMb` 是**单个 child 的上限**，层级继承，两者都生效。
+
+**Judge 在评测 cgroup 里面**（2026-11-17 修订）。Sandbox 不需要知道哪个进程是 Judge——
+它只把 `killLimits.memMb` 写到评测 cgroup 上，内核负责执行。
+Player 的单人上限在叶子层（`spawn.limits.memMb`），与总预算互不干扰。
 
 ### 3.2 Judge ↔ Sandbox（私有 Unix socket）
 
@@ -255,36 +251,39 @@ sequenceDiagram
     participant J as Judge
     participant U as unisolate
 
-    S->>SB: POST /evaluate
-    SB->>SB: cgroup.create_group(<eval-id>) + 写 memory.max
-    SB->>SB: 建临时目录 / 开 socket
+    SB->>S: GET /api/sandbox/work（长轮询，挂 30 秒）
+    S-->>SB: 200 {evaluationId, key, files, entry, killLimits}
+    SB->>SB: cgroup.create_group(<eval-id>) + 写 memory.max（Sandbox 自己也在外面）
+    SB->>SB: 建临时目录 / 开 socket / 启动评测墙钟
     SB->>J: 启动（独立 session，env 给 socket 路径）
     loop 评测进行中
-        SB->>S: POST /heartbeat（每 10 秒）
         J->>SB: spawn / write / read / wait
         SB->>U: unisolate.spawn(cgroup_parent=<eval-id>)
         U-->>SB: Handle + Facts
         SB-->>J: 事实数据（status / 用量）
     end
     J->>SB: finish {outcome}
-    SB->>SB: kill 残留 Handle / 删 cgroup 子树 / 删临时目录
-    SB-->>S: 200 {ok, outcome, usage}
+    SB->>SB: kill 残留 Handle / cgroup.kill（含 Judge）/ 删临时目录
+    SB->>S: POST /api/sandbox/result {evaluationId, key, ok, outcome}
+    S-->>SB: 200 或 409 key_expired
 ```
 
 ### 结束的四种情形
 
 | 情形 | 谁发现 | Sandbox 做什么 |
 |---|---|---|
-| Judge 发 `finish` 并退出 | Sandbox | 清理 → 返回 outcome |
-| Judge 崩溃（非零退出 / 信号） | Sandbox | 清理 → 返回 `judge_crashed` |
-| Judge 超过评测墙钟 | Sandbox | **写 `<eval-id>/cgroup.kill` → 不返回结果** → Server 心跳超时回收 |
-| Judge 退出但没发 `finish` | Sandbox | 清理 → 返回 `no_outcome` |
+| Judge 发 `finish` 并退出 | Sandbox | 清理 → 回传 outcome |
+| Judge 崩溃（非零退出 / 信号） | Sandbox | 清理 → 回传 `judge_crashed` |
+| Judge 超过评测墙钟 | Sandbox | `cgroup.kill` → 清理 → **回传 `wall_killed`** |
+| Judge 退出但没发 `finish` | Sandbox | 清理 → 回传 `no_outcome` |
 
-**第三种是唯一「没有响应」的情况**——这是刻意设计（S22）。
+**`wall_killed` 主动上报，不沉默**（2026-11-17 修订）。
+原设计说「无返回值，让 Server 心跳超时发现」——那是 Sandbox 被动时代的产物。
+现在 Sandbox 一直在轮询、能主动说话，沉默只会让 Server 白等到 key 过期。
+**结果照样丢弃，但要告诉 Server 为什么。**
 
-**清理为什么是安全的**：`<eval-id>/cgroup.kill` 是递归的，一次写掉 Judge、
-所有 Player、以及它们 fork 出来的任何东西。这才是评测级的兜底，与
-unisolate 自己的进程级兜底互不重叠。
+**清理为什么是安全的**：Judge 和所有 Player 都在 `<eval-id>` cgroup 里，
+`cgroup.kill` 递归清空整个评测进程树——一次写入，不需要逐个 Handle。
 
 ---
 
@@ -333,7 +332,7 @@ Judge 的 read()  → Sandbox ← Handle.read()  ← Player 的 stdout
 | Player 内存 | Judge（`spawn.limits.memMb`） | **内核** `memory.max` | `mem_exceeded` |
 | Player 进程数 | Judge（`spawn.limits.procLimit`） | **内核** `pids.max` | spawn 失败 / 被杀 |
 | **Evaluation 内存** | **Sandbox**（`killLimits.memMb`） | **内核**，写在 `<eval-id>/` 上 | 内核挑一个 child 杀 |
-| **Evaluation 墙钟** | **Sandbox**（`killLimits.wallMs`） | Sandbox 自己计时 → `cgroup.kill` | **无返回值** |
+| **Evaluation 墙钟** | **Sandbox**（`killLimits.wallMs`） | Sandbox 自己计时 → `cgroup.kill` | `wall_killed`（主动上报） |
 
 **注意：Judge 自己没有 CPU 限制。** 它唯一的约束是评测墙钟。Judge 如果空转，
 就是烧到墙钟为止——这是 S22 第②层的设计意图。
@@ -449,7 +448,7 @@ Sandbox 从零开始：
 
 | # | 步骤 | 验收 |
 |---|---|---|
-| 1 | Sandbox 骨架：HTTP 入口 + 评测目录 + Judge 启动 | 能跑一个 `print("hi")` 的 Judge |
+| 1 | Sandbox 骨架：长轮询客户端 + 评测目录 + Judge 启动 | 能从 Server 取到任务并跑一个 `print("hi")` 的 Judge |
 | 2 | 协议层：Unix socket + JSON 消息 | Judge 能发 `finish`，Sandbox 收到 |
 | 3 | unisolate 接入：`spawn` 映射 | Judge 能起一个 Player 并拿到 `Facts` |
 | 4 | 管道：`write` / `read` / `wait` / `kill` | 双向对话跑通 |
