@@ -46,45 +46,46 @@
 **一次性探针，不是产品代码**。产品 shim 在 `src/unisolate/shim.py`，
 由 `shim_probe.py` 演化而来——**不要去改探针**。
 
-### 代码（待实现，`src/` 布局）
+### 代码
 
 | 文件 | 职责 |
 |---|---|
-| `src/unisolate/__init__.py` | 公开面：`spawn` / `Handle` / `ReadResult` / 异常 |
+| `src/unisolate/__init__.py` | 公开面：`spawn` / `prepare` / `pool` / 异常 |
 | `src/unisolate/api.py` | `spawn()` 与 `Handle`——**唯一对外入口** |
 | `src/unisolate/shim.py` | root 运行，六步后 exec（安装在原生盘的副本） |
-| `src/unisolate/watchdog.py` | death-pipe：宿主死了就 `cgroup.kill` |
-| `src/unisolate/cgroup.py` | 建 cgroup / 开控制器 / 写限额 / kill / 读 stat |
-| `src/unisolate/uidpool.py` | uid 借还 + 扫 cgroup 清孤儿 |
+| `src/unisolate/watchdog.py` | death-pipe：宿主死了就 kill 自己的子树 |
+| `src/unisolate/_watchdog_host.py` | watchdog 的宿主侧：每进程一个，持有写端 |
+| `src/unisolate/cgroup.py` | 建树 / 开控制器 / 写限额 / kill / 读用量 / 清孤儿 |
+| `src/unisolate/uidpool.py` | uid 借还 + 建账户 |
 | `src/unisolate/supervisor.py` | 监督线程：轮询 + 判定死因 + 杀 |
-| `src/unisolate/facts.py` | `Status` 枚举 + `Facts` 数据类 |
+| `src/unisolate/facts.py` | `Status` 枚举 + `Facts` / `ReadResult` |
 | `src/unisolate/errors.py` | `SetupError` / `SpawnError` / `ChildGone` |
-| `src/unisolate/cli.py` → `bin/unisolate-check` | 只读自检（九项） |
+| `bin/unisolate-check` | 只读自检（九项，含真 shim 冒烟） |
 
-`tests/`：`test_cgroup` / `test_uidpool` / `test_shim` / `test_watchdog` /
-`test_api` / `test_limits`。
+`tests/`：`test_config` / `test_cgroup` / `test_uidpool` / `test_shim` /
+`test_watchdog` / `test_api` / `test_edges` / `test_realistic` /
+`run_shim_e2e`。共 171 个单测 + 38 个端到端断言。
 
 ---
 
 ## 工作流程
 
-### 八步（一步一个审查单元，禁止一次改一大片）
+### 九步（一步一个审查单元，禁止一次改一大片）
 
-| # | 做什么 | 怎么算做完 | 状态 |
-|---|---|---|---|
-| S1 | 包骨架 + `install.sh` + 自管理 | 装机、`unisolate-check` 全绿、池/`/work`/cgroup 根惰性创建 | ✅ 完成 |
-| S2 | `cgroup.py` | 建叶子、祖先开控制器、写限额、kill 逃逸进程、读 stat | 待做 |
-| S3 | `uidpool.py` | 借满 16 个后返回 None；归还可再借；扫 cgroup 清孤儿 | ✅ 完成 |
-| S4 | `shim.py` | child 自报 uid/ns/env/cwd 全对 | 待做 |
-| S5 | `api.py` 批处理 | `spawn → wait → facts` 跑通 | 待做 |
-| S6 | `supervisor.py` | 死循环/`sleep`/吃内存/主动 kill 四种死因全对 | 待做 |
-| S7 | `watchdog.py` | 宿主 `kill -9` 后 child 及子孙 1 秒内消失；不误杀 | 待做 |
-| S8 | 交互 IO | 双向十轮；**child 卡住时 `read` 被墙钟解除** | 待做 |
+| # | 做什么 | 状态 |
+|---|---|---|
+| S1 | 包骨架 + `install.sh` + 自管理 | ✅ |
+| S2 | `cgroup.py` + 25 个测试 | ✅ |
+| S3 | `uidpool.py` + 24 个测试 | ✅ |
+| S4 | `shim.py` 边界 + 27 个测试 | ✅ |
+| S5 | `api.py` / `Handle` / `supervisor` + 34 个测试 | ✅ |
+| S6 | 限额竞争与 CPU 超调精度 | ✅ |
+| S7 | `watchdog.py`：宿主死亡兜底 | ✅ |
+| S8 | 管道与交互边角 | ✅ |
+| S9 | README + 文档回归 | ✅ |
 
-详细验收见 `docs/实现计划.md` §四。
-
-**S1 已经把 `cgroup.py` / `uidpool.py` / `shim.py` 的骨架写出来了**，
-S2–S4 是补测试和边界，不是从零写。
+**全部完成。** 现在的状态是「可以用」，不是「做完了」——
+已知限制在 README 的 Known limits 里。
 
 ### 开发循环
 
@@ -116,7 +117,7 @@ wsl -d Ubuntu-24.04 --user root -- bash -c \
 
 写代码时一定会撞到，先知道先躲开：
 
-1. **父进程留着管道副本** → child 死了 EOF 也不来，`read` 永久阻塞
+1. **父进程留着管道副本** → child 死了 EOF 也不来，`read` 永久阻塞（实测撞过一次，29 秒）
 2. **watchdog 写端被 child 继承** → 永不触发；必须 `close_fds=True` + `pass_fds=(读端,)`
 3. **watchdog 自己会死**（OOM 等）→ 每次 `spawn` 时 `poll()` 一次，死了重启
 4. **监督线程与 `read` 抢 fd / `waitpid`** → `waitpid` 只由监督线程调；`read` 只用 `select`
@@ -124,7 +125,12 @@ wsl -d Ubuntu-24.04 --user root -- bash -c \
 6. **池耗尽 / cgroup 残留** → 明确 `SpawnError(reason=...)`，不抛裸 `OSError`
 7. **`memory.peak` 可能缺**（较旧内核）→ 缺文件就退回 `memory.current` 快照
 8. **关管道竞态**（EPIPE / EAGAIN）→ 先 `select` 探，吞 `BrokenPipeError` 标 `eof`
-9. **`cpu.stat` 少算「进 cgroup 之前」的 CPU** → 生产路径靠 shim 在 exec 前写 `cgroup.procs` 规避
+9. **`cpu.stat` 少算「进 cgroup 之前」的 CPU** → shim 在 exec 前写 `cgroup.procs` 规避
+10. **`cgroup.kill` 是异步的** → 写完 `cgroup.procs` 还是满的，`rmdir` 会 `EBUSY`；
+    `kill()` 默认等到空
+11. **`cgroup` 控制器只在父级写过之后才出现** → 自己 `mkdir` 的树没有 `memory.max`，
+    用 `create_group` 而不是 `os.makedirs`
+12. **「死」不等于「从 /proc 消失」** → 僵尸还回答 `kill(pid, 0)`；用 `cgroup.procs` 判断
 
 ---
 
