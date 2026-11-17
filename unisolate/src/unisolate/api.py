@@ -343,7 +343,7 @@ def spawn(files: dict[str, str], command: list[str], limits: dict, *,
     from . import prepare as _prepare
     _prepare()
 
-    from . import pool as _pool
+    from . import _watchdog_host, pool as _pool
 
     slot = _pool.borrow()
     name, uid, gid = slot
@@ -353,7 +353,13 @@ def spawn(files: dict[str, str], command: list[str], limits: dict, *,
     opened = []
 
     try:
-        leaf = cgroup.create_leaf(cgroup_parent, cgroup.LEAF_PREFIX + _leaf_name())
+        # Children live under <parent>/host-<token>/, one subtree per host
+        # process, so the watchdog can kill exactly this process's children
+        # without touching a sibling process's -- or the caller's evaluation
+        # cgroup, which may be where the memory budget lives.
+        host = _watchdog_host.ensure_subtree(cgroup_parent)
+        _watchdog_host.ensure(host)
+        leaf = cgroup.create_leaf(host, cgroup.LEAF_PREFIX + _leaf_name())
         cgroup.apply_limits(leaf, mem_mb=checked["memMb"], proc_limit=checked["procLimit"])
 
         stdin_r, stdin_w = os.pipe()

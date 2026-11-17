@@ -296,14 +296,23 @@ class TestLifecycle(ApiTest):
         self.assertIs(f.status, Status.OK)
 
     def test_nothing_is_left_behind(self):
+        """No leaf and no borrowed slot survive a finished spawn.
+
+        The host-<token> subtree is expected to persist: one watchdog guards
+        it for the life of the process, so it is infrastructure, not a leak.
+        A child-* inside it would be the leak.
+        """
         before = unisolate.pool.available
-        leaves_before = set(os.listdir(config.CGROUP_ROOT))
         with self.spawn(NORMAL) as h:
             drain(h)
             h.wait()
-        after = set(os.listdir(config.CGROUP_ROOT))
         self.assertEqual(unisolate.pool.available, before, "uid must come back")
-        self.assertEqual(after - leaves_before, set(), "no cgroup may survive")
+
+        leftovers = []
+        for root, dirs, _ in os.walk(config.CGROUP_ROOT):
+            leftovers += [os.path.join(root, d) for d in dirs
+                          if d.startswith(cgroup.LEAF_PREFIX)]
+        self.assertEqual(leftovers, [], "no child cgroup may survive")
 
     def test_ten_spawns_in_a_row_leak_nothing(self):
         """The leak this would catch: one cgroup per spawn, forever."""
@@ -335,7 +344,7 @@ class TestCgroupParent(ApiTest):
             leaves = [n for n in os.listdir(parent) if n.startswith(cgroup.LEAF_PREFIX)]
             self.assertEqual(leaves, [], "the leaf must be gone")
         finally:
-            cgroup.remove(parent)
+            cgroup.remove_tree(parent)
 
     def test_a_budget_on_the_parent_lands_on_the_child(self):
         """The budget is the caller's, but it is inherited from above."""
@@ -351,7 +360,7 @@ class TestCgroupParent(ApiTest):
                           "the parent's 64 MiB is")
         finally:
             cgroup.kill(parent)
-            cgroup.remove(parent)
+            cgroup.remove_tree(parent)
 
 
 if __name__ == "__main__":

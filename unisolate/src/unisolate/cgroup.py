@@ -203,6 +203,30 @@ def _enable_chain(path: str) -> None:
         _enable_controllers(ancestor)
 
 
+def remove_tree(path: str) -> bool:
+    """Kill everything under `path`, then remove it and all its descendants.
+
+    The teardown a caller needs when it owns a whole tree: remove() only
+    handles one empty directory, and a caller-created group with host
+    subtrees inside cannot be removed without walking down first.
+
+    Returns True when the path is gone.
+    """
+    if not os.path.isdir(path):
+        return True
+
+    kill(path)                      # recursive by definition
+    try:
+        children = os.listdir(path)
+    except OSError:
+        return False
+    for name in children:
+        sub = os.path.join(path, name)
+        if os.path.isdir(sub):
+            remove_tree(sub)
+    return remove(path)
+
+
 def remove(leaf: str) -> bool:
     """Remove a leaf, returning whether it is gone.
 
@@ -374,9 +398,25 @@ def procs(leaf: str) -> list[int]:
 
 # --- orphan recovery -------------------------------------------------------
 
-#: Leaf names unisolate creates. Anything else under the root was put there
+#: Leaf names unisolate creates. Anything else under a host dir was put there
 #: by someone else and must not be swept up.
 LEAF_PREFIX = "child-"
+
+#: Per-host-process subtree. Children live at <parent>/host-<token>/child-*.
+#: The token makes a host's tree distinguishable from every other host's, which
+#: is what lets the watchdog kill "this host's children" without touching the
+#: parent itself -- the parent may be a caller's evaluation cgroup holding a
+#: memory budget, or a shared root with other processes' trees in it.
+HOST_PREFIX = "host-"
+
+
+def host_dir(parent: str, token: str) -> str:
+    """The subtree this host process owns under `parent`. Created if absent.
+
+    A group, not a leaf: it holds child cgroups, so it must delegate
+    controllers (see create_group).
+    """
+    return create_group(os.path.join(parent, HOST_PREFIX + token))
 
 
 def sweep_orphans(root: str = CGROUP_ROOT) -> list[str]:
@@ -387,10 +427,11 @@ def sweep_orphans(root: str = CGROUP_ROOT) -> list[str]:
     children still running and, crucially, with no supervisor to enforce
     their CPU deadline. Called once when unisolate first touches the tree.
 
-    Only names starting with LEAF_PREFIX are touched. Returns the leaves that
-    were killed AND removed -- a leaf that refuses to be removed (something
-    still alive in it) is left off the list, so the caller can tell the
-    difference between "cleaned" and "tried".
+    Recurses into host-* subtrees so that a two-level layout is swept too.
+    Only names starting with LEAF_PREFIX or HOST_PREFIX are touched. Returns
+    the leaves that were killed AND removed -- a leaf that refuses to be
+    removed (something still alive in it) is left off the list, so the caller
+    can tell the difference between "cleaned" and "tried".
     """
     swept: list[str] = []
     try:
@@ -399,12 +440,17 @@ def sweep_orphans(root: str = CGROUP_ROOT) -> list[str]:
         return swept
 
     for name in names:
-        if not name.startswith(LEAF_PREFIX):
+        path = os.path.join(root, name)
+        if not os.path.isdir(path):
             continue
-        leaf = os.path.join(root, name)
-        if not os.path.isdir(leaf):
-            continue
-        kill(leaf)
-        if remove(leaf):
-            swept.append(leaf)
+
+        if name.startswith(HOST_PREFIX):
+            swept.extend(sweep_orphans(path))     # leaves inside first
+            kill(path)
+            if remove(path):
+                swept.append(path)
+        elif name.startswith(LEAF_PREFIX):
+            kill(path)
+            if remove(path):
+                swept.append(path)
     return swept

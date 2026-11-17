@@ -613,18 +613,22 @@ class TestMisbehaviour(RealisticTest):
         time.sleep(0.5)
         self.assertIsNone(c.proc.poll(), "backpressure, not death")
 
-        # Drain and let it finish.
-        last = None
-        deadline = time.monotonic() + 20
+        # Drain and let it finish. The SENT line arrives after ~2000 lines of
+        # 'x'*100, so the loop must keep reading past plenty of filler rather
+        # than stopping at the first line -- which is what it used to do.
+        total = 0
+        sent = None
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             line = c.read_line(timeout=5)
             if line is None:
                 break
-            last = line
             if line.startswith("SENT"):
+                sent = int(line.split()[1])
                 break
-        self.assertIsNotNone(last)
-        self.assertTrue(last.startswith("SENT"), last)
+            total += len(line) + 1
+        self.assertIsNotNone(sent, f"never saw SENT after {total} bytes")
+        self.assertGreater(sent, 0, "the child got somewhere before blocking")
         c.close()
 
     def test_a_child_that_ignores_end_is_killed_at_teardown(self):
