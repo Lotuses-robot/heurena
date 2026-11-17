@@ -113,6 +113,11 @@ MSG_NODEV = 4
 #: Exit status meaning "setup failed; see error_fd for which step".
 EXIT_SETUP_FAILED = 90
 
+#: How long teardown waits for a killed child to actually disappear. A
+#: SIGKILL is immediate but reaping is not, and a teardown that blocks
+#: forever holds the whole spawn's cleanup hostage.
+REAP_TIMEOUT_S = 5.0
+
 
 # --- facts: security policy ------------------------------------------------
 #

@@ -20,8 +20,10 @@ this host can do it.
 
 __version__ = "0.1.0"
 
+from .api import Handle, spawn  # noqa: F401
 from .config import CGROUP_ROOT, POOL_SIZE, WORK_DIR  # noqa: F401  (re-exported)
 from .errors import ChildGone, SetupError, SpawnError, UnisolateError  # noqa: F401
+from .facts import Facts, ReadResult, Status  # noqa: F401
 from .uidpool import UidPool  # noqa: F401
 
 #: Process-wide pool. One instance per process, because the pool is a
@@ -52,24 +54,15 @@ def prepare() -> list[str]:
     return created
 
 
-def spawn(*args, **kwargs):
-    """Not implemented until S5.
-
-    The signature, once it lands, is:
-
-        spawn(files: dict[str, str], command: list[str], limits: dict) -> Handle
-
-    Importing the name early keeps `from unisolate import spawn` stable while
-    the pieces behind it are built.
-    """
-    raise NotImplementedError("spawn lands in S5; S1 installs the package and its six-step shim")
-
-
 __all__ = [
     "__version__",
     "spawn",
+    "Handle",
     "prepare",
     "pool",
+    "Facts",
+    "ReadResult",
+    "Status",
     "UnisolateError",
     "SetupError",
     "SpawnError",
