@@ -1,9 +1,26 @@
 # Sandbox 架构设计
 
-> 状态：**待审查**（详细设计，未动代码）
-> 日期：2026-11-16
-> 上游：`决议台账.md`（S1–S22、E8–E15）
+> 状态：**修订版**（2026-11-17，unisolate 实现完成后回归）
+> 日期：2026-11-17（初版 2026-11-16）
+> 上游：`决议台账.md`（S1–S26、E8–E15）
 > 范围：只设计 `heurena-sandbox` 这一个子项目
+> 依赖：**unisolate 已实现**（见 `../unisolate/README.md`）
+
+---
+
+## 零、这份文档改了什么
+
+初版设计建立在三个前提上，**全部已失效**：
+
+| 初版假设 | 现在 | 依据 |
+|---|---|---|
+| 底层用 **isolate** | 自建 `unisolate` | S23：isolate 在 WSL2 里 SIGSEGV（实测复现） |
+| **box 池**、`--box-id`、`--meta` | 不存在这些概念 | 同上 |
+| `read` 需要 `timeoutMs` | **`read` 没有超时**，终止交给限额 | unisolate README / 架构设计 §2.2a |
+| 沙箱自己管 Player 进程 | **unisolate 管**，沙箱只管 Judge | S21 在 unisolate 里天然成立 |
+
+**初版还能用的部分**：§三 的两条协议形状、§四 的生命周期、§九 的失败分类、
+§十 的「明确不做」。这几节只做了与 unisolate 接口对齐的修订。
 
 ---
 
@@ -15,27 +32,41 @@
 
 它不知道题目、不知道胜负规则、不知道积分。它知道的是：代码、限额、进程、管道、资源用量。
 
+**它和 unisolate 的分工**：
+
+| | unisolate | Sandbox |
+|---|---|---|
+| 管什么 | 一个 child 的笼子 | 一次评测的全过程 |
+| 认识 Judge 吗 | 不认识 | 认识 |
+| 认识 Player 吗 | 不认识（它看到的是 child） | 认识（Judge 告诉它） |
+| 提供 | `spawn` / `Handle` / `Facts` | HTTP 入口、RPC、生命周期、心跳 |
+
+**Sandbox 不自己 fork 进程**（除了 Judge）。Player 全部经 unisolate 起。
+
 ---
 
 ## 二、组件
 
 ```
-┌─ WSL ───────────────────────────────────────────────────┐
-│                                                          │
-│  Sandbox（常驻进程，Python）                              │
-│  ├── HTTP 入口        ← Server 发任务 / 收结果            │
-│  ├── Evaluation 管理器 ← 每个原子评测一个实例              │
-│  │     ├── 临时目录 /tmp/heurena/<eval-id>/               │
-│  │     ├── Judge 子进程（独立 session）                   │
-│  │     ├── 私有 Unix socket（Judge ↔ Sandbox）           │
-│  │     ├── 墙钟监督（到点杀整棵树）                        │
-│  │     └── isolate 子进程（每个 Player 一个）              │
-│  └── Box 池           ← isolate box-id 分配与回收         │
-│                                                          │
-└──────────────────────────────────────────────────────────┘
+┌─ WSL ────────────────────────────────────────────────────────┐
+│                                                               │
+│  Sandbox（常驻进程，Python，root）                             │
+│  ├── HTTP 入口         ← Server 发任务 / 收结果                │
+│  ├── Evaluation 管理器  ← 每个原子评测一个实例                  │
+│  │     ├── 临时目录 /tmp/heurena/<eval-id>/                    │
+│  │     ├── cgroup 子树 /sys/fs/cgroup/unisolate/<eval-id>/     │
+│  │     │     └── 内存预算写在这里（评测级）                     │
+│  │     ├── Judge 子进程（独立 session，裸跑、受信）            │
+│  │     ├── 私有 Unix socket（Judge ↔ Sandbox）                │
+│  │     ├── 评测墙钟（到点杀 cgroup 子树，无返回值）             │
+│  │     └── unisolate Handle 集合 ← Judge 要的每个 Player       │
+│  └── （无 box 池：unisolate 的 uid 池是它自己的内部事务）       │
+│                                                               │
+└───────────────────────────────────────────────────────────────┘
 ```
 
-**关键：Sandbox 是唯一持有 isolate 进程句柄的地方。** Judge 只说「跑这个」，不碰 isolate。
+**关键：Sandbox 是唯一持有多有 Handle 的地方。** Judge 只说「跑这个」，
+不碰 Handle，也永远不知道 Player 的 pid、uid、cgroup 路径。
 
 ---
 
@@ -72,15 +103,22 @@ POST /evaluate
 
 > `outcome` 对 Sandbox 完全不透明。它只做两件事：**保证是合法 JSON**、**限制大小**（防 Judge 返回 10 GB）。
 
-**心跳**：评测进行中，Sandbox 每 10 秒向 Server 发一次 `POST /heartbeat {evaluationId}`。这个方向是 Sandbox → Server（因为 Server 要知道「活着」）。
+**心跳**：评测进行中，Sandbox 每 10 秒向 Server 发一次 `POST /heartbeat {evaluationId}`。
+
+**`killLimits` 怎么落地**：
+
+| 值 | 用在哪 |
+|---|---|
+| `wallMs` | Sandbox 自己的评测墙钟（到点杀 cgroup 子树） |
+| `memMb` | 写在 `<eval-id>/` cgroup 上的 `memory.max` |
+
+后者是**评测级预算**，Player 的 `memMb` 是**单个 child 的上限**，层级继承，两者都生效。
 
 ### 3.2 Judge ↔ Sandbox（私有 Unix socket）
 
 **每个评测一个独立的 socket**，路径通过环境变量传给 Judge：`HEURENA_SOCKET=/tmp/heurena/<eval-id>/rpc.sock`
 
-**为什么不用 stdin/stdout**：Judge 一定会 `print()` 调试。协议走 stdout 会被污染。
-
-**为什么每个评测一个 socket**：天然隔离，一个 Judge 碰不到别人的 socket。
+**为什么不用 stdin/stdout**：Judge 一定会 `print()` 调试，协议走 stdout 会被污染。
 
 #### 消息格式
 
@@ -88,22 +126,24 @@ POST /evaluate
 
 ```jsonc
 // 启动一个 Player
-→ {"id":1,"op":"spawn","code":"...","language":"python",
-   "cpuMs":14000,"wallMs":20000,"memMb":1024,"procLimit":64}
+→ {"id":1,"op":"spawn",
+   "files":{"main.py":"..."},          // 文件名 → 内容，扁平
+   "command":["python3","-u","-I","main.py"],
+   "limits":{"wallMs":20000,"cpuMs":14000,"memMb":1024,"procLimit":64}}
 ← {"id":1,"ok":true,"player":"p1"}
 
 // 写 Player 的 stdin
 → {"id":2,"op":"write","player":"p1","data":"8 8\n"}
 ← {"id":2,"ok":true}
 
-// 读 Player 的 stdout
-→ {"id":3,"op":"read","player":"p1","maxBytes":65536,"timeoutMs":5000}
+// 读 Player 的 stdout —— 注意：没有 timeoutMs
+→ {"id":3,"op":"read","player":"p1","maxBytes":65536}
 ← {"id":3,"ok":true,"data":"7 8\n","eof":false}
 
 // 等 Player 结束，拿资源数据
 → {"id":4,"op":"wait","player":"p1"}
 ← {"id":4,"ok":true,"status":"ok","cpuMs":120,"wallMs":130,
-   "memKb":23000,"exitCode":0}
+   "memPeakKb":23000,"exitCode":0,"signal":null,"stderrTail":"..."}
 
 // 主动杀掉
 → {"id":5,"op":"kill","player":"p1"}
@@ -114,28 +154,58 @@ POST /evaluate
 ← {"id":6,"ok":true}
 ```
 
-#### Player 的 status（Sandbox 只报事实）
+**与初版的三处差异**：
+
+1. `spawn` 不再有 `language` 字段，改成 `command`（unisolate §2.3：加语言 = 笼子零改动）
+2. `spawn` 带 `files`（多文件，不是单个 `code` 字符串）
+3. `read` **没有 `timeoutMs`**，见下
+
+#### Player 的 status
+
+unisolate 的 `Facts.status` 原样透传，**Sandbox 不加工**：
 
 | status | 含义 |
 |---|---|
-| `ok` | 正常退出 |
+| `ok` | 正常退出（0） |
 | `cpu_exceeded` | 超过 `cpuMs` |
 | `wall_exceeded` | 超过 `wallMs` |
-| `mem_exceeded` | 超过 `memMb` |
-| `output_exceeded` | 输出超过上限 |
+| `mem_exceeded` | 内核 OOM 杀掉 |
+| `killed` | Judge 主动 kill |
 | `nonzero_exit` | 非零退出码 |
-| `signaled` | 被信号杀死 |
-| `internal_error` | isolate 自身出错 |
+| `signaled` | 被信号杀死（不是我们能归因的那种） |
+| `internal_error` | unisolate 自己出错 |
 
 **Sandbox 不做任何判定。** `cpu_exceeded` 是不是「输」，由 Judge 决定。
 
-#### `read` 为什么需要 `timeoutMs`
+> 初版还有个 `output_exceeded`。**删掉**：输出总量上限归 Sandbox 读端计数，
+> 不是一个进程死因。达到上限时 Sandbox 直接 `kill`，Player 的 status 就是 `killed`。
 
-Player 可能只是 `sleep()`——CPU 用量是 0，但游戏卡住。
+#### `read` 为什么不需要 `timeoutMs`
 
-不加超时的话，Judge 会一直等到整个评测的墙钟被杀。加了超时，Judge 能自己决定「这人超时了，判负」。
+初版这条写错了。它说「不加超时的话 Judge 会一直等到整个评测的墙钟被杀」——
+这只在 Player 永远不会死的前提下成立，而它一定会死：
 
-**这是必须的，不是可选的。**
+```
+Player 卡住  →  Judge 设的 wallMs 到点  →  unisolate 杀掉它
+            →  stdout 关闭  →  read 返回 eof
+```
+
+**终止是限额的职责，不是 API 的职责。** 想表达「这一手想太久了」，Judge 有两个选项：
+
+| 做法 | 什么时候用 |
+|---|---|
+| 给 Player 一个更紧的 `wallMs` | 大多数情况，最简单 |
+| 自己包一层 `select(fd, timeout)` | 需要「单步超时但进程继续」时 |
+
+后者的出口是 unisolate 的 `Handle.fileno()`，Sandbox 把它映射成 RPC 的一个字段：
+
+```jsonc
+→ {"id":3,"op":"read","player":"p1","maxBytes":65536,"callerTimeoutMs":5000}
+← {"id":3,"ok":true,"data":"","eof":false,"timedOut":true}
+```
+
+**注意**：`timedOut` 是 **Sandbox 加的**，unisolate 没有这个概念。
+Sandbox 用 `select` 自己实现，Player 不受影响，Judge 拿到一个明确的信号。
 
 ---
 
@@ -146,20 +216,21 @@ sequenceDiagram
     participant S as Server
     participant SB as Sandbox
     participant J as Judge
-    participant I as isolate
+    participant U as unisolate
 
     S->>SB: POST /evaluate
-    SB->>SB: 建临时目录 / 开 socket / 分配 box 池
-    SB->>J: 启动（独立 session，环境变量给 socket 路径）
+    SB->>SB: cgroup.create_group(<eval-id>) + 写 memory.max
+    SB->>SB: 建临时目录 / 开 socket
+    SB->>J: 启动（独立 session，env 给 socket 路径）
     loop 评测进行中
         SB->>S: POST /heartbeat（每 10 秒）
         J->>SB: spawn / write / read / wait
-        SB->>I: isolate --run
-        I-->>SB: 进程输出 + --meta
-        SB-->>J: 事实数据
+        SB->>U: unisolate.spawn(cgroup_parent=<eval-id>)
+        U-->>SB: Handle + Facts
+        SB-->>J: 事实数据（status / 用量）
     end
     J->>SB: finish {outcome}
-    SB->>SB: 杀残留进程 / 回收 box / 删临时目录
+    SB->>SB: kill 残留 Handle / 删 cgroup 子树 / 删临时目录
     SB-->>S: 200 {ok, outcome, usage}
 ```
 
@@ -169,78 +240,90 @@ sequenceDiagram
 |---|---|---|
 | Judge 发 `finish` 并退出 | Sandbox | 清理 → 返回 outcome |
 | Judge 崩溃（非零退出 / 信号） | Sandbox | 清理 → 返回 `judge_crashed` |
-| Judge 超过安全墙钟 | Sandbox | **杀整棵树 → 不返回结果** → Server 心跳超时回收 |
+| Judge 超过评测墙钟 | Sandbox | **写 `<eval-id>/cgroup.kill` → 不返回结果** → Server 心跳超时回收 |
 | Judge 退出但没发 `finish` | Sandbox | 清理 → 返回 `no_outcome` |
 
 **第三种是唯一「没有响应」的情况**——这是刻意设计（S22）。
 
+**清理为什么是安全的**：`<eval-id>/cgroup.kill` 是递归的，一次写掉 Judge、
+所有 Player、以及它们 fork 出来的任何东西。unisolate 的 watchdog 只管自己的
+子树，Sandbox 的资源回收管整个评测。
+
 ---
 
-## 五、isolate 接入
+## 五、unisolate 接入
 
 ### 5.1 每次 spawn 的完整动作
 
 ```
-① 从 box 池取一个 box-id
-② isolate --box-id=N --init
-③ 把 Player 代码写进 box 目录，权限设为可读
-④ isolate --box-id=N --time=<cpu秒> --wall-time=<墙钟秒> \
-        --mem=<MB> --processes=<N> --meta=<文件> \
-        --run -- python3 main.py
-⑤ 读 --meta 文件 → 转成 status/cpuMs/wallMs/memKb/exitCode
-⑥ isolate --box-id=N --cleanup
-⑦ box-id 归还池
+① unisolate.spawn(files, command, limits, cgroup_parent=<eval-id>)
+     ├── 借 uid（内部，Sandbox 不感知）
+     ├── 建 <eval-id>/host-<token>/child-N/
+     ├── 写 memory.max / pids.max
+     ├── 起 shim → 六步 → exec Player
+     └── 起监督线程
+② 返回 Handle（Player 已在跑）
+③ Judge 用 write / read / wait / kill / facts
+④ handle.close() 或评测结束时统一 close
 ```
 
-### 5.2 两个必须验证的点（Step 0）
+**Sandbox 要做的事只有三件**：调用、映射、清理。
 
-| # | 待验证 | 为什么 |
-|---|---|---|
-| 1 | `--time` 到底是 CPU 时间还是墙钟 | 决定严格限制怎么设 |
-| 2 | `--meta` 的确切字段名与格式 | 决定解析代码怎么写 |
-| 3 | box 初始化 + 清理的真实耗时 | 决定要不要复用 box |
+### 5.2 不再有 Step 0 待测项
 
-**这三个没测过，设计里不能写死。**
+初版列了三个「必须实测」：`--time` 语义、`--meta` 格式、box 耗时。
+**这三个概念都不存在了。** unisolate 的 Step 0 已全部测完
+（`../unisolate/docs/Step0-实测报告.md`，34 项断言）。
+
+Sandbox 自己的待测项见 §十一。
 
 ### 5.3 stdin/stdout 怎么接
 
-isolate 的 `--run` 继承父进程的 stdio。所以：
-
 ```
-Sandbox 起 isolate 子进程（stdin=PIPE, stdout=PIPE）
-  ↓
-Judge 的 write() → Sandbox → isolate 的 stdin → Player
-Judge 的 read()  → Sandbox ← isolate 的 stdout ← Player
+Judge 的 write() → Sandbox → Handle.write() → Player 的 stdin
+Judge 的 read()  → Sandbox ← Handle.read()  ← Player 的 stdout
 ```
 
-**数据要多走两跳**（Player→isolate→Sandbox→socket→Judge）。五子棋这种文本协议完全无感，但这是设计上的已知代价。
+**两跳**（Player → unisolate → Sandbox → socket → Judge）。五子棋这种文本协议完全无感。
+
+**stderr 不经过 Judge**：unisolate 后台读走，只留最后 4 KiB，存在
+`Facts.stderr_tail` 里。Judge 想要时从 `wait` 的返回里拿。
 
 ---
 
 ## 六、限额
 
-| 层 | 谁设 | 怎么执行 | 超了 |
+| 层 | 谁设 | 谁执行 | 超了 |
 |---|---|---|---|
-| Player CPU | Judge（`spawn.cpuMs`） | isolate `--time` | 返回 `cpu_exceeded` |
-| Player 墙钟 | Judge（`spawn.wallMs`） | isolate `--wall-time` | 返回 `wall_exceeded` |
-| Player 内存 | Judge（`spawn.memMb`） | isolate `--mem` | 返回 `mem_exceeded` |
-| Player 进程数 | Judge（`spawn.procLimit`） | isolate `--processes` | spawn 失败 / 被杀 |
-| **Evaluation 墙钟** | **Sandbox** | 自己计时，到点杀 Judge 的整个 session | **无返回值** |
-| Evaluation 内存 | Sandbox | 可选：cgroup 限制整个评测 | 杀树 |
+| Player CPU | Judge（`spawn.limits.cpuMs`） | unisolate 监督线程（轮询 `cpu.stat`） | `cpu_exceeded` |
+| Player 墙钟 | Judge（`spawn.limits.wallMs`） | unisolate 监督线程（deadline） | `wall_exceeded` |
+| Player 内存 | Judge（`spawn.limits.memMb`） | **内核** `memory.max` | `mem_exceeded` |
+| Player 进程数 | Judge（`spawn.limits.procLimit`） | **内核** `pids.max` | spawn 失败 / 被杀 |
+| **Evaluation 内存** | **Sandbox**（`killLimits.memMb`） | **内核**，写在 `<eval-id>/` 上 | 内核挑一个 child 杀 |
+| **Evaluation 墙钟** | **Sandbox**（`killLimits.wallMs`） | Sandbox 自己计时 → `cgroup.kill` | **无返回值** |
 
-**注意：Judge 自己没有 CPU 限制。** 它唯一的约束是评测墙钟。Judge 如果空转，就是烧到墙钟为止——这是 S22 第②层的设计意图。
+**注意：Judge 自己没有 CPU 限制。** 它唯一的约束是评测墙钟。Judge 如果空转，
+就是烧到墙钟为止——这是 S22 第②层的设计意图。
+
+**评测级内存预算的语义**（unisolate 架构设计 §4.5）：父 cgroup 的
+`memory.max` 压住所有子级总和。超了内核挑一个 child 杀，**不保证是罪魁祸首**。
+这是上层预算设计的问题，unisolate 和 Sandbox 都不兜。
 
 ---
 
 ## 七、并发
 
-| 项 | 建议值 | 理由 |
+| 项 | 值 | 理由 |
 |---|---|---|
-| 同时评测数 | **4** | 每个评测最多 2 个 Player + 1 个 Judge；WSL 内存 8 GB 下安全 |
-| 每评测最大 Player 数 | **8** | 防止 Judge 写错循环 spawn 一万次 |
-| box-id 池 | 与并发数匹配 | isolate 支持 0–999 |
+| 同时评测数 | **4**（可配） | 4 × 2 Player = 8 个 slot，unisolate 池有 16 |
+| 每评测最大 Player 数 | **8** | 防止 Judge 写错循环 spawn |
+| unisolate uid 池 | **16** | 8 局并发 × 2，剩 8 个给拆除中的评测 |
 
-**并发数要可配置**，因为以后换机器要调。
+**为什么 16 够**：对战时一个评测只有 2 个 Player。16 = 8 个并发评测。
+池耗尽时 unisolate 抛干净的 `SpawnError(no_free_uid)`，Sandbox 转成
+`spawn_failed` 返回给 Judge。
+
+**并发数可配**：`UNISOLATE_POOL_SIZE` 环境变量。
 
 ---
 
@@ -256,7 +339,25 @@ Judge 的 read()  → Sandbox ← isolate 的 stdout ← Player
     judge.err
 ```
 
-**评测结束（无论成败）→ 整个目录删除。** 删之前如果失败，把 `judge.err` 尾部带进错误信息返回给 Server。
+**cgroup 侧**：
+
+```
+/sys/fs/cgroup/unisolate/<eval-id>/          ← Sandbox 建，写 memory.max
+  ├── host-<token>/                          ← unisolate 建（每个宿主进程一个）
+  │     └── child-<pid>-<n>/                 ← 每个 Player
+  └── ...（Judge 不在 cgroup 里）
+```
+
+**评测结束（无论成败）→ 两样都删**：
+
+1. `cgroup.remove_tree(<eval-id>)` —— 递归 kill + 删目录
+2. `rm -rf /tmp/heurena/<eval-id>/`
+
+删之前如果失败，把 `judge.err` 尾部带进错误信息返回给 Server。
+
+**为什么两套清理都存在**：unisolate 的 watchdog 保的是「宿主进程死了，它的
+child 也死」；Sandbox 保的是「这次评测结束了，它的一切都消失」。前者是最后一道
+防线，后者是正常路径。
 
 ---
 
@@ -269,10 +370,14 @@ Judge 的 read()  → Sandbox ← isolate 的 stdout ← Player
 | `judge_crashed` | Judge 非零退出或被信号杀 |
 | `no_outcome` | Judge 正常退出但没发 `finish` |
 | `bad_outcome` | Judge 的 outcome 不是合法 JSON / 超过大小上限 |
-| `spawn_failed` | isolate 起不来（box 耗尽 / 系统错误） |
+| `spawn_failed` | unisolate 起不来（池耗尽 / 系统错误 / 六步失败） |
 | `internal_error` | Sandbox 自己出错 |
 
 **「评测被安全墙钟杀掉」不在这张表里**——那种情况没有响应。
+
+`spawn_failed` 的 `detail` 里带 unisolate 的结构化原因，例如
+`setup_failed: resolve-command: /work/main.py: not executable (mode 444)`。
+**不要把裸异常字符串塞进去**——Judge 需要能读懂。
 
 ---
 
@@ -285,6 +390,8 @@ Judge 的 read()  → Sandbox ← isolate 的 stdout ← Player
 | 保存历史 / 重跑 | 无状态 |
 | 自己管理 WSL | S14：用户手动 |
 | 消息队列 / 持久化 | 内存里跑，掉了就掉了 |
+| **自己管 Player 进程** | unisolate 管（S21 在那里天然成立） |
+| **输出总量上限** | Judge 的 `read` 循环自己计数；Sandbox 只在读端计量 |
 
 ---
 
@@ -292,33 +399,40 @@ Judge 的 read()  → Sandbox ← isolate 的 stdout ← Player
 
 | # | 风险 | 影响 | 应对 |
 |---|---|---|---|
-| 1 | isolate 参数与 `--meta` 格式未实测 | 解析错误 → 数据全错 | **Step 0 必须实测** |
-| 2 | box 初始化耗时未知 | 50 次 spawn 可能慢 | Step 0 测；必要时复用 box |
-| 3 | WSL 内存上限（默认 50%） | 4 并发评测可能 OOM | 配 `.wslconfig` 的 `memory=` |
-| 4 | Judge 写错导致死循环 spawn | box 耗尽 | 每评测 Player 数上限 |
-| 5 | 协议阻塞导致死锁 | 评测卡死到墙钟 | `read` 必须带超时 |
-| 6 | Player 输出洪泛 | 撑爆 Sandbox 内存 | `read` 有 `maxBytes`；输出总量上限 |
+| 1 | **并发时的 CPU 开销** | 16 个监督线程 × 100 Hz ≈ 1.2% 单核 | 实测过，可接受；`cpuMs` 没设的 child 完全不轮询 |
+| 2 | WSL 内存上限（默认 50%） | 4 并发评测可能 OOM | 配 `.wslconfig` 的 `memory=` |
+| 3 | Judge 写错导致死循环 spawn | 池耗尽 | 每评测 Player 数上限；`SpawnError` 是干净错误 |
+| 4 | 协议阻塞导致死锁 | 评测卡死到墙钟 | **`read` 的阻塞由 Player 的 `wallMs` 解除**（§3.2） |
+| 5 | Player 输出洪泛 | 撑爆 Sandbox 内存 | `read` 有 `maxBytes`；Sandbox 在读端计总量 |
+| 6 | **评测级内存预算杀错对象** | 一个 Player 吃爆，另一个被误杀 | 已知语义；预算设计是上层的事 |
+| 7 | socket 上的大 `outcome` | 撑爆内存 | 大小上限 + 流式校验 |
 
 ---
 
-## 十二、执行步骤（待批准后）
+## 十二、执行步骤
+
+unisolate 已完成（S1–S9，171 单测 + 38 端到端 + 60 验收）。
+Sandbox 从零开始：
 
 | # | 步骤 | 验收 |
 |---|---|---|
-| **0** | **isolate 实测探针**：装 isolate、测 `--time` 语义、`--meta` 格式、box 耗时 | 打印真实数据，据此修正设计 |
-| 1 | Sandbox 骨架：HTTP 入口 + 评测目录 + 进程启动 | 能跑一个 `print("hi")` 的 Judge |
+| 1 | Sandbox 骨架：HTTP 入口 + 评测目录 + Judge 启动 | 能跑一个 `print("hi")` 的 Judge |
 | 2 | 协议层：Unix socket + JSON 消息 | Judge 能发 `finish`，Sandbox 收到 |
-| 3 | isolate 接入：`spawn` 跑通 | 能跑一个 Player 并拿到资源数据 |
+| 3 | unisolate 接入：`spawn` 映射 | Judge 能起一个 Player 并拿到 `Facts` |
 | 4 | 管道：`write` / `read` / `wait` / `kill` | 双向对话跑通 |
-| 5 | 安全墙钟：到点杀整棵树 | 死循环 Judge 被杀，无响应 |
-| 6 | 并发与清理 | 4 个评测同时跑，互不干扰 |
+| 5 | 评测墙钟 + cgroup 子树 | 死循环 Judge 被杀，无响应 |
+| 6 | 并发与清理 | 4 个评测同时跑，互不干扰，零残留 |
 | 7 | 端到端：五子棋 Judge + 两个假 Player | 返回胜负 |
 
 ---
 
-## 十三、待你确认
+## 十三、待确认
 
-1. **并发数 4** 起步，可以吗？
-2. **临时目录在 `/tmp/heurena/`**，还是想放别处（比如挂载到 Windows 侧方便看）？
-3. **box 复用还是每次新建**——这个我想等 Step 0 测完耗时再定，可以吗？
-4. **Judge 的 stdout 日志**要不要保留到评测结束后一段时间（方便排查），还是立刻删？
+| # | 问题 | 建议 |
+|---|---|---|
+| 1 | 并发数 4 起步 | 可以；池有 16，能扩到 8 |
+| 2 | 临时目录 `/tmp/heurena/` 还是挂到 Windows 侧 | `/tmp`（9p 慢 4 倍，实测） |
+| 3 | ~~box 复用还是每次新建~~ | **问题消失**：unisolate 没有 box |
+| 4 | Judge 的 stdout 日志保留多久 | 建议保留到下次评测开始，方便排查 |
+| 5 | **`callerTimeoutMs` 要不要加进 RPC** | 建议加；不然 Judge 只能靠调小 `wallMs` 表达「这步太慢」 |
+| 6 | **`stderrTail` 要不要透传给 Judge** | 建议透传；调试时是唯一线索 |
