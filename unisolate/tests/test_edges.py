@@ -209,5 +209,87 @@ class TestPipeEdges(unittest.TestCase):
             h.wait()
 
 
+@unittest.skipUnless(os.geteuid() == 0, "needs root")
+class TestStderr(TestPipeEdges):
+    """Two readers of the same stream, with different lifetimes.
+
+    stderr_stream() is for forwarding as it happens; Facts.stderr_tail is for
+    the post-mortem. Draining the first must not empty the second -- a caller
+    that forwards diagnostics would otherwise destroy the only record of why
+    a child died.
+    """
+
+    def test_stream_delivers_as_it_arrives(self):
+        code = (
+            "import sys, time\n"
+            "for i in range(3):\n"
+            "    sys.stderr.write(f'line {i}\\n'); sys.stderr.flush()\n"
+            "    time.sleep(0.15)\n"
+            "print('done', flush=True)\n"
+        )
+        with spawn(code, {"wallMs": 10_000, "memMb": 64}) as h:
+            seen = []
+            for _ in range(12):
+                chunk = h.stderr_stream()
+                if chunk:
+                    seen.append(chunk.decode().strip())
+                if h.poll():
+                    break
+                time.sleep(0.1)
+            tail = h.stderr_stream()
+            if tail:
+                seen.append(tail.decode().strip())
+            self.assertEqual(drain(h), b"done\n")
+            f = h.wait()
+
+        joined = "\n".join(seen)
+        for i in range(3):
+            self.assertIn(f"line {i}", joined)
+        self.assertIn("line 0", f.stderr_tail.decode())
+
+    def test_draining_the_stream_does_not_empty_the_tail(self):
+        with spawn("import sys\nsys.stderr.write('important\\n')\n",
+                   {"wallMs": 5000, "memMb": 64}) as h:
+            h.wait()
+            first = h.stderr_stream()
+            self.assertIn(b"important", first)
+            f_status = h.poll() or h.wait()
+        self.assertIn(b"important", f_status.stderr_tail,
+                      "the tail must survive a drain")
+
+    def test_stream_is_empty_when_nothing_was_written(self):
+        with spawn("print('quiet')\n", {"wallMs": 5000, "memMb": 64}) as h:
+            drain(h)
+            h.wait()
+            self.assertEqual(h.stderr_stream(), b"")
+            self.assertEqual(h.stderr_stream(), b"", "idempotent when empty")
+
+    def test_the_stream_is_bounded(self):
+        """A caller that never drains must not turn stderr into unbounded memory."""
+        code = (
+            "import sys\n"
+            "for _ in range(2000):\n"
+            "    sys.stderr.write('z' * 200 + '\\n')\n"
+            "sys.stderr.flush()\n"
+        )
+        with spawn(code, {"wallMs": 15_000, "memMb": 64}) as h:
+            h.wait()
+            buffered = h.stderr_stream()
+        self.assertLessEqual(len(buffered), config.STDERR_TAIL_BYTES)
+        self.assertGreater(len(buffered), 0)
+
+    def test_stderr_never_blocks_the_child(self):
+        """The reader must keep draining even if nobody calls stderr_stream."""
+        code = (
+            "import sys\n"
+            "for _ in range(1000):\n"
+            "    sys.stderr.write('q' * 200 + '\\n')\n"
+            "print('survived', flush=True)\n"
+        )
+        with spawn(code, {"wallMs": 15_000, "memMb": 64}) as h:
+            self.assertEqual(drain(h).strip(), b"survived")
+            self.assertIs(h.wait().status, Status.OK)
+
+
 if __name__ == "__main__":
     unittest.main()

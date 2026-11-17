@@ -102,7 +102,7 @@ class Handle:
     """
 
     def __init__(self, *, proc, leaf, slot, supervisor, pool, stdin_w, stdout_r,
-                 stderr_r, stderr_thread, stderr_state, stderr_lock):
+                 stderr_r, stderr_thread, stderr_state, stderr_queue, stderr_lock):
         self._proc = proc
         self._leaf = leaf
         self._slot = slot
@@ -114,6 +114,7 @@ class Handle:
         self._stderr_r = stderr_r
         self._stderr_thread = stderr_thread
         self._stderr_state = stderr_state
+        self._stderr_queue = stderr_queue
         self._stderr_lock = stderr_lock
 
         self._closed = False
@@ -240,6 +241,26 @@ class Handle:
             stderr_tail=self._stderr_bytes(),
             reason=detail,
         )
+
+    def stderr_stream(self) -> bytes:
+        """Everything the child has written to stderr since the last call.
+
+        This is the forwarding path: a caller that wants diagnostics as they
+        happen drains this on its own schedule. Facts.stderr_tail is the
+        separate post-mortem copy and is never consumed by draining here --
+        the two exist for different readers.
+
+        Returns b"" when nothing new has arrived. Never blocks: stderr is
+        diagnostic and must not become something a caller can stall on.
+
+        Bounded: a caller that drains less often than the child writes loses
+        the oldest bytes. The alternative is unbounded memory for output that
+        nobody asked to keep.
+        """
+        with self._stderr_lock:
+            data = self._stderr_queue[0]
+            self._stderr_queue[0] = b""
+            return data
 
     def _stderr_bytes(self) -> bytes:
         with self._stderr_lock:
@@ -397,12 +418,13 @@ def spawn(files: dict[str, str], command: list[str], limits: dict, *,
                                 cpu_ms=checked["cpuMs"], wall_ms=checked["wallMs"])
         supervisor.start()
 
-        stderr_thread, stderr_state, stderr_lock = _start_stderr_reader(stderr_r)
+        stderr_thread, stderr_state, stderr_queue, stderr_lock = _start_stderr_reader(stderr_r)
 
         return Handle(proc=proc, leaf=leaf, slot=slot, supervisor=supervisor,
                       pool=_pool, stdin_w=stdin_w, stdout_r=stdout_r,
                       stderr_r=stderr_r, stderr_thread=stderr_thread,
-                      stderr_state=stderr_state, stderr_lock=stderr_lock)
+                      stderr_state=stderr_state, stderr_queue=stderr_queue,
+                      stderr_lock=stderr_lock)
 
     except BaseException:
         for fd in opened:
@@ -444,14 +466,22 @@ def _format_setup_error(raw: bytes) -> str:
 
 
 def _start_stderr_reader(fd: int):
-    """Drain stderr in the background, keeping only a tail.
+    """Drain stderr in the background, keeping a tail and a drainable queue.
 
     Two jobs. The pipe must be drained or the child blocks writing
-    diagnostics that nobody asked for. And the last few KB are worth keeping:
-    a child that dies of its own bug says why on stderr, and by the time
-    anyone asks, the process is gone.
+    diagnostics that nobody asked for. And the bytes are worth keeping twice
+    over:
+
+      tail   the last STDERR_TAIL_BYTES, never consumed, for Facts
+      queue  what has arrived since the caller last drained it, for
+             Handle.stderr_stream()
+
+    They are separate on purpose. A caller that forwards stderr as it arrives
+    would otherwise empty the tail before anyone could read it in the
+    post-mortem, and the post-mortem is exactly when the tail matters.
     """
-    state = [b""]
+    state = [b""]           # rollover tail, never consumed
+    queue = [b""]           # pending for stderr_stream(), consumed by draining
     lock = threading.Lock()
 
     def drain():
@@ -464,7 +494,10 @@ def _start_stderr_reader(fd: int):
                 return
             with lock:
                 state[0] = (state[0] + chunk)[-STDERR_TAIL_BYTES:]
+                # The queue is bounded too: a caller that never drains must
+                # not turn stderr into unbounded memory.
+                queue[0] = (queue[0] + chunk)[-STDERR_TAIL_BYTES:]
 
     thread = threading.Thread(target=drain, name="unisolate-stderr", daemon=True)
     thread.start()
-    return thread, state, lock
+    return thread, state, queue, lock

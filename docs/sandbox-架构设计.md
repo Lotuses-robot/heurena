@@ -190,22 +190,59 @@ Player 卡住  →  Judge 设的 wallMs 到点  →  unisolate 杀掉它
             →  stdout 关闭  →  read 返回 eof
 ```
 
-**终止是限额的职责，不是 API 的职责。** 想表达「这一手想太久了」，Judge 有两个选项：
+**终止是限额的职责，不是 API 的职责。** 而且限额已经把两种超时都表达完了：
 
-| 做法 | 什么时候用 |
-|---|---|
-| 给 Player 一个更紧的 `wallMs` | 大多数情况，最简单 |
-| 自己包一层 `select(fd, timeout)` | 需要「单步超时但进程继续」时 |
+| 想限制什么 | 怎么设 | 超了 Judge 看到 |
+|---|---|---|
+| 总用时（棋钟式） | 一次 `spawn` 的 `wallMs` = 这位选手的总预算 | `wall_exceeded` |
+| 总 CPU | `cpuMs` | `cpu_exceeded` |
+| 单步卡死 | 同上——`wallMs` 到点，这一手就永远回不来 | `wall_exceeded` |
 
-后者的出口是 unisolate 的 `Handle.fileno()`，Sandbox 把它映射成 RPC 的一个字段：
+**所以 Judge 一行计时代码都不用写。** Player 是一个进程，从开局活到终局，
+`wallMs` 就是它的钟。超了 unisolate 杀掉它，`Facts.status` 直接告诉 Judge
+是哪种超时。**时间管理整个交给沙箱**，Judge 只读结果。
 
-```jsonc
-→ {"id":3,"op":"read","player":"p1","maxBytes":65536,"callerTimeoutMs":5000}
-← {"id":3,"ok":true,"data":"","eof":false,"timedOut":true}
+**唯一的限制**：Judge 不能在 Player「正在想」的时候单独掐掉某一步而不结束它。
+但对棋类来说这本来就不需要——**一步超时和全局超时是同一件事**，都是
+「这个人用完了自己的时间」。
+
+**因此 RPC 没有 `callerTimeoutMs`**：不需要，限额已经覆盖。
+
+#### Player 的 stderr：转发到 Judge 的 stderr
+
+**Player 的 stderr 不进协议，进日志。**
+
+```
+Player stderr ──► unisolate 后台线程 ──► Handle.stderr_stream()
+                                          │
+                                          ▼
+                              Sandbox 按行加 [p1] 前缀
+                                          │
+                                          ▼
+                                   Judge 的 stderr
+                                          │
+                                          ▼
+                              /tmp/heurena/<eval-id>/logs/judge.err
 ```
 
-**注意**：`timedOut` 是 **Sandbox 加的**，unisolate 没有这个概念。
-Sandbox 用 `select` 自己实现，Player 不受影响，Judge 拿到一个明确的信号。
+**Judge 的代码里看不到它**——只有人去看 `judge.err` 时才看到。这符合
+S26（Player 的 stdout 只承载协议、诊断走 stderr），而 Judge 自己的 stderr
+本来就是「给人看的」。
+
+**两条独立的数据路径**（unisolate 实测）：
+
+| 用途 | 接口 | 特点 |
+|---|---|---|
+| 实时转发 | `Handle.stderr_stream()` | 排空式，谁调谁拿走 |
+| 事后排查 | `Facts.stderr_tail` | 最后 4 KiB，**永不消耗** |
+
+两者都在 ring buffer 里，都在 4 KiB 处截断。**排空 stream 不会影响 tail**——
+这是两件不同的事，给两个不同的读者。
+
+**为什么不做成 RPC 操作**：让 Judge 流式读 Player 的 stderr，等于给它一个
+「Player 说了什么」的旁路——而 stderr 是诊断，不是数据。一旦 Judge 能从
+stderr 读到东西，就会有人开始用它传业务数据，然后 S26 就形同虚设。
+**转发到日志，不给读取接口**，这条线划在这里。
 
 ---
 
@@ -428,11 +465,11 @@ Sandbox 从零开始：
 
 ## 十三、待确认
 
-| # | 问题 | 建议 |
+| # | 问题 | 结论 |
 |---|---|---|
-| 1 | 并发数 4 起步 | 可以；池有 16，能扩到 8 |
-| 2 | 临时目录 `/tmp/heurena/` 还是挂到 Windows 侧 | `/tmp`（9p 慢 4 倍，实测） |
-| 3 | ~~box 复用还是每次新建~~ | **问题消失**：unisolate 没有 box |
-| 4 | Judge 的 stdout 日志保留多久 | 建议保留到下次评测开始，方便排查 |
-| 5 | **`callerTimeoutMs` 要不要加进 RPC** | 建议加；不然 Judge 只能靠调小 `wallMs` 表达「这步太慢」 |
-| 6 | **`stderrTail` 要不要透传给 Judge** | 建议透传；调试时是唯一线索 |
+| 1 | 并发数 4 起步 | ✅ 可以；池有 16，能扩到 8 |
+| 2 | 临时目录 `/tmp/heurena/` 还是挂到 Windows 侧 | ✅ `/tmp`（9p 慢 4 倍，实测） |
+| 3 | ~~box 复用还是每次新建~~ | ✅ **问题消失**：unisolate 没有 box |
+| 4 | Judge 的 stdout 日志保留多久 | ✅ 保留到下次评测开始 |
+| 5 | ~~`callerTimeoutMs` 要不要加进 RPC~~ | ✅ **不加**：Judge 自己计时就够（§3.2 棋钟） |
+| 6 | ~~`stderrTail` 要不要透传给 Judge~~ | ✅ **不走协议，转发到 Judge 的 stderr**（§3.2） |

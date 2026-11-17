@@ -101,6 +101,7 @@ in `sleep()` burns no CPU, so `cpuMs` can never fire.
 |---|---|
 | `write(bytes)` | Send to the child's stdin. Blocks until accepted. Raises `ChildGone` if the child is no longer reading. |
 | `read(max_bytes=65536)` | Read from stdout. Returns `ReadResult(data, eof)`. Blocks until data or end of stream. **No timeout** -- see below. |
+| `stderr_stream()` | Everything written to stderr since the last call. Never blocks; drain on your own schedule. |
 | `close_stdin()` | End of input. Safe to call twice. |
 | `fileno()` | The stdout read fd, for a caller that wants its own deadline with `select`. |
 | `poll()` | `Facts` if the child has ended, else `None`. |
