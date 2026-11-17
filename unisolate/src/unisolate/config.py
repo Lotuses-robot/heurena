@@ -58,12 +58,21 @@ CGROUP_ROOT = _env("UNISOLATE_CGROUP_ROOT", "/sys/fs/cgroup/unisolate")
 #: thread polling cpu.stat at 100 Hz. Measured: 32 slots idle-polling is
 #: 2.45% of one core; 16 is half that.
 POOL_SIZE = _env_int("UNISOLATE_POOL_SIZE", 16)
+if POOL_SIZE < 1:
+    raise ValueError(
+        f"UNISOLATE_POOL_SIZE must be at least 1, got {POOL_SIZE}. "
+        f"A pool of zero is not a smaller pool -- it is one that can never "
+        f"serve a spawn, and the failure would surface as no_free_uid on the "
+        f"first call rather than as the configuration error it is.")
 
 #: Starts above Ubuntu's UID_MAX=60000 so useradd never allocates here by
 #: accident, and stays below systemd's DynamicUser range (61184+).
 POOL_UID_BASE = _env_int("UNISOLATE_POOL_UID_BASE", 60001)
 
-#: usernames are "<PREFIX><NN>", zero-padded to two digits.
+#: usernames are "<PREFIX><NN>", zero-padded to two digits. Two digits covers
+#: the default pool; a larger pool produces names that sort lexically out of
+#: order (r99 before r100), which is untidy but not wrong -- nothing parses
+#: them. Raising the pool past 100 is a deployment choice, not a code change.
 POOL_NAME_PREFIX = _env("UNISOLATE_POOL_PREFIX", "unisolate-r")
 
 #: The pool occupies exactly [BASE, BASE + SIZE - 1]. Derived, not configured:

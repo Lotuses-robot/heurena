@@ -25,7 +25,6 @@ every subtree rather than for whichever one happened to be spawned first.
 
 from __future__ import annotations
 
-import atexit
 import os
 import subprocess
 import sys
@@ -44,8 +43,7 @@ class Watchdog:
     Started lazily by spawn(). The write end is never closed explicitly:
     closing it would look exactly like the host dying, and the watchdog would
     kill a subtree that is about to be cleaned up properly anyway. The
-    process exiting closes it, which is the signal we want -- so atexit is
-    used only to reap the child, not to signal it.
+    process exiting closes it, which is the signal we want.
     """
 
     def __init__(self, subtree: str) -> None:

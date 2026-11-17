@@ -83,7 +83,7 @@ class Facts:
     signal: int | None
     stderr_tail: bytes
     reason: str
-    """"Human-readable explanation. Not for branching -- that is `status`."""
+    # Human-readable explanation. Not for branching -- that is `status`.
 
     @property
     def ok(self) -> bool:

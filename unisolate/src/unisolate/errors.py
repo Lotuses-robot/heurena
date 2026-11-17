@@ -13,7 +13,6 @@ ChildGone is not an error condition at all in the usual sense -- it is the
 child ending, reported at the moment the caller tried to use a dead pipe.
 """
 
-
 from __future__ import annotations
 
 
@@ -46,7 +45,7 @@ class SpawnError(UnisolateError):
     `reason` is a short machine-readable tag so callers can branch without
     parsing prose. Current values:
 
-        no_free_uid     the pool is exhausted (32 concurrent children)
+        no_free_uid     the pool is exhausted (POOL_SIZE concurrent children)
         setup_failed    the shim died during the six steps; `detail` says which
         cgroup_exists   a leaf with this name is already present
         cgroup_io       cgroupfs refused a write (permissions, missing file)
@@ -63,5 +62,5 @@ class ChildGone(UnisolateError):
 
     Raised by write() when the pipe has no reader left. This is the expected
     way to learn a child died mid-conversation, not an internal fault -- the
-    child's own fate is in facts(), not in this exception.
+    child's own fate comes from wait(), not from this exception.
     """

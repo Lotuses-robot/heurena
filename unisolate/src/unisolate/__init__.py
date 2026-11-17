@@ -11,8 +11,9 @@ score is; those are the caller's business.
         command=["python3", "-u", "-I", "main.py"],
         limits={"wallMs": 10_000, "memMb": 256},
     )
-    h.wait()
-    print(h.facts().status, h.facts().cpu_ms)
+    facts = h.wait()
+    h.close()
+    print(facts.status, facts.cpu_ms)
 
 Requires root and Linux with cgroup v2. Run `unisolate-check` to see whether
 this host can do it.
@@ -36,9 +37,10 @@ def prepare() -> list[str]:
     """Make the host ready: uid pool, work dir, cgroup root. Idempotent.
 
     Called lazily by spawn on first use; exposed here so a caller can pay the
-    cost up front (about 100 ms for 32 accounts) instead of on the first
-    spawn. Importing the package does NOT call this -- an import should not
-    require root or touch the filesystem.
+    cost up front (about 100 ms per account, so a second or two for the
+    default pool) instead of on the first spawn. Importing the package does
+    NOT call this -- an import should not require root or touch the
+    filesystem.
     """
     import os
 
