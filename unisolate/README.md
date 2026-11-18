@@ -131,7 +131,7 @@ application policy and belongs in the application.
 |---|---|
 | `status` | the verdict, one of the eight below |
 | `wall_ms` | elapsed |
-| `cpu_ms` | final reading. **Can exceed `cpuMs`** -- the limit is enforced by observation, so the last sample is a little past it (measured 4-10 ms) |
+| `cpu_ms` | final reading. **Can exceed `cpuMs`** -- the limit is enforced by observation, so the last sample is a little past it (measured 8-13 ms) |
 | `mem_peak_kb` | peak |
 | `exit_code` / `signal` | whichever applies |
 | `stderr_tail` | last 4 KiB of stderr (unisolate drains it so the child never blocks) |
@@ -259,7 +259,7 @@ A worker thread exiting does **not** trigger this, which is why
 | Not multi-process | the uid pool's free list is per process; two processes both hand out slot 0. One consumer per host is the current assumption. |
 | Not multi-language | `command` can be anything, but only `python3` is validated and supported |
 | Not a security boundary against a determined attacker | no seccomp, no user namespace, no read restrictions on world-readable files |
-| CPU limit is approximate | enforced by polling, so the overshoot is 4-10 ms |
+| CPU limit is approximate | enforced by polling, so the overshoot is 8-13 ms |
 | The pool is 16 | configurable with `UNISOLATE_POOL_SIZE`; running out is a clean `SpawnError`, never a hang |
 
 ---
