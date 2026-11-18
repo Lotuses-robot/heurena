@@ -41,23 +41,25 @@
 
 ## 项目状态
 
-**当前阶段：两个子项目都已设计完成，`unisolate` 已交付，`heurena-sandbox` 待实现。**
+**当前阶段：两个子项目都已交付，平台其余部分（Server、前端、部署）未开工。**
 
 仓库是**三个部分**，边界清楚：
 
 ```
 Heurena/
 ├── docs/              跨项目决议（决议台账），不放任何单个项目的设计
-├── unisolate/         隔离执行层。已完成：211 单测 + 38 e2e + 61 验收
-└── heurena-sandbox/   评测执行器。设计完成，实现未开始
+├── unisolate/         隔离执行层。已交付：211 单测 + 38 e2e + 61 验收
+└── heurena-sandbox/   评测执行器。已交付：143 单测 + 19 攻击 + 8 场景
 ```
 
-**每个子项目的设计文档跟着自己的代码走**，放在各自的 `docs/` 里：
+| 项目 | 入口 | 设计 | 实测结果 |
+|---|---|---|---|
+| `unisolate/` | `README.md` / `CLAUDE.md` | `docs/架构设计.md` | `docs/测试报告.md` |
+| `heurena-sandbox/` | `README.md` / `CLAUDE.md` | `docs/协议设计.md` / `docs/架构设计.md` | `docs/测试报告.md` |
 
-| 项目 | 入口 | 设计 |
-|---|---|---|
-| `unisolate/` | `README.md` / `CLAUDE.md` | `docs/架构设计.md` |
-| `heurena-sandbox/` | `README.md` / `CLAUDE.md` | `docs/协议设计.md` / `docs/架构设计.md` |
+**两个子项目都能装、能跑。** `unisolate` 用 `install.sh` 装到 site-packages；
+`heurena-sandbox` 也一样，装完是 `/usr/local/bin/heurena-sandbox` 一条命令，
+任意目录可用。
 
 根 `docs/决议台账.md` 只记「定了什么 + 为什么」，不复制设计。
 跨项目的决策（S / E / L / B / I / X 系列）都在那里。
