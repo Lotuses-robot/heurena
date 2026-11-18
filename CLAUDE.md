@@ -41,33 +41,50 @@
 
 ## 项目状态
 
-**当前阶段：两个子项目都已交付，平台其余部分（Server、前端、部署）未开工。**
+**当前阶段：平台本体开工。执行层已交付，在另一个仓库。**
 
-仓库是**三个部分**，边界清楚：
+仓库是**两个部分**，都要新建：
 
 ```
 Heurena/
-├── docs/              跨项目决议（决议台账），不放任何单个项目的设计
-├── unisolate/         隔离执行层。已交付：211 单测 + 38 e2e + 61 验收
-└── heurena-sandbox/   评测执行器。已交付：143 单测 + 19 攻击 + 8 场景
+├── docs/        平台决议（P/U/I/B/E/L/X）。执行层决议不在这里
+├── server/      Server。Python + FastAPI（待建）
+└── web/         前端。TypeScript + React（待建）
 ```
 
-| 项目 | 入口 | 设计 | 实测结果 |
-|---|---|---|---|
-| `unisolate/` | `README.md` / `CLAUDE.md` | `docs/架构设计.md` | `docs/测试报告.md` |
-| `heurena-sandbox/` | `README.md` / `CLAUDE.md` | `docs/协议设计.md` / `docs/架构设计.md` | `docs/测试报告.md` |
+### 执行层在另一个仓库
 
-**两个子项目都能装、能跑。** `unisolate` 用 `install.sh` 装到 site-packages；
-`heurena-sandbox` 也一样，装完是 `/usr/local/bin/heurena-sandbox` 一条命令，
-任意目录可用。
+`heurena-execution`（`D:\Fatalis\Projects\heurena-execution`）：
 
-根 `docs/决议台账.md` 只记「定了什么 + 为什么」，不复制设计。
-跨项目的决策（S / E / L / B / I / X 系列）都在那里。
+| 项目 | 状态 |
+|---|---|
+| `unisolate/` | 已交付。211 单测 + 38 e2e + 61 验收 |
+| `heurena-sandbox/` | 已交付。143 单测 + 19 攻击 + 8 场景 + 4 压力 |
 
-旧设计（M1 那套 VPS + isolate 方案）已移出仓库，归档在
-`Projects/.archived/heurena-design-v1/`。**只读参考，不再是权威。**
+**它完全独立于本仓库**，只通过 HTTP 契约（`GET /api/sandbox/work`、
+`POST /api/sandbox/result`）被 Server 使用。不要在本仓库里改它，
+也不要指望它知道 Heurena 的存在——那是设计（S1 / S23 / S2 黑箱）。
 
-**开工前先读对应子项目的 `CLAUDE.md`**——那里有该项目的铁律和已知陷阱。
+读它的文档去那个仓库：
+
+| 要什么 | 去哪 |
+|---|---|
+| 协议权威 | `heurena-execution/heurena-sandbox/docs/协议设计.md` |
+| 怎么给 Judge 写代码 | `heurena-execution/heurena-sandbox/docs/Judge怎么写.md` |
+| Server 必须遵守的契约 | `heurena-execution/对接报告.md` §七 |
+| 执行层决议（S1–S81、E8–E12、N7–N11） | `heurena-execution/docs/决议台账.md` |
+| 实测数字 | `heurena-execution/回归报告.md`、各项目的 `docs/测试报告.md` |
+
+### 技术栈（已定，见台账 V 系列）
+
+| | |
+|---|---|
+| 后端 | Python + FastAPI（async 单事件循环） |
+| 前端 | TypeScript + React，独立工程，Vite 构建 |
+| 契约 | HTTP + JSON；类型由 OpenAPI 生成 |
+| 动机 | 学 React（如实记录——不是「Python 不行」） |
+
+**这两项尚未开始。** 没有用户明确说「开始」，不写实现代码。
 
 ---
 
@@ -79,11 +96,7 @@ Heurena/
 - 官方 WASM 可视化器可在 Node 中运行，与 Python scorer 对拍 180/180 一致
 - Python 解法峰值内存 23.4 MB
 - 判题是 CPU 密集型，耗时主要由「case 数 × 时限」决定
-
-**sandbox 相关的实测**（2026-11-17）记在
-`heurena-sandbox/docs/unisolate-缺陷反馈.md` 附二：评测 cgroup 的
-`cgroup.kill` 清空整棵树 0.000 s、`memory.oom.group` 不被子 cgroup 继承、
-`memory.max` 不配 `swap.max=0` 时预算不生效、watchdog 常驻约 9.4 MB。
+- 执行层的全部实测数字在 `heurena-execution/回归报告.md` §三
 
 ---
 
@@ -91,7 +104,9 @@ Heurena/
 
 - 开发机：Windows 11，18 核 / 15.6 GB
 - **不在用户本机跑重负载**（Docker 容器、大量并行进程）——用户明确要求过
-- 开发在 WSL：`wsl -d Ubuntu-24.04 --user root -- ...`（cgroup 与 unisolate 都要 root）
-- **仓库在 `/mnt/d`（9p）上，代码可以在那里跑；但 unisolate 必须装在原生盘**
-  （已装好，每次 spawn 差 4 倍：89 ms vs 22 ms）
+- 开发在 WSL：`wsl -d Ubuntu-24.04 --user root -- ...`
+- **仓库在 `/mnt/d`（9p）上。** 代码可以在那里跑，但有两个例外：
+  - unisolate 必须装在原生盘（已装好，每次 spawn 差 4 倍：89 ms vs 22 ms）
+  - **SQLite 库文件不能放 `/mnt/d`**（9p 上锁与 WAL 不可靠）——部署时放原生盘
+- Server 与前端**不需要 root**（不碰 cgroup），这是第一个不需要 root 的组件
 - 判题算力来源、部署形态：待定
