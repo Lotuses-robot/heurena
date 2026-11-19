@@ -1,0 +1,76 @@
+"""Entry point: parse args, open the database, load packs, serve.
+
+Startup order matters in two places and both are enforced here rather than
+documented and hoped for:
+
+* the three schemas are applied core -> dispatch -> versus, because each refers
+  to tables created by the one before;
+* every in-flight dispatch is invalidated before serving, so a result that
+  arrives for a game the previous process started cannot settle normally.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+
+import uvicorn
+
+from heurena_server import config as config_module
+from heurena_server.api.app import create_app
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="heurena-server")
+    p.add_argument("--db", default="heurena.db", help="SQLite file (not on /mnt)")
+    p.add_argument("--problems-dir", default="problems")
+    p.add_argument("--static-dir", default=None, help="built frontend (optional)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--secure-cookies", action="store_true",
+                   help="set Secure on the login cookie (required in production)")
+    p.add_argument("--log-level", default="INFO")
+    return p
+
+
+
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    # `--log-level warning` is how an operator writes it; logging wants
+    # WARNING. Accept the lowercase spelling rather than failing at startup
+    # with "Unknown level", which is a confusing way to die.
+    level = getattr(logging, str(args.log_level).upper(), None)
+    if not isinstance(level, int):
+        print(f"unknown log level: {args.log_level}", file=sys.stderr)
+        return 2
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    if args.db.startswith("/mnt/"):
+        print("refusing to use a database on /mnt: SQLite locking is unreliable on 9p",
+              file=sys.stderr)
+        return 2
+
+    cfg = config_module.Config(secure_cookies=args.secure_cookies)
+    app = create_app(db_path=args.db, cfg=cfg, problems_dir=args.problems_dir,
+                     static_dir=args.static_dir)
+    # One worker, always: the scheduler and the long-poll registry live in this
+    # process, and a second one would run a second scheduler.
+    uvicorn.run(
+        app, host=args.host, port=args.port, workers=1,
+        log_level=args.log_level.lower(),
+        # uvicorn appends its own Date to every response, one second stale.
+        # The dispatch response must carry the dispatch moment (S80), and two
+        # Date values in one header make a client read the wrong one -- see
+        # api/app.py's DateHeaderMiddleware. With this off, the application is
+        # the only source.
+        date_header=False,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

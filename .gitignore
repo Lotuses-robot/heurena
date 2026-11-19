@@ -9,3 +9,10 @@ dist/
 .serena/
 .idea/
 .vscode/
+# Server: local installs and the throwaway database
+server/.venv/
+server/.venv-win/
+server/.venv*/
+*.db
+*.db-wal
+*.db-shm

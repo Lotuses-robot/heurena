@@ -1,0 +1,242 @@
+"""Advancing matches: promotion, new games, and the frozen ladder.
+
+Called once a second by the scheduler, inside its transaction. Everything here
+is derived from state already in the database; nothing waits on anything.
+
+Two counts appear and they are deliberately different:
+
+* `game_index` counts games *created*, so a voided game still takes a number
+  and the next one does not collide with it.
+* Whether a match is over counts *effective* games, because L26 says ten
+  effective games. A voided game does not advance that count.
+
+Mixing them up produces either duplicate indexes or a match that ends two games
+early.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+
+from heurena_server.dispatch import record as records
+from heurena_server.versus.rules import matchmaking, outcomes
+
+PLAYERS = 2
+
+
+def run(cur, *, now: str, gate: int, rng=None) -> None:
+    """One tick. `rng` is injectable so a test can make the draw deterministic."""
+    """One tick's worth of versus work.
+
+    `gate` is how many matches may be running at once (v1: 1). A queued match
+    only becomes running if a slot is free *and* an opponent exists -- the
+    second condition is what stops a lone player from holding the gate while
+    waiting for someone to submit.
+    """
+    rng = rng or _rng()
+    _promote(cur, now=now, gate=gate, rng=rng)
+    _finish_completed_matches(cur, now=now)
+    _start_games(cur, now=now, rng=rng)
+    _freeze_ended_problems(cur, now=now)
+
+
+def _rng():
+    # A module-level Random would make tests flaky and replay impossible.
+    import random
+
+    return random.Random(secrets.randbits(64))
+
+
+# ── promotion ────────────────────────────────────────────────────────────────
+
+
+def _promote(cur, *, now: str, gate: int, rng) -> None:
+    cur.execute("SELECT COUNT(*) FROM matches WHERE status='running'")
+    if cur.fetchone()[0] >= gate:
+        return
+
+    cur.execute(
+        "SELECT id, user_id, problem_id FROM matches"
+        " WHERE status='queued' ORDER BY queued_at, id LIMIT 1"
+    )
+    head = cur.fetchone()
+    if head is None:
+        return
+    match_id, user_id, problem_id = head
+
+    candidates = _pool(cur, problem_id=problem_id, exclude=user_id)
+    if not candidates:
+        # No opponent yet. Stay queued: a match that cannot start must not
+        # occupy the gate, or one lonely player blocks every other problem.
+        return
+    # Draw once here so a pool that exists but is unreachable is not promoted
+    # and then immediately stuck with no game to create.
+    if matchmaking.pick_opponent(_rating(cur, user_id, problem_id), candidates, rng) is None:
+        return
+
+    cur.execute(
+        "UPDATE matches SET status='running', started_at=? "
+        "WHERE id=? AND status='queued'",
+        (now, match_id),
+    )
+
+
+# ── finishing matches ────────────────────────────────────────────────────────
+
+
+def _finish_completed_matches(cur, *, now: str) -> None:
+    """A running match with ten effective games is over.
+
+    This lives here rather than in settle because it has to be true regardless
+    of *how* the tenth game finished. Settling is one way a game ends; a
+    repaired record or a manually finished one is another, and neither would go
+    through settle. Called every second, this covers all of them.
+
+    Effective games, not games created: a voided game does not count (L26).
+    """
+    cur.execute(
+        f"""
+        SELECT m.id FROM matches m
+         WHERE m.status = 'running'
+           AND (SELECT COUNT(*) FROM versus_records v
+                  JOIN records r ON r.id = v.record_id
+                 WHERE v.match_id = m.id
+                   AND r.state = 'finished'
+                   AND {outcomes.effective_game_sql('v.verdict')})
+               >= m.games_target
+        """
+    )
+    for (match_id,) in cur.fetchall():
+        cur.execute(
+            "UPDATE matches SET status='finished', finished_at=?"
+            " WHERE id=? AND status='running'",
+            (now, match_id),
+        )
+
+
+# ── starting games ───────────────────────────────────────────────────────────
+
+
+def _start_games(cur, *, now: str, rng) -> None:
+    cur.execute(
+        "SELECT m.id, m.user_id, m.problem_id FROM matches m"
+        " WHERE m.status='running'"
+        "   AND NOT EXISTS ("
+        "     SELECT 1 FROM versus_records v JOIN records r ON r.id=v.record_id"
+        "      WHERE v.match_id=m.id AND r.state IN ('created','dispatched'))"
+    )
+    for match_id, user_id, problem_id in cur.fetchall():
+        _start_one(cur, match_id=match_id, user_id=user_id,
+                   problem_id=problem_id, now=now, rng=rng)
+
+
+def _start_one(cur, *, match_id, user_id, problem_id, now, rng) -> None:
+    candidates = _pool(cur, problem_id=problem_id, exclude=user_id)
+    opponent = matchmaking.pick_opponent(
+        _rating(cur, user_id, problem_id), candidates, rng
+    )
+    if opponent is None:
+        # Opponents vanished mid-match. The match stays running and holds the
+        # gate -- that is a management problem (L20), not something to paper
+        # over by ending the match early.
+        return
+
+    code_a = _active_code(cur, user_id, problem_id)
+    code_b = _active_code(cur, opponent.user_id, problem_id)
+    game_index = _next_game_index(cur, match_id)
+
+    record_id = records.create(
+        cur,
+        problem_id=problem_id,
+        seed=secrets.token_hex(16),
+        files={"player_a.py": code_a, "player_b.py": code_b},
+        players=PLAYERS,
+        now=now,
+    )
+    cur.execute(
+        "INSERT INTO versus_records"
+        " (record_id, match_id, game_index, player_a, player_b)"
+        " VALUES (?,?,?,?,?)",
+        (record_id, match_id, game_index, user_id, opponent.user_id),
+    )
+
+
+def _next_game_index(cur, match_id: int) -> int:
+    cur.execute(
+        "SELECT COUNT(*) FROM versus_records WHERE match_id=?", (match_id,)
+    )
+    return cur.fetchone()[0] + 1
+
+
+# ── snapshots ────────────────────────────────────────────────────────────────
+
+
+def _freeze_ended_problems(cur, *, now: str) -> None:
+    cur.execute(
+        "SELECT p.id FROM problems p WHERE p.ends_at < ?"
+        " AND NOT EXISTS (SELECT 1 FROM rating_snapshots s WHERE s.problem_id=p.id)",
+        (now,),
+    )
+    for (problem_id,) in cur.fetchall():
+        cur.execute(
+            f"""
+            INSERT INTO rating_snapshots (problem_id, user_id, rating, rank, frozen_at)
+            SELECT ?, r.user_id, r.value,
+                   ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
+                   ?
+              FROM ratings r
+             WHERE r.problem_id = ?
+               AND EXISTS (
+                 SELECT 1 FROM versus_records v
+                   JOIN records rec ON rec.id = v.record_id
+                  WHERE v.match_id IN (SELECT id FROM matches
+                                        WHERE problem_id = ? AND user_id = r.user_id)
+                    AND rec.state = 'finished'
+                    AND {outcomes.effective_game_sql('v.verdict')})
+            """,
+            (problem_id, now, problem_id, problem_id),
+        )
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def _pool(cur, *, problem_id: str, exclude: int) -> list[matchmaking.Candidate]:
+    """Active, unfrozen submissions other than `exclude`, with their ratings."""
+    cur.execute(
+        "SELECT s.user_id, r.value, s.submitted_at FROM submissions s"
+        " JOIN ratings r ON r.user_id=s.user_id AND r.problem_id=s.problem_id"
+        " WHERE s.problem_id=? AND s.is_active=1 AND s.frozen_at IS NULL"
+        "   AND s.user_id<>? ORDER BY s.submitted_at, s.user_id",
+        (problem_id, exclude),
+    )
+    return [
+        matchmaking.Candidate(user_id=uid, rating=rating, submitted_at=at)
+        for uid, rating, at in cur.fetchall()
+    ]
+
+
+def _rating(cur, user_id: int, problem_id: str) -> int:
+    cur.execute(
+        "SELECT value FROM ratings WHERE user_id=? AND problem_id=?",
+        (user_id, problem_id),
+    )
+    row = cur.fetchone()
+    # Every submission creates a rating row, so a missing one means the account
+    # has no active submission -- a bug upstream, not a normal empty case.
+    if row is None:
+        raise KeyError(f"no rating for user {user_id} on {problem_id}")
+    return row[0]
+
+
+def _active_code(cur, user_id: int, problem_id: str) -> str:
+    cur.execute(
+        "SELECT code FROM submissions"
+        " WHERE user_id=? AND problem_id=? AND is_active=1",
+        (user_id, problem_id),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise KeyError(f"no active submission for user {user_id} on {problem_id}")
+    return row[0]

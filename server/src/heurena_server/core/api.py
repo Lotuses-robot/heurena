@@ -1,0 +1,191 @@
+"""Accounts and problems: the endpoints that do not depend on a game type.
+
+Register, log in, log out, who am I; list problems, read one, fetch its
+resources. None of these touch `records` or any versus table.
+"""
+
+from __future__ import annotations
+
+import re
+
+from heurena_server.core import accounts, clock, packs
+from heurena_server.core.errors import ApiError
+
+USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
+
+#: Set by api/app.py so this module can read pack files without knowing where
+#: the problems directory is.
+_problems_dir = "/"
+
+
+def configure(*, problems_dir: str) -> None:
+    global _problems_dir
+    _problems_dir = problems_dir
+
+
+# ── auth ─────────────────────────────────────────────────────────────────────
+
+
+def register(
+    cur, *, invite: object, username: object, password: object, now: str,
+    min_password: int,
+) -> dict:
+    if not isinstance(invite, str) or not isinstance(username, str) or not isinstance(
+        password, str
+    ):
+        raise ApiError(400, "bad_request", "invite, username and password are required")
+
+    if not USERNAME.match(username):
+        raise ApiError(
+            400, "username_invalid",
+            "用户名须以字母开头，只含字母数字下划线，不超过 32 字符",
+        )
+    if len(password) < min_password:
+        raise ApiError(400, "password_too_short", f"密码至少 {min_password} 个字符")
+
+    cur.execute("SELECT used_by FROM invites WHERE code=?", (invite,))
+    row = cur.fetchone()
+    if row is None:
+        raise ApiError(400, "invite_invalid", "邀请码不存在")
+    if row[0] is not None:
+        raise ApiError(400, "invite_invalid", "邀请码已被使用")
+
+    cur.execute("SELECT 1 FROM users WHERE username=?", (username,))
+    if cur.fetchone() is not None:
+        raise ApiError(400, "username_taken", "用户名已被占用")
+
+    cur.execute(
+        "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
+        (username, accounts.hash_password(password), now),
+    )
+    user_id = cur.lastrowid
+    cur.execute("UPDATE invites SET used_by=?, used_at=? WHERE code=?", (user_id, now, invite))
+
+    return {"id": user_id, "username": username, "isAdmin": False}
+
+
+def login(cur, *, username: object, password: object, now: str) -> tuple[dict, str]:
+    """Returns (user, token). The token is what the cookie carries."""
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise ApiError(401, "invalid_credentials", "用户名或密码不正确")
+
+    cur.execute(
+        "SELECT id, username, password_hash, is_admin FROM users WHERE username=?",
+        (username,),
+    )
+    row = cur.fetchone()
+    if row is None or not accounts.verify_password(password, row[2]):
+        # Same error either way: saying "no such user" would reveal who exists.
+        raise ApiError(401, "invalid_credentials", "用户名或密码不正确")
+
+    user_id, name, _, is_admin = row
+    token = accounts.issue_token()
+    cur.execute(
+        "INSERT INTO sessions (token_hash,user_id,created_at,last_seen_at,expires_at)"
+        " VALUES (?,?,?,?,?)",
+        (accounts.hash_token(token), user_id, now, now,
+         clock.plus(now, days=30)),
+    )
+    return {"id": user_id, "username": name, "isAdmin": bool(is_admin)}, token
+
+
+def logout(cur, *, token: str | None) -> None:
+    if not token:
+        return
+    cur.execute("DELETE FROM sessions WHERE token_hash=?", (accounts.hash_token(token),))
+
+
+def me(cur, *, token: str | None, now: str) -> dict:
+    if not token:
+        return {"user": None}
+    user_id = accounts.session_user(cur, token, now=now)
+    if user_id is None:
+        return {"user": None}
+    cur.execute("SELECT username, is_admin FROM users WHERE id=?", (user_id,))
+    name, is_admin = cur.fetchone()
+    return {"user": {"id": user_id, "username": name, "isAdmin": bool(is_admin)}}
+
+
+# ── problems ─────────────────────────────────────────────────────────────────
+
+
+def list_problems(cur, *, now: str, is_ended=None) -> dict:
+    """Every problem with its phase.
+
+    `is_ended` is the problem type's predicate -- see `_status`. The api layer
+    passes versus's; core has no opinion on what "ended" means.
+    """
+    cur.execute(
+        "SELECT id, title, starts_at, ends_at FROM problems ORDER BY id"
+    )
+    items = []
+    for problem_id, title, starts_at, ends_at in cur.fetchall():
+        items.append(
+            {
+                "id": problem_id,
+                "title": title,
+                "status": _status(cur, problem_id, starts_at, now, is_ended),
+                "startsAt": starts_at,
+                "endsAt": ends_at,
+            }
+        )
+    return {"items": items}
+
+
+def get_problem(cur, *, problem_id: str, now: str, is_ended=None) -> dict:
+    """The problem itself. The caller adds `mySubmission` / `myMatch`.
+
+    Those two are versus knowledge, so they are composed in api/app.py rather
+    than here -- core must not import versus (docs/server-模块划分.md §五).
+    """
+    cur.execute(
+        "SELECT title, statement_path, starts_at, ends_at FROM problems WHERE id=?",
+        (problem_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise ApiError(404, "problem_not_found", "题目不存在")
+    title, statement_path, starts_at, ends_at = row
+
+    try:
+        media = packs.load_pack(f"{_problems_dir}/{problem_id}").files()
+    except packs.LoadError as exc:
+        raise ApiError(500, "internal_error", f"题目文件不可读: {exc}") from exc
+
+    return {
+        "id": problem_id,
+        "title": title,
+        "status": _status(cur, problem_id, starts_at, now, is_ended),
+        "startsAt": starts_at,
+        "endsAt": ends_at,
+        "statement": media.get(statement_path, ""),
+    }
+
+
+def get_resources(cur, *, problem_id: str) -> dict:
+    cur.execute("SELECT 1 FROM problems WHERE id=?", (problem_id,))
+    if cur.fetchone() is None:
+        raise ApiError(404, "problem_not_found", "题目不存在")
+    try:
+        pack = packs.load_pack(f"{_problems_dir}/{problem_id}")
+        media = pack.files()
+    except packs.LoadError as exc:
+        raise ApiError(500, "internal_error", f"题目文件不可读: {exc}") from exc
+    return {
+        "files": [{"name": name, "content": media[name]} for name in pack.resources
+                  if name in media]
+    }
+
+
+def _status(cur, problem_id: str, starts_at: str, now: str,
+            is_ended=None) -> str:
+    """`upcoming` / `ongoing` / `ended`.
+
+    "ended" is the problem type's answer -- for versus it means a frozen ladder
+    exists, which core cannot see. The caller passes `is_ended`; without one the
+    problem is never reported as ended, which is the correct fallback for a type
+    that has no end state of its own.
+    """
+    if is_ended is not None and is_ended(cur, problem_id):
+        return "ended"
+    return "upcoming" if now < starts_at else "ongoing"

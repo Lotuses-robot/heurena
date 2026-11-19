@@ -1,0 +1,230 @@
+"""The two sandbox endpoints: /work and /result.
+
+Both are thin. `/work` claims a record and assembles a pack from it; `/result`
+asks `records.finish` whether the key is current, and only then hands the answer
+to the problem type's handler -- in the same transaction, because a crash
+between "marked finished" and "rating updated" cannot be repaired afterwards.
+
+Neither knows what a versus game is. The handler comes from a registry that
+`api/app.py` fills in.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+
+from heurena_server.core import clock, packs
+from heurena_server.core.errors import ApiError
+from heurena_server.dispatch import record as records
+
+log = logging.getLogger(__name__)
+
+#: Filled by api/app.py. kind -> callable(cur, record_id, outcome, now).
+_handlers: dict[str, object] = {}
+
+#: Where the problem packs live on disk. `/work` re-reads a pack on every
+#: dispatch, so a directory that disappeared after startup fails loudly rather
+#: than shipping a pack with no judge.
+_problems_dir = "/"
+
+
+def configure(*, handlers: dict, problems_dir: str) -> None:
+    global _handlers, _problems_dir
+    _handlers = dict(handlers)
+    _problems_dir = problems_dir
+
+
+def _authenticate(cur, token: str) -> str:
+    """Return the sandbox token if it is whitelisted, else raise 401.
+
+    The database stores SHA-256 of the token, so the lookup is by hash and the
+    plaintext never has to exist anywhere in the server.
+    """
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    cur.execute("SELECT 1 FROM sandboxes WHERE token_hash=?", (digest,))
+    if cur.fetchone() is None:
+        raise ApiError(401, "unauthorized", "unknown sandbox token")
+    return token
+
+
+@dataclass(frozen=True)
+class Dispatch:
+    """A claimed evaluation, ready to send.
+
+    Two parts because they travel to different places: `payload` is the JSON
+    body, `dispatched_at` becomes the Date header. Putting the timestamp inside
+    the payload and popping it later would make a wire field look like a
+    private channel.
+    """
+
+    payload: dict
+    dispatched_at: str
+
+
+def work(cur, *, token: str, now: str, grace_seconds: int) -> Dispatch | None:
+    """Claim one evaluation for this sandbox, or None if there is nothing."""
+    _authenticate(cur, token)
+
+    claimed = records.claim(
+        cur, token=token, now=now, deadline=_deadline(now, 0, grace_seconds)
+    )
+    if claimed is None:
+        return None
+
+    cur.execute(
+        "SELECT judge_path, estimated_duration_ms, total_memory_mb"
+        " FROM problems WHERE id=?",
+        (claimed.problem_id,),
+    )
+    judge_path, duration_ms, memory_mb = cur.fetchone()
+
+    # The deadline depends on the problem, which is only known after the claim.
+    # Setting it now is safe: the caller holds the transaction, so no other
+    # request can observe the provisional value.
+    deadline = _deadline(now, 2 * duration_ms // 1000, grace_seconds)
+    cur.execute("UPDATE records SET deadline_at=? WHERE id=?", (deadline, claimed.id))
+
+    try:
+        pack_files = packs.load_pack(
+            f"{_problems_dir}/{claimed.problem_id}"
+        ).files()
+    except packs.LoadError as exc:
+        # The pack was loadable when the server started. Losing it now is a
+        # deployment mistake; failing the dispatch is better than sending a
+        # judge-less pack.
+        raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
+
+    files = {**pack_files, **claimed.files}
+    files["heurena.json"] = json.dumps({"seed": claimed.seed})
+
+    return Dispatch(
+        payload={
+            "evaluationId": str(claimed.id),
+            "key": claimed.key,
+            "files": files,
+            "entry": judge_path,
+            "killLimits": {"wallMs": 2 * duration_ms, "memMb": memory_mb},
+            "maxPlayers": claimed.players,
+        },
+        dispatched_at=claimed.dispatched_at,
+    )
+
+
+def result(cur, *, token: str, body: dict, now: str) -> str:
+    """Settle a sandbox's answer. Returns the outcome for the http layer.
+
+    The three return values map to the protocol's three answers:
+
+        "ok"        -> 200, the result was accepted
+        "duplicate" -> 200, already accepted; say so rather than 409, which
+                       would make the sandbox log a rejection for something
+                       that succeeded
+        "expired"   -> 409, this dispatch no longer exists
+    """
+    _authenticate(cur, token)
+
+    if not isinstance(body, dict):
+        raise ApiError(400, "bad_request", "body must be a JSON object")
+
+    key = body.get("key")
+    if not isinstance(key, str):
+        raise ApiError(400, "bad_request", "missing key")
+
+    # Two very different things arrive as ok:false and they must not be
+    # conflated:
+    #
+    #   insufficient_memory  the sandbox declined to start the task. Nothing
+    #                        ran, so the record goes back to the pool and this
+    #                        machine is cooled down (§3.4 / §4.7).
+    #
+    #   anything else        the task ran and failed -- a wall kill, a crashed
+    #                        judge, a memory kill. That is a real result: the
+    #                        record settles as a failure and the scheduler
+    #                        decides whether to try again. Treating it as a
+    #                        refusal would re-dispatch it every cooldown
+    #                        forever, which is exactly what happened.
+    if body.get("ok") is False:
+        kind = (body.get("error") or {}).get("kind", "")
+        if kind == "insufficient_memory":
+            return _refused(cur, token=token, key=key, body=body, now=now)
+        return _failed(cur, key=key, body=body, now=now)
+
+    finished = records.finish(cur, key=key, now=now)
+    if finished.status != "ok":
+        return finished.status
+
+    record = finished.record
+    cur.execute("SELECT kind FROM problems WHERE id=?", (record.problem_id,))
+    kind = cur.fetchone()[0]
+
+    handler = _handlers.get(kind)
+    if handler is None:
+        raise ApiError(500, "internal_error", f"no handler for kind {kind!r}")
+
+    handler(cur, record_id=record.id, outcome=body.get("outcome"), now=now)
+    return "ok"
+
+
+def _refused(cur, *, token: str, key: str, body: dict, now: str) -> str:
+    """Put a refusal back into the pool and cool this machine down.
+
+    Returns "expired" if the key is not current -- the record was reclaimed or
+    already settled, so there is nothing to undo.
+    """
+    cur.execute(
+        "SELECT id FROM records WHERE key=? AND state='dispatched'", (key,)
+    )
+    row = cur.fetchone()
+    if row is None:
+        return "expired"
+    record_id = row[0]
+
+    kind = (body.get("error") or {}).get("kind", "")
+    detail = (body.get("error") or {}).get("detail", "")[:500]
+    cur.execute(
+        "INSERT INTO refusals (sandbox_token, record_id, refused_at, detail)"
+        " VALUES (?,?,?,?)",
+        (token, record_id, now, f"{kind}: {detail}" if kind else detail),
+    )
+    cur.execute(
+        "UPDATE records SET state='created', key=NULL"
+        " WHERE id=? AND key=? AND state='dispatched'",
+        (record_id, key),
+    )
+    # `dispatches` is left alone: the evaluation was never run, so no attempt
+    # against the wall clock happened. `claim` incremented it optimistically.
+    cur.execute("UPDATE records SET dispatches=dispatches-1 WHERE id=?", (record_id,))
+
+    log.warning(
+        "evaluation %s refused by %s: %s", record_id, token[:8], kind or "no kind"
+    )
+    return "ok"
+
+
+def _failed(cur, *, key: str, body: dict, now: str) -> str:
+    """A task that ran and failed. Settle it; do not put it back in the pool.
+
+    The evaluation consumed machine time, so `dispatches` stays as claimed. The
+    record ends with no outcome, which is the truth: there is no verdict to
+    store. The scheduler sees a finished game with no verdict and starts a
+    replacement for the match.
+    """
+    finished = records.finish(cur, key=key, now=now)
+    if finished.status != "ok":
+        return finished.status
+    error = body.get("error") or {}
+    log.warning(
+        "evaluation %s failed: %s %s",
+        finished.record.id,
+        error.get("kind", "unknown"),
+        str(error.get("detail", ""))[:200],
+    )
+    return "ok"
+
+
+def _deadline(now: str, wall_seconds: int, grace_seconds: int) -> str:
+    """`now` + the evaluation's wall clock + the grace for the return trip (S55)."""
+    return clock.plus(now, seconds=wall_seconds + grace_seconds)

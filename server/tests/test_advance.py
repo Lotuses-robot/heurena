@@ -1,0 +1,318 @@
+"""Advancing matches: promoting from the queue, starting games, freezing ladders.
+
+Called once a second from the scheduler, inside its transaction. Everything here
+answers a question about state that is already in the database; nothing waits on
+anything.
+
+The tests drive `advance` with an explicit `now`, so time is data rather than
+something the test has to sleep through.
+"""
+
+import sqlite3
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from heurena_server.core.db import create_schema
+from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
+from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
+
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+from heurena_server.dispatch import record as rec
+from heurena_server.versus import advance
+
+NOW = "2026-11-19T10:00:00Z"
+
+
+def iso(seconds: int) -> str:
+    base = datetime(2026, 11, 19, 10, 0, 0, tzinfo=timezone.utc)
+    return (base + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class VersusCase(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:", isolation_level=None)
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        create_schema(self.conn, ALL_SCHEMAS)
+        self.cur = self.conn.cursor()
+        self.cur.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " fingerprint,loaded_at)"
+            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            (iso(-86400), iso(86400), NOW),
+        )
+
+    def user(self, name, submitted_at=None):
+        self.cur.execute(
+            "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
+            (name, "x", NOW),
+        )
+        uid = self.cur.lastrowid
+        self.cur.execute(
+            "INSERT INTO submissions (user_id,problem_id,code,submitted_at)"
+            " VALUES (?,?,?,?)",
+            (uid, "gomoku", "code", submitted_at or NOW),
+        )
+        self.cur.execute(
+            "INSERT INTO ratings (user_id,problem_id,value,updated_at)"
+            " VALUES (?,?,1500,?)",
+            (uid, "gomoku", NOW),
+        )
+        return uid
+
+    def match(self, user_id, *, status="queued", queued_at=None, target=10):
+        self.cur.execute(
+            "INSERT INTO matches (user_id,problem_id,status,queued_at,games_target)"
+            " VALUES (?,?,?,?,?)",
+            (user_id, "gomoku", status, queued_at or NOW, target),
+        )
+        return self.cur.lastrowid
+
+    def status_of(self, match_id):
+        return self.cur.execute(
+            "SELECT status FROM matches WHERE id=?", (match_id,)
+        ).fetchone()[0]
+
+    def records_of(self, match_id):
+        return self.cur.execute(
+            "SELECT record_id FROM versus_records WHERE match_id=?", (match_id,)
+        ).fetchall()
+
+
+class TestPromotion(VersusCase):
+    def test_a_lone_player_is_not_promoted(self):
+        # The pool has only himself: the match waits, and does not hold the gate.
+        alice = self.user("alice")
+        m = self.match(alice)
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "queued")
+
+    def test_with_an_opponent_available_it_runs(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice)
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "running")
+
+    def test_the_gate_limits_how_many_run(self):
+        alice, bob, carol = self.user("alice"), self.user("bob"), self.user("carol")
+        first = self.match(alice, queued_at=iso(0))
+        second = self.match(bob, queued_at=iso(10))
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(first), "running")
+        self.assertEqual(self.status_of(second), "queued")
+
+    def test_fifo_order(self):
+        alice, bob, carol = self.user("alice"), self.user("bob"), self.user("carol")
+        late = self.match(bob, queued_at=iso(10))
+        early = self.match(alice, queued_at=iso(0))
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(early), "running")
+        self.assertEqual(self.status_of(late), "queued")
+
+    def test_a_frozen_player_is_not_in_the_pool(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        self.cur.execute(
+            "UPDATE submissions SET frozen_at=? WHERE user_id=? AND problem_id='gomoku'",
+            (NOW, bob),
+        )
+        m = self.match(alice)
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "queued")
+
+
+class TestStartingGames(VersusCase):
+    def test_a_new_game_is_created_after_promotion(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice)
+        advance.run(self.cur, now=NOW, gate=1)
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(len(self.records_of(m)), 1)
+
+    def test_only_one_game_in_flight(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        for _ in range(3):
+            advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(len(self.records_of(m)), 1)
+
+    def test_the_next_game_starts_after_the_previous_one_finishes(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+        self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (record_id,))
+        self.cur.execute(
+            "UPDATE versus_records SET outcome=?, rating_a_before=1500,"
+            " rating_a_after=1516, rating_b_before=1500, rating_b_after=1484"
+            " WHERE record_id=?",
+            ('{"result":"a_win"}', record_id),
+        )
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(len(self.records_of(m)), 2)
+
+    def test_game_index_counts_games_created(self):
+        # Two games, the first voided: the second must be index 2, not 1.
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (first,) = self.records_of(m)[0]
+        self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (first,))
+        self.cur.execute(
+            "UPDATE versus_records SET outcome=? WHERE record_id=?",
+            ('{"result":"b_violation"}', first),
+        )
+        advance.run(self.cur, now=NOW, gate=1)
+        indexes = [
+            r[0]
+            for r in self.cur.execute(
+                "SELECT game_index FROM versus_records WHERE match_id=? ORDER BY record_id",
+                (m,),
+            )
+        ]
+        self.assertEqual(indexes, [1, 2])
+
+    def test_the_game_carries_both_players_code(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        self.cur.execute("UPDATE submissions SET code='# alice' WHERE user_id=?", (alice,))
+        self.cur.execute("UPDATE submissions SET code='# bob' WHERE user_id=?", (bob,))
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+        files = rec.get(self.cur, record_id).files
+        self.assertEqual(files["player_a.py"], "# alice")
+        self.assertEqual(files["player_b.py"], "# bob")
+
+    def test_the_match_owner_is_player_a(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+        a, b = self.cur.execute(
+            "SELECT player_a, player_b FROM versus_records WHERE record_id=?",
+            (record_id,),
+        ).fetchone()
+        self.assertEqual(a, alice)
+        self.assertEqual(b, bob)
+
+    def test_each_game_gets_a_fresh_seed(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (first,) = self.records_of(m)[0]
+        self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (first,))
+        self.cur.execute(
+            "UPDATE versus_records SET outcome=? WHERE record_id=?",
+            ('{"result":"a_win"}', first),
+        )
+        advance.run(self.cur, now=NOW, gate=1)
+        seeds = [
+            r[0]
+            for r in self.cur.execute(
+                "SELECT seed FROM records WHERE id IN"
+                " (SELECT record_id FROM versus_records WHERE match_id=?)",
+                (m,),
+            )
+        ]
+        self.assertEqual(len(seeds), 2)
+        self.assertNotEqual(seeds[0], seeds[1])
+
+
+class TestMatchEnd(VersusCase):
+    def test_a_match_at_target_finishes(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running", target=1)
+        self.cur.execute("UPDATE matches SET status='finished' WHERE id=?", (m,))
+        # Nothing to do: the match is already over.
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "finished")
+
+    def test_a_running_match_with_no_live_games_and_a_full_count_finishes(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running", target=1)
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+        self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (record_id,))
+        self.cur.execute(
+            "UPDATE versus_records SET outcome=?, rating_a_before=1500,"
+            " rating_a_after=1516, rating_b_before=1500, rating_b_after=1484"
+            " WHERE record_id=?",
+            ('{"result":"a_win"}', record_id),
+        )
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "finished")
+
+
+class TestSnapshots(VersusCase):
+    def test_nothing_is_frozen_before_the_end_time(self):
+        self.user("alice")
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(
+            self.cur.execute("SELECT COUNT(*) FROM rating_snapshots").fetchone()[0], 0
+        )
+
+    def test_the_ladder_is_frozen_once_the_problem_ends(self):
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        rows = self.cur.execute(
+            "SELECT user_id, rating, rank FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.assertEqual(rows, [(alice, 1516, 1)])
+
+    def test_only_players_who_played_are_frozen(self):
+        alice = self.user("alice")
+        bob = self.user("bob")  # submitted, never played
+        self._finish_a_game(alice)
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        ids = [r[0] for r in self.cur.execute("SELECT user_id FROM rating_snapshots")]
+        self.assertIn(alice, ids)
+        self.assertNotIn(bob, ids)
+
+    def test_equal_ratings_are_ranked_deterministically(self):
+        a, b = self.user("alice"), self.user("bob")
+        self._finish_a_game(a)
+        self._finish_a_game(b)
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        first = self.cur.execute(
+            "SELECT user_id FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.cur.execute("DELETE FROM rating_snapshots")
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        second = self.cur.execute(
+            "SELECT user_id FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.assertEqual(first, second, "same data must produce the same ranking")
+
+    def test_a_second_tick_does_not_freeze_twice(self):
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        advance.run(self.cur, now=iso(86400 + 2), gate=1)
+        self.assertEqual(
+            self.cur.execute("SELECT COUNT(*) FROM rating_snapshots").fetchone()[0], 1
+        )
+
+    def _finish_a_game(self, user_id):
+        """Give `user_id` one finished game so they qualify for the ladder."""
+        opponent = self.user(f"opp-{user_id}")
+        m = self.match(user_id, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+        self.cur.execute(
+            "UPDATE records SET state='finished' WHERE id=?", (record_id,)
+        )
+        self.cur.execute(
+            "UPDATE versus_records SET outcome=?, rating_a_before=1500,"
+            " rating_a_after=1516, rating_b_before=1500, rating_b_after=1484"
+            " WHERE record_id=?",
+            ('{"result":"a_win"}', record_id),
+        )
+        self.cur.execute(
+            "UPDATE ratings SET value=1516 WHERE user_id=? AND problem_id='gomoku'",
+            (user_id,),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

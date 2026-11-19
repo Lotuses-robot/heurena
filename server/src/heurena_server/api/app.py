@@ -1,0 +1,472 @@
+"""The FastAPI application: routes, cookies, and the two composition points.
+
+This file is the only place that knows about all three packages. It is also
+where two seams are wired:
+
+    HANDLERS = {"versus": settle.apply}   -- what a result means
+    core.problems' mySubmission/myMatch    -- what a problem page shows
+
+Everything else is a thin adapter: read the request, open a transaction, call
+one function, serialise the answer.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from heurena_server import config as config_module
+from heurena_server.core import accounts, api as core_api, clock, db, errors, problems
+from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
+from heurena_server.dispatch import api as dispatch_api
+from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.versus import api as versus_api, settle
+from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
+
+log = logging.getLogger(__name__)
+
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+
+COOKIE = "heurena_session"
+
+
+def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
+               static_dir: str | None = None, conn=None) -> FastAPI:
+    """Build the application.
+
+    The SQLite connection is opened lazily, on startup, because it must belong
+    to the thread that runs the event loop. Opening it in the caller's thread
+    and serving from uvicorn's thread is exactly the mismatch
+    `check_same_thread` exists to catch -- and it did.
+
+    `conn` is accepted for tests, which drive the app in one thread.
+    """
+    dispatch_api.configure(
+        handlers={"versus": settle.apply}, problems_dir=problems_dir
+    )
+    core_api.configure(problems_dir=problems_dir)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if conn is not None:
+            app.state.conn = conn
+        else:
+            from heurena_server import lifecycle
+
+            app.state.conn = lifecycle.open_and_prepare(
+                db_path, problems_dir=problems_dir, schemas=ALL_SCHEMAS
+            )
+        # Every request path touches the poll registry, so it exists whether or
+        # not a scheduler is running. A test that passes its own connection
+        # still serves /work, and would otherwise fail with an AttributeError
+        # that has nothing to do with what it is testing.
+        app.state.polls = {}
+        app.state.scheduler = None
+        if conn is None:
+            import asyncio
+
+            from heurena_server.scheduler import run_forever
+
+            app.state.scheduler = asyncio.create_task(
+                run_forever(app.state.conn, cfg)
+            )
+        try:
+            yield
+        finally:
+            if app.state.scheduler is not None:
+                app.state.scheduler.cancel()
+            if conn is None:
+                app.state.conn.close()
+
+    app = FastAPI(title="Heurena", lifespan=lifespan)
+    app.state.cfg = cfg
+    app.state.db_path = db_path
+
+    # ── plumbing ─────────────────────────────────────────────────────────────
+
+    @app.exception_handler(errors.ApiError)
+    async def _api_error(request: Request, exc: errors.ApiError):
+        return JSONResponse(
+            status_code=exc.status,
+            content={"error": {"code": exc.code, "message": exc.message}},
+        )
+
+    def body_of(request: Request):
+        async def read():
+            raw = await request.body()
+            try:
+                return json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                raise errors.ApiError(400, "bad_request", "请求体不是合法 JSON")
+
+        return read
+
+    def require_json(request: Request) -> None:
+        ctype = request.headers.get("content-type", "")
+        if not ctype.startswith("application/json"):
+            raise errors.ApiError(
+                415, "unsupported_media_type", "写操作必须带 Content-Type: application/json"
+            )
+
+    def session_token(request: Request) -> str | None:
+        return request.cookies.get(COOKIE)
+
+    def current_user(request: Request) -> int | None:
+        token = session_token(request)
+        if not token:
+            return None
+        with db.transaction(app.state.conn) as cur:
+            return accounts.session_user(cur, token, now=clock.now())
+
+    def require_user(request: Request) -> int:
+        user_id = current_user(request)
+        if user_id is None:
+            raise errors.ApiError(401, "unauthenticated", "请先登录")
+        return user_id
+
+    #: Methods that carry a body the server reads. DELETE and POST /logout do
+    #: not, so requiring a content type on them would reject a correct request:
+    #: no client sends a Content-Type with an empty body.
+    _BODYLESS = {("POST", "/api/auth/logout")}
+
+    @app.middleware("http")
+    async def _json_content_type(request: Request, call_next):
+        # A write with a body must declare it as JSON: an HTML form cannot send
+        # that content type, which is what blocks cross-site posts without a
+        # CSRF token.
+        if request.method in ("POST", "PUT") and (
+            request.method, request.url.path
+        ) not in _BODYLESS:
+            ctype = request.headers.get("content-type", "")
+            if not ctype.startswith("application/json"):
+                return JSONResponse(
+                    status_code=415,
+                    content={"error": {
+                        "code": "unsupported_media_type",
+                        "message": "写操作必须带 Content-Type: application/json",
+                    }},
+                )
+        return await call_next(request)
+
+    # ── auth ─────────────────────────────────────────────────────────────────
+
+    def _cookie(token: str) -> str:
+        attrs = f"{COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"
+        if cfg.secure_cookies:
+            attrs += "; Secure"
+        return attrs
+
+    @app.post("/api/auth/register")
+    async def register(request: Request):
+        payload = await body_of(request)()
+        now = clock.now()
+        with db.transaction(app.state.conn) as cur:
+            user = core_api.register(
+                cur,
+                invite=payload.get("inviteCode"),
+                username=payload.get("username"),
+                password=payload.get("password"),
+                now=now,
+                min_password=cfg.password_min_length,
+            )
+            token = accounts.issue_token()
+            cur.execute(
+                "INSERT INTO sessions (token_hash,user_id,created_at,last_seen_at,"
+                "expires_at) VALUES (?,?,?,?,?)",
+                (accounts.hash_token(token), user["id"], now, now,
+                 clock.plus(now, days=cfg.session_ttl_days)),
+            )
+        return _with_cookie({"user": user}, _cookie(token), 201)
+
+    @app.post("/api/auth/login")
+    async def login(request: Request):
+        payload = await body_of(request)()
+        now = clock.now()
+        with db.transaction(app.state.conn) as cur:
+            user, token = core_api.login(
+                cur,
+                username=payload.get("username"),
+                password=payload.get("password"),
+                now=now,
+            )
+            cur.execute(
+                "UPDATE sessions SET last_seen_at=?, expires_at=?"
+                " WHERE token_hash=?",
+                (now, clock.plus(now, days=cfg.session_ttl_days),
+                 accounts.hash_token(token)),
+            )
+        return _with_cookie({"user": user}, _cookie(token), 200)
+
+    @app.post("/api/auth/logout")
+    async def logout(request: Request):
+        with db.transaction(app.state.conn) as cur:
+            core_api.logout(cur, token=session_token(request))
+        return _with_cookie(None, f"{COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0", 204)
+
+    @app.get("/api/auth/me")
+    async def me(request: Request):
+        with db.transaction(app.state.conn) as cur:
+            return core_api.me(cur, token=session_token(request), now=clock.now())
+
+    # ── problems ─────────────────────────────────────────────────────────────
+
+    @app.get("/api/problems")
+    async def problems_list():
+        with db.transaction(app.state.conn) as cur:
+            # "ended" is the versus answer: a frozen ladder exists. Core does
+            # not know that, so it is passed in here -- the composition point.
+            return core_api.list_problems(
+                cur, now=clock.now(), is_ended=versus_api.is_ended
+            )
+
+    @app.get("/api/problems/{problem_id}")
+    async def problem_detail(problem_id: str, request: Request):
+        now = clock.now()
+        user_id = current_user(request)
+        with db.transaction(app.state.conn) as cur:
+            problem = core_api.get_problem(
+                cur, problem_id=problem_id, now=now, is_ended=versus_api.is_ended
+            )
+            # Composition point: these two are versus knowledge.
+            if user_id is not None:
+                problem["mySubmission"] = versus_api.submission_summary(
+                    cur, user_id=user_id, problem_id=problem_id
+                )
+                problem["myMatch"] = versus_api.get_match(
+                    cur, user_id=user_id, problem_id=problem_id
+                )["match"]
+            else:
+                problem["mySubmission"] = None
+                problem["myMatch"] = None
+        return problem
+
+    @app.get("/api/problems/{problem_id}/resources")
+    async def problem_resources(problem_id: str, request: Request):
+        require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return core_api.get_resources(cur, problem_id=problem_id)
+
+    # ── versus: submissions and matches ──────────────────────────────────────
+
+    @app.get("/api/problems/{problem_id}/submission")
+    async def get_submission(problem_id: str, request: Request):
+        user_id = require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.get_submission(
+                cur, user_id=user_id, problem_id=problem_id
+            )
+
+    @app.put("/api/problems/{problem_id}/submission")
+    async def put_submission(problem_id: str, request: Request):
+        require_json(request)
+        user_id = require_user(request)
+        payload = await body_of(request)()
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.put_submission(
+                cur,
+                user_id=user_id,
+                problem_id=problem_id,
+                code=payload.get("code"),
+                now=clock.now(),
+                max_bytes=cfg.code_max_bytes,
+            )
+
+    @app.get("/api/problems/{problem_id}/match")
+    async def get_match(problem_id: str, request: Request):
+        user_id = require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.get_match(
+                cur, user_id=user_id, problem_id=problem_id
+            )
+
+    @app.post("/api/problems/{problem_id}/match", status_code=201)
+    async def post_match(problem_id: str, request: Request):
+        user_id = require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.post_match(
+                cur, user_id=user_id, problem_id=problem_id, now=clock.now()
+            )
+
+    @app.delete("/api/problems/{problem_id}/match")
+    async def delete_match(problem_id: str, request: Request):
+        user_id = require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            versus_api.delete_match(
+                cur, user_id=user_id, problem_id=problem_id, now=clock.now()
+            )
+        return Response(status_code=204)
+
+    @app.get("/api/problems/{problem_id}/ladder")
+    async def ladder(problem_id: str, request: Request):
+        user_id = current_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.ladder(
+                cur, problem_id=problem_id, user_id=user_id
+            )
+
+    @app.get("/api/problems/{problem_id}/games")
+    async def games(problem_id: str, request: Request, page: int = 1, limit: int = 20):
+        user_id = require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.games(
+                cur, user_id=user_id, problem_id=problem_id,
+                page=page, limit=limit,
+            )
+
+    # ── sandbox ──────────────────────────────────────────────────────────────
+
+    def bearer(request: Request) -> str:
+        header = request.headers.get("authorization", "")
+        if not header.startswith("Bearer "):
+            raise errors.ApiError(401, "unauthorized", "missing bearer token")
+        return header[len("Bearer "):]
+
+    @app.get("/api/sandbox/work")
+    async def sandbox_work(request: Request):
+        token = bearer(request)
+        import asyncio
+
+        # S37: one long poll per token. A second one means the first is dead or
+        # wedged -- after a network break the TCP connection can linger for
+        # minutes -- so the new one wins and the old answers 204 immediately.
+        # Without this a reconnecting sandbox would wait out the full hold while
+        # its ghost held the slot.
+        superseded = asyncio.Event()
+        previous = app.state.polls.get(token)
+        if previous is not None:
+            previous.set()
+        app.state.polls[token] = superseded
+
+        try:
+            elapsed = 0.0
+            while not superseded.is_set() and elapsed < cfg.long_poll_hold_seconds:
+                with db.transaction(app.state.conn) as cur:
+                    dispatch = dispatch_api.work(
+                        cur, token=token, now=clock.now(),
+                        grace_seconds=cfg.key_grace_seconds,
+                    )
+                if dispatch is not None:
+                    # The Date header is the dispatch moment, not now (S80).
+                    # It is set here as a request-scope value and rewritten by
+                    # the Date middleware below, because uvicorn appends its own
+                    # Date as the response goes out -- assigning on the Response
+                    # object would leave two values in the header, and
+                    # `parsedate_to_datetime` reads the first after ignoring the
+                    # second's timezone. That cost an 8-hour skew and made every
+                    # evaluation wall-kill one second in.
+                    request.scope["heurena.date"] = _http_date(
+                        dispatch.dispatched_at
+                    )
+                    return JSONResponse(content=dispatch.payload)
+                # Wait on either a new poll arriving or the retry interval.
+                try:
+                    await asyncio.wait_for(superseded.wait(),
+                                           timeout=cfg.long_poll_retry_seconds)
+                except asyncio.TimeoutError:
+                    pass
+                elapsed += cfg.long_poll_retry_seconds
+            return Response(status_code=204)
+        finally:
+            if app.state.polls.get(token) is superseded:
+                app.state.polls.pop(token, None)
+
+    @app.post("/api/sandbox/result")
+    async def sandbox_result(request: Request):
+        token = bearer(request)
+        payload = await body_of(request)()
+        with db.transaction(app.state.conn) as cur:
+            status = dispatch_api.result(
+                cur, token=token, body=payload, now=clock.now()
+            )
+        if status == "expired":
+            return JSONResponse(
+                status_code=409, content={"error": {"code": "key_expired"}}
+            )
+        return {"ok": True}
+
+    # ── static + SPA fallback ────────────────────────────────────────────────
+
+    # A pure ASGI middleware, not an http one: `call_next` hands back a
+    # streaming response whose own send is where the final header list is
+    # decided, so wrapping at the ASGI layer is the only place that can replace
+    # the Date uvicorn appends.
+    app.add_middleware(DateHeaderMiddleware)
+
+    if static_dir:
+        app.mount("/assets", StaticFiles(directory=f"{static_dir}/assets"), name="assets")
+
+        @app.get("/{path:path}")
+        async def spa(path: str):
+            import os
+
+            if path.startswith("api/"):
+                raise errors.ApiError(404, "not_found", "no such endpoint")
+            index = os.path.join(static_dir, "index.html")
+            if os.path.isfile(index):
+                with open(index, encoding="utf-8") as f:
+                    return Response(content=f.read(), media_type="text/html")
+            return PlainTextResponse("frontend not built", status_code=404)
+
+    return app
+
+
+def _with_cookie(content, cookie: str, status: int):
+    response = Response(status_code=status) if content is None else JSONResponse(
+        content=content, status_code=status
+    )
+    response.headers.append("set-cookie", cookie)
+    return response
+
+
+def _has_submission(cur, user_id: int, problem_id: str) -> bool:
+    cur.execute(
+        "SELECT 1 FROM submissions WHERE user_id=? AND problem_id=? AND is_active=1",
+        (user_id, problem_id),
+    )
+    return cur.fetchone() is not None
+
+
+class DateHeaderMiddleware:
+    """Emit exactly one Date header: the dispatch moment, when there is one.
+
+    Why this exists: Starlette and uvicorn each add a Date on the way out.
+    Setting `response.headers["Date"]` appends a third value, so the wire header
+    reads "Thu, 19 Nov 2026 05:26:05 GMT, Thu, 19 Nov 2026 05:26:05 GMT". A
+    client parsing that takes the first value and ignores the timezone of the
+    second, which produced an elapsed of 28800 s (a UTC+8 offset) and made every
+    evaluation wall-kill one second after it started.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def emit(message):
+            if message["type"] == "http.response.start":
+                wanted = scope.get("heurena.date")
+                headers = [
+                    (name, value)
+                    for name, value in message["headers"]
+                    if name.lower() != b"date"
+                ]
+                if wanted is not None:
+                    headers.append((b"date", wanted.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, emit)
+
+
+def _http_date(moment: str) -> str:
+    """ISO-8601 UTC -> RFC 7231, which is what the Date header carries."""
+    return clock.parse(moment).strftime("%a, %d %b %Y %H:%M:%S GMT")

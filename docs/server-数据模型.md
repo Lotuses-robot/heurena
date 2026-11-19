@@ -1,0 +1,1149 @@
+# Server 数据模型
+
+> 2026-11-19。Server 持久层的全部表、字段、索引，以及每个选择背后的理由。
+>
+> **这是设计，不是实现。** 建表语句可以直接用，但代码还没写。
+> 上游决议：`docs/决议台账.md`（P/U/I/B/E/L/V/X）。
+> 执行层契约：`heurena-execution/heurena-sandbox/docs/协议设计.md`。
+
+---
+
+## 零、两条贯穿全文的原则
+
+这个模型按两条原则组织，后面每一处删减都是它们的结果。
+
+**原则一：一个真相。**
+同一个事实只存在一个地方。算得出来的不存，存了的只有一条写入路径。
+
+具体表现：
+
+| 不存 | 因为 |
+|---|---|
+| 「这道题已结束」 | 看 `rating_snapshots` 里有没有这题的行 |
+| 「这个人被冻结了」 | 看激活的 `submissions` 行上有没有 `frozen_at` |
+| 「我赢了还是输了」 | 从 `versus_records` 的双方和 `verdict` 算 |
+| 「我这局涨了多少分」 | 存了 `rating_before` / `rating_after`，差值是减法 |
+| 「这个 match 打了几局」 | `COUNT` 出来的 |
+| 「这个人一共打了多少局」 | 同上 |
+
+**原则二：形状相同的合在一起，形状不同的分开。**
+什么算「形状相同」，要看到底是谁在用它：
+
+| 数据 | 谁用 | 各题型是否相同 | 放哪 |
+|---|---|---|---|
+| 派发状态（`state`、`key`、`deadline_at`） | 平台和判题机 | **相同** | `records`，一张表覆盖所有题型 |
+| 对局数据（参与方、胜负、rating） | 对战逻辑 | **不同** | `versus_records`，每种题型一张子表 |
+
+**这不是「按归属拆表」。** 拆表的依据是**形状**，不是**概念归属**：`outcome` 属于题目、`state` 属于平台，但它们在同一个题型里形状固定、总是一起被读，所以留在一张表。而「单次运行题」根本没有参与方——那才是真正不同的形状。
+
+拆表的代价是真实的，写在 §六 I4 / I14：跨表不变量不能再靠数据库 CHECK 保证，只能靠事务和测试。
+
+---
+
+## 一、表清单
+
+**表的归属跟着模块走**（见 `server-模块划分.md` §六）。
+
+| 包 | 表 | 一行是什么 |
+|---|---|---|
+| `core` | `users` | 一个账号 |
+| | `invites` | 一个一次性邀请码 |
+| | `sessions` | 一个浏览器登录态 |
+| | `problems` | 一道题（= 磁盘上一个目录） |
+| | `sandboxes` | 一台判题机 |
+| `dispatch` | `records` | 一次派发 |
+| | `refusals` | 一台判题机拒收过一次评测 |
+| `versus` | `submissions` | 一次提交；一人一题只有一条激活 |
+| | `matches` | 一次「我要打 10 局」的申请 |
+| | `versus_records` | 一局的对局数据 |
+| | `ratings` | 一个人在一道题上的 rating |
+| | `rating_snapshots` | 题目结束那一刻的榜单副本 |
+
+**`records.files` 存代码内容，不存 id。** 理由见 `server-模块划分.md` §四：这样 `/api/sandbox/work` 不需要读 `versus` 的表，也没有回调。
+
+**`records.players` 是这一局的并发玩家上限**（S58 的 `maxPlayers`）。建局时由题型填入，`versus` 填 2。和 `files` 同一个模式——**建局那一刻题型决定的东西写进 record，派发时 dispatch 只读自己的表**。
+
+**`versus_records` 不再存 `submission_a` / `submission_b`。** 「这一局用的是哪份提交」已经由 `records.files` 的内容决定——`submissions` 是不可变的历史，按 `user_id + problem_id + code` 就能反查出是哪一行。存 id 是同一事实的第二份拷贝。
+
+**建 record 时 versus 把代码内容和玩家数传进来**（`server-模块划分.md` §四）：
+
+```python
+records.create(
+    cur,
+    problem_id=problem.id,
+    seed=secrets.token_hex(16),
+    players=versus.rules.PLAYERS,
+    files={
+        "player_a.py": roster_code(player_a),
+        "player_b.py": roster_code(player_b),
+    },
+)
+```
+
+**`records` 里没有一个对战字段**——它只有派发状态（`state` / `key` / `deadline_at`）、`seed`、和 `files`（这一局要用哪些代码，内容直接存在里面）。这样 `dispatch/` 不需要 import `versus/`。
+
+### 术语
+
+四个容易混的词，本文固定用法：
+
+| 词 | 指什么 |
+|---|---|
+| **session** | 登录态。一行 = 一个浏览器 |
+| **match** | 一次「我要打 10 局」的申请 |
+| **record** | 一次派发 = 一局。`records` 表的一行 |
+| **versus_record** | 对战题专属的对局数据。`versus_records` 表的一行 |
+
+执行层协议里的 `evaluationId` 对应本文的 `records.id`。
+
+### `submissions` 为什么在 versus 里
+
+它有 `is_active` 和 `frozen_at` 两个列，两个都是对战语义：
+
+- **`is_active`**：「一人一份出战代码」（L2）。单次运行题可以交很多份、各自评分，没有「出战」这个概念。
+- **`frozen_at`**：违规冻结（L22）。
+
+所以整张表放在 `versus/`。等真的出现第二种题型、并且它也需要「存代码」时，再决定怎么抽——那时才知道共同点是什么。
+
+---
+
+## 二、建表语句
+
+时间统一用 **ISO-8601 的 UTC 文本**，例如 `2026-11-19T08:30:00Z`。理由：SQLite 没有日期类型；这种格式按字符串比较就等于按时间比较；而且按 L12/L31，组织者会直接改数据库，可读性比整数时间戳重要。
+
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+```
+
+### 2.1 账号
+
+```sql
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,               -- scrypt: hex(salt)$hex(hash)
+  is_admin      INTEGER NOT NULL DEFAULT 0,  -- L29 只有一个管理员
+  created_at    TEXT NOT NULL
+);
+
+CREATE TABLE invites (
+  code       TEXT PRIMARY KEY,               -- 20 位小写字母 + 数字
+  created_at TEXT NOT NULL,
+  used_by    INTEGER REFERENCES users(id),
+  used_at    TEXT
+);
+
+CREATE TABLE sessions (                      -- 登录态，不是对局
+  token_hash   TEXT PRIMARY KEY,             -- SHA-256(cookie 值)
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  created_at   TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,                -- 每次访问续期
+  expires_at   TEXT NOT NULL                 -- 30 天
+);
+```
+
+**为什么 token 只存 SHA-256**：库文件被看到（备份泄漏、误发、直接打开查数据）不等于能登录。判题机的 token 同样处理。
+
+**为什么登录态单独一张表而不是塞进 `users`**：一个人可以同时在多个浏览器登录，而 `users` 一行只能放一个 token。
+
+### 2.2 题目与提交
+
+```sql
+CREATE TABLE problems (
+  id                    TEXT PRIMARY KEY,    -- 目录名，^[A-Za-z0-9_-]{1,64}$
+  title                 TEXT NOT NULL,
+  kind                  TEXT NOT NULL,       -- N5：题目类型，v1 只有 'versus'
+  statement_path        TEXT NOT NULL,       -- 相对题目目录
+  judge_path            TEXT NOT NULL,       -- entry，如 judge.py
+  starts_at             TEXT NOT NULL,
+  ends_at               TEXT NOT NULL,       -- L15 写下就不能改
+  estimated_duration_ms INTEGER NOT NULL,    -- E11
+  total_memory_mb       INTEGER NOT NULL,    -- E11a，原样传给判题机
+  fingerprint           TEXT NOT NULL,       -- 全目录文件的汇总 SHA-256
+  loaded_at             TEXT NOT NULL,
+  CHECK (kind IN ('versus'))                 -- 加新类型时这里要一起改
+);
+
+CREATE TABLE submissions (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  code         TEXT    NOT NULL,             -- 单个 .py 文件，≤ 256 KB
+  submitted_at TEXT    NOT NULL,
+  is_active    INTEGER NOT NULL DEFAULT 1,
+  frozen_at    TEXT                          -- L22；重新提交即解冻
+);
+
+CREATE TABLE ratings (
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  problem_id  TEXT    NOT NULL REFERENCES problems(id),
+  value       INTEGER NOT NULL DEFAULT 1500, -- L6
+  updated_at  TEXT    NOT NULL,
+  PRIMARY KEY (user_id, problem_id)
+);
+```
+
+**`problems` 是磁盘目录的镜像。** 启动时扫描目录、校验、算指纹、写进这张表。指纹变了**允许加载，记警告日志**——只有 `endsAt` 变了才拒绝（L15）。加载规则见 `docs/server-题包格式.md` §三。
+
+**`kind` 是题目类型，不是可有可无的标签。** v1 只有 `'versus'`（对战），但它是**表结构的前提条件**：
+
+| 对战题（v1 唯一支持） | 以后可能的其他类型 |
+|---|---|
+| 一局两方，各一份代码 | 单人提交 → 一个分数（AHC 那种，X1a 暂缓） |
+| `versus_records.player_a` / `player_b` 两个外键 | 需要不同的行结构 |
+| `matches.games_target = 10` | 可能一次提交、多次评测 |
+| rating 是人对人 | 可能根本不需要 rating |
+| `verdict` 五个值 | 可能是「分数」而不是「谁赢」 |
+
+**所以 `versus_records` / `matches` / `ratings` 这三张表是「对战题」的表。** 加一种非对战类型时，不能指望复用它们——它有自己的子表。`problems.kind` 就是那道分界线。
+
+**`records` 本身是题型无关的**：它只有派发层字段（`state`、`key`、`deadline_at`、`seed`），所有题型都要派发。
+
+**CHECK 约束里只列了 `'versus'`**：加新类型时，这条约束和 §2.4 那一节要一起改。这是有意的——它强迫加类型的人先想清楚「这个类型的对局数据长什么样」。
+
+`json` 那种「用一个 JSON 列存所有类型的数据」的做法在这里不适用：`records` / `versus_records` 的字段被大量查询和约束依赖（`state`、`deadline_at`、`verdict`），塞进 JSON 就没法索引、也没法加 CHECK。
+
+**`submissions` 的历史保留**（L2「旧提交保留但不参战」）：新提交是一条新行，旧行改 `is_active=0`。删除用不到，因为历史有价值——出问题时能查「他当时交的是什么」。
+
+**`ratings` 的粒度是「人 × 题」**（L37 每题一个池、L14 每题一个快照）。
+
+**`ratings` 行在提交时创建，不是在对局时。** 这是必须的，否则会死锁：
+
+候选池的查询是 `JOIN ratings`——没有 `ratings` 行的人不在池子里。如果 `ratings` 行只在第一局结算时创建，那么：
+
+1. 新人提交代码 → 没有 `ratings` 行
+2. 他不在任何人的候选池里 → 没人能抽到他
+3. 他永远打不了第一局 → `ratings` 行永远不会被创建
+
+所以 `PUT /api/problems/{id}/submission` 成功时，同一个事务里：
+
+```sql
+INSERT INTO ratings (user_id, problem_id, value, updated_at)
+VALUES (:user_id, :problem_id, 1500, :now)
+ON CONFLICT (user_id, problem_id) DO NOTHING;
+```
+
+`ON CONFLICT DO NOTHING` 让重复提交不重置已有的分——只有第一次提交创建它。
+
+**被解冻的人也在池子里。** 冻结是 `submissions.frozen_at`，不是 `ratings` 的状态；重新提交产生新行，评分不变。
+
+**`ratings` 没有 `games_played`。** 它可以从 `versus_records` 数出来：
+
+```sql
+SELECT COUNT(*) FROM versus_records v
+ JOIN records r ON r.id = v.record_id
+ WHERE (v.player_a = ? OR v.player_b = ?)
+   AND r.state = 'finished'
+   AND v.verdict NOT IN ('a_violation','b_violation');
+```
+
+### 2.3 对局：基础表 + 子表
+
+一局的数据分两层，形状不同，所以放在两张表里：
+
+| 层 | 谁需要它 | 各题型是否相同 |
+|---|---|---|
+| **派发层** | 平台和判题机 | **相同**——不论什么题型，都要派发、要 key、要超时回收 |
+| **对局层** | 平台的对局逻辑 | **不同**——对战题有两个参与方和 rating，单次运行题只有一个提交和一个分数 |
+
+```sql
+-- 匹配申请：对战题专有（单次运行题没有「和谁打」这件事）
+CREATE TABLE matches (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  status       TEXT    NOT NULL,             -- 见下
+  queued_at    TEXT    NOT NULL,             -- FIFO 的唯一依据
+  started_at   TEXT,
+  finished_at  TEXT,
+  games_target INTEGER NOT NULL DEFAULT 10,  -- L5
+  end_reason   TEXT,                         -- 'violation' 等，给人看
+  CHECK (status IN ('queued','running','finished','aborted','cancelled'))
+);
+
+-- 派发层：所有题型共用
+CREATE TABLE records (
+  id             INTEGER PRIMARY KEY,
+  problem_id     TEXT    NOT NULL REFERENCES problems(id),
+  seed           TEXT    NOT NULL,           -- 这一局的随机种子，建局时生成
+
+  -- 这一局要用的选手代码，内容直接存在这里
+  files          TEXT    NOT NULL,           -- JSON: {文件名: 代码内容}
+
+  -- 这一局的并发玩家上限，建局时由题型填入（versus 填 2）
+  players        INTEGER NOT NULL,
+
+  -- 机器状态（派发、重派、过期）
+  state          TEXT    NOT NULL,           -- created / dispatched / finished
+  key            TEXT,                       -- 当前这次派发的 key
+  sandbox_token  TEXT,                       -- 最后派给哪台
+  dispatched_at  TEXT,
+  deadline_at    TEXT,                       -- 派发时刻 + 墙钟 + grace（S55）
+  dispatches     INTEGER NOT NULL DEFAULT 0, -- 发出过几次
+
+  created_at     TEXT    NOT NULL,
+  finished_at    TEXT,
+
+  CHECK (state IN ('created','dispatched','finished'))
+);
+
+-- 对局层：对战题专有
+CREATE TABLE versus_records (
+  record_id      INTEGER PRIMARY KEY REFERENCES records(id),
+  match_id       INTEGER NOT NULL REFERENCES matches(id),
+  game_index     INTEGER NOT NULL,           -- 建行时 = 已建的局数 + 1（含作废局）
+  player_a       INTEGER NOT NULL REFERENCES users(id),  -- a / b 是两个参与方的标签
+  player_b       INTEGER NOT NULL REFERENCES users(id),
+
+  -- 评测数据：Judge 的完整回答，原样保存
+  outcome        TEXT,                       -- 合法 JSON，≤ 1 MB
+
+  -- 平台唯一的判决字段，从 outcome 推导
+  verdict        TEXT GENERATED ALWAYS AS
+                   (json_extract(outcome, '$.result')) VIRTUAL,
+
+  -- 那一刻的 rating：时间的函数，事后算不出来，必须当场记
+  rating_a_before INTEGER,
+  rating_a_after  INTEGER,
+  rating_b_before INTEGER,
+  rating_b_after  INTEGER,
+
+  CHECK (outcome IS NULL OR json_valid(outcome)),
+  CHECK (verdict IS NULL OR verdict IN
+         ('a_win','b_win','draw','a_violation','b_violation'))
+);
+```
+
+**为什么一局是「一行 `records` + 一行 `versus_records`」而不是一张表**：
+
+- 派发、长轮询、超时回收的代码只认 `records`，**对所有题型都一样**。加一种新题型时这套代码一行不改。
+- `versus_records` 的字段只在对战题里有意义。以后加单次运行题，它有自己的 `scored_records`（`submission_id`、`score`、`cases_passed`……），不会被迫继承一堆 `player_b = NULL`。
+- `records.problem_id` 加 `problems.kind` 就能知道「这一行该有哪张子表」，不需要猜。
+
+**`verdict` 必须在子表里**，因为它是生成列；SQLite 的生成列只能引用同一行的列，而它依赖 `outcome`。
+
+**`outcome` 也必须在子表里**，同上——它是 `verdict` 的原料。
+
+**`state <> 'finished' OR verdict IS NOT NULL` 这条 CHECK 不能跨表写**。SQLite 的 CHECK 只看本行。所以这条不变量（I4）改成应用层保证 + 测试断言。
+
+#### `seed` 是什么，为什么不是 `a_is_black`
+
+**`seed` 是平台给这一局的随机种子。** 建局时生成（`secrets.token_hex(16)`），随派发通过 `heurena.json` 下发给 Judge。重派时发同一个种子——所以同一局跑几遍，游戏内的随机决定都一样。
+
+它在 `records` 而不是 `versus_records` 里，因为**所有题型都需要随机性**：单次运行题要随机 seed 生成测试输入，对战题要随机决定谁先手。
+
+**颜色、先手、开局布局这类东西不在平台里。** 平台知道的是「有两个参与方 a 和 b，各有一份代码」——这是对战题的定义（N5 / X1b），平台必须有这个概念才能分配代码和更新分数。**它不知道 a 是不是黑棋**，那是五子棋的规则。
+
+Judge 读到种子之后自己决定：`random.Random(seed).random() < 0.5` 决定谁先手，或者做任何它想做的随机化。
+
+**这样做换来什么**：
+
+| 平台知道 | 平台不知道 |
+|---|---|
+| 有两个参与方 | 谁是黑棋 |
+| 谁用哪份代码 | 先手优势有多大 |
+| 哪一方赢了（`a_win` / `b_win`） | 怎么赢的 |
+| 每一局拿到了什么种子 | 种子怎么用 |
+
+**代价**：平台不再能验证「颜色是不是 50/50」。那成了 Judge 的责任。Judge 是受信代码（S3），而且是你自己写的。
+
+#### 对战题的预设，哪些是合理的
+
+平台对「对战题」的预设只有这些，它们都是平台自己的概念：
+
+| 预设 | 为什么合理 |
+|---|---|
+| 一局恰好两个参与方 | 对战题的定义（N5 / X1b） |
+| 双方各有一份代码 | L33 |
+| 一次 match 打 10 局 | L5，平台的对局编排 |
+| `maxPlayers = 2` | 派发信封里声明同时存活的 Player 上限（S58） |
+
+**不支持的是「一局 N 个参与方」**——那需要改表结构（`player_a` / `player_b` 两个外键）。v1 只有对战题，可以接受；真要支持四人题，那是另一套题目类型，不是改几个字段的事。
+```
+
+#### `matches.status` 的五个值
+
+| 值 | 含义 | 能取消吗 |
+|---|---|---|
+| `queued` | 在 FIFO 队列里等 | **能** |
+| `running` | 正在打这 10 局 | 不能（L18 改写为「评测中不允许取消」） |
+| `finished` | 打满了 10 局有效局 | — |
+| `aborted` | 因为违规被中止（L25） | — |
+| `cancelled` | 用户自己在排队时取消了 | — |
+
+#### `versus_records` 里的两层数据
+
+这张表同时装着两种归属不同的数据，但**没有再拆**：
+
+| 层 | 字段 | 平台怎么对待 |
+|---|---|---|
+| **对战题共用** | `match_id` … `rating_b_after` | 对战逻辑只读这些 |
+| **每题自己的** | `outcome` 一整列 | 原样存，**从不解析字段名** |
+
+两层唯一的交集是 `verdict`：它从 `outcome.result` 自动算出，是有类型、可索引、可加约束的一列。这就是 L38 说的「outcome 必须含 `result`，五种值之一」。
+
+**Server 不许做的事**（S2 黑箱的直接推论）：
+
+| 不做 | 为什么 |
+|---|---|
+| 解析 `outcome` 的 `reason` / `moves` / `score` | 题目语义，Server 不懂 |
+| 为某道题加专属列 | 换一道题就要改表 |
+| 按 `outcome` 内容查询 | 那属于题包自己的工具 |
+| 校验 `result` 以外的任何字段 | 只认 L38 那一个 |
+
+#### 为什么 `verdict` 是生成列
+
+它不独立存在，是 `outcome` 的投影。想改它必须先改 `outcome`——物理上杜绝了「两处说法不一致」。
+
+实测（SQLite 3.45.1）：生成列可以建索引（`SEARCH versus_records USING INDEX ...`）、可以进 `CHECK`、非法值会被拒绝。
+
+有一个后果要记住：**如果 Judge 发来合法 JSON 但没有 `result` 字段，它会通过数据库的 CHECK（因为 verdict 是 NULL，而 CHECK 允许 NULL）但过不了应用层的检查。** 所以 Server 必须在写库之前自己验证 `result` 的存在和取值——数据库的 CHECK 是最后一道闸，不是第一道。（本来就要检查，否则没法报 `bad_outcome`。）
+
+**「状态是 finished 的一定有 verdict」这条不变量跨了两张表**，SQLite 的 CHECK 只看本行，所以它由应用层保证，测试断言（§六 I4）。
+
+#### `dispatches` 和 `sandbox_token` 为什么保留
+
+这两个是本模型里唯一无法从别处推导的「计数/状态」：
+
+- `dispatches`：没有派发历史表，它是「发出去过几次」的唯一记录。
+- `sandbox_token`：最后一次派给哪台机器，只有当场写才知道。
+
+要删掉它们就需要再开一张「派发历史表」，那就是为诊断信息拆表，不值得。
+
+#### 为什么 `outcome` 和 `versus_records` 在一起，而不是再拆一张子表
+
+`outcome` 是 Judge 对「这一次评测」的回答。对对战题来说，它的形状由五子棋定；但**它和对局字段是同一层的**（都只在有对局的题型里存在）。
+
+再拆一张子表（`outcome` 一张、对战字段一张）不会带来任何好处：两张子表永远是一对一的关系，join 两次比 join 一次慢，而且没有一个查询需要单独访问 `outcome`。
+
+如果将来出现「一局 1 MB 判决书」这类题目，再考虑拆——那时有实测的读放大数据，而不是现在的猜测。
+
+### 2.4 运维
+
+```sql
+CREATE TABLE sandboxes (
+  token_hash   TEXT PRIMARY KEY,             -- SHA-256(token)
+  label        TEXT NOT NULL,                -- 给人看：这是哪台机器
+  created_at   TEXT NOT NULL,
+  last_poll_at TEXT
+);
+
+CREATE TABLE refusals (
+  sandbox_token TEXT    NOT NULL,
+  record_id     INTEGER NOT NULL REFERENCES records(id),
+  refused_at    TEXT    NOT NULL,
+  detail        TEXT,                        -- 判题机给的原因
+  PRIMARY KEY (sandbox_token, record_id, refused_at)
+);
+
+CREATE TABLE rating_snapshots (
+  problem_id TEXT    NOT NULL REFERENCES problems(id),
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  rating     INTEGER NOT NULL,
+  rank       INTEGER NOT NULL,
+  frozen_at  TEXT    NOT NULL,
+  PRIMARY KEY (problem_id, user_id)
+);
+```
+
+**`refusals` 是 Server 侧唯一必须的冷却机制。** 收到 `insufficient_memory` 后，一段时间内不再把这个评测派给这台机器（对接报告 §2.6）。Sandbox 分不清「这个任务」和「另一个同样大的任务」，所以它没法自己解决。
+
+**`rating_snapshots` 的存在就是「这题已结束」的标志**（L14）。题目结束时间到了，后台任务把当时的 `ratings` 复制进来；之后 `ratings` 继续更新，快照不动。
+
+---
+
+## 三、索引
+
+```sql
+-- 一个人同时只能有一个排队中或评测中的申请
+CREATE UNIQUE INDEX matches_one_active_per_user
+  ON matches(user_id) WHERE status IN ('queued','running');
+
+-- FIFO 队列的取出顺序
+CREATE INDEX matches_queue ON matches(status, queued_at, id);
+
+-- 一人一题只有一条激活的提交（L2）
+CREATE UNIQUE INDEX submissions_one_active
+  ON submissions(user_id, problem_id) WHERE is_active = 1;
+
+-- 待派发的评测
+CREATE INDEX records_dispatchable
+  ON records(state, id) WHERE state = 'created';
+
+-- 过期扫描
+CREATE INDEX records_deadline
+  ON records(state, deadline_at) WHERE state = 'dispatched';
+
+-- 同一个 key 在库里最多出现一次
+CREATE UNIQUE INDEX records_key ON records(key) WHERE key IS NOT NULL;
+
+-- 一个 match 的局按顺序查（先经 versus_records 找 record_id）
+CREATE INDEX versus_records_by_match ON versus_records(match_id, record_id);
+
+-- 按结果统计
+CREATE INDEX versus_records_verdict ON versus_records(verdict);
+
+-- 登录态清理
+CREATE INDEX sessions_by_user ON sessions(user_id);
+CREATE INDEX sessions_expiry  ON sessions(expires_at);
+
+-- 拒收冷却查询
+-- No extra index: the primary key is already (sandbox_token, record_id,
+-- refused_at), which is exactly the lookup order.
+```
+
+### 约束各自代替了哪段代码
+
+| 约束 | 保证的事 |
+|---|---|
+| `matches_one_active_per_user` | 「一个人同时只能有一个自己的申请」。数据库直接拒绝，不靠应用检查 |
+| `submissions_one_active` | 「一人一份出战代码」（L2） |
+| `records_key` | 派发时换新 key；重复就是 bug，立即暴露 |
+| `versus_records.record_id` 主键 | 一局最多一条对战记录 |
+| `records` / `versus_records` 的 CHECK 们 | `state` 只有三个值；`outcome` 必须合法 JSON；`verdict` 只有五个值 |
+
+**跨表的不变量由应用层保证**（§六 I4）：`records.state='finished'` 时 `versus_records.verdict` 必须非空。SQLite 的 CHECK 不能跨表。
+
+---
+
+## 四、一局的生命周期
+
+### 4.1 两个状态机
+
+**`matches.status`**
+
+```
+                用户点匹配
+                    │
+                    ▼
+              ┌──────────┐   轮到它（闸门放行）   ┌──────────┐
+              │  queued  │ ───────────────────► │ running  │
+              └────┬─────┘                       └────┬─────┘
+                   │ 用户取消                          │
+                   ▼                                  │ 满 10 局
+              ┌───────────┐                           ▼
+              │ cancelled │                      ┌──────────┐
+              └───────────┘                      │ finished │
+                                                 └──────────┘
+                                                    ▲
+   aborted（违规中止，L25）─────────────────────────┘
+```
+
+| 状态 | 什么意思 | 谁会让它变化 |
+|---|---|---|
+| `queued` | 在 FIFO 队列里等 | 用户取消 → `cancelled`；轮到它 → `running` |
+| `running` | 正在打这 10 局 | 打完 10 局 → `finished`；自己违规 → `aborted` |
+| `finished` | 打满了 10 局有效局 | 终态 |
+| `aborted` | 因为违规被中止（L25） | 终态 |
+| `cancelled` | 用户排队时自己取消 | 终态 |
+
+**`records.state`**
+
+```
+created ──派发──► dispatched ──结果有效──► finished
+   ▲                   │
+   │                   ├──拒收（insufficient_memory）──► created
+   └───────────────────┤
+                       └──超时（deadline_at 过了）──► created
+```
+
+只有三个值。失败重派不是另一个状态，就是**回到 `created`**。
+
+**没有 `cancelled` 状态，因为不会发生**：
+
+| 场景 | 有在途 record 吗 | 为什么 |
+|---|---|---|
+| 用户取消 match | **没有** | 只有 `queued` 的 match 能取消（已定）。而 `queued` 的 match 还没有任何 record——调度器只给 `running` 的 match 建局 |
+| 违规中止 match | **没有** | 中止发生在某一局的结果处理里，那一局此时已是 `finished`。而调度器只在「这个 match 一局在途的都没有」时才建下一局，所以任何时刻最多一条在途 |
+
+**重派不会产生多行 record**：重派复用同一行，只是换 `key`、`dispatches` 加一。所以「同一局有两个在途副本」这件事不存在。
+
+**唯一的例外是手动改数据库**（L20 / L31 允许）。如果你把一个卡住的 `running` match 直接改成中止，而它正好有一局在途，那一局的结果回来时会走到 §4.5 第 2 步——它发现 match 已不在 `running`，**正确地不更新 rating**，只把结果存下来。所以那一步保留，作为对手动操作的防御。
+
+### 4.2 建局（对战题）
+
+轮到某个 match 打下一局时，写两张表：
+
+```
+1. 数这个 match 已建的局数 → 新局的 game_index = 那个数 + 1
+   注意是「已建的」，不是「有效局」——作废局也占一个序号
+2. 从候选池抽对手（L9/L10）
+3. 生成这一局的随机种子
+4. 确定谁是 player_a（发起者 / 被抽中者），固定双方此刻的激活提交 id
+5. INSERT records（派发层）+ INSERT versus_records（对局层），同一事务
+```
+
+**`game_index` 数已建的局而不是有效局**：如果数有效局，作废局之后建的新局会和作废那局撞序号（都是 4），破坏不变量 I6。
+
+**`player_a` 填谁**：这一局属于谁的 match，谁就是 `player_a`。`player_b` 是被抽中的对手。
+
+这个选择和「谁先手」无关——先手由 Judge 按 `seed` 决定（见 §2.3）。`a` / `b` 只是两个参与方的标签，用来标记「谁发起这一局」。
+
+```sql
+BEGIN IMMEDIATE;
+
+INSERT INTO records (problem_id, seed, files, players, state, created_at)
+VALUES (
+  :problem_id, :seed,
+  json_object('player_a.py', :code_a, 'player_b.py', :code_b),
+  :players,
+  'created', :now
+);
+
+-- 用 last_insert_rowid() 拿到刚生成的 id
+INSERT INTO versus_records (
+  record_id, match_id, game_index, player_a, player_b
+) VALUES (
+  last_insert_rowid(), :match_id, :game_index, :me, :opponent
+);
+
+COMMIT;
+```
+
+**两个 INSERT 必须同一事务**：不能出现「`records` 有一行但 `versus_records` 没有」——那是一个派发得出去、但结算不了的局。
+
+**代码内容是建 record 时读出来、写进 `records.files` 的。** 之后这一局跑几遍都用这份——同一个人在两遍之间改了代码，不影响已经在途的这一局。
+
+**种子**：`secrets.token_hex(16)`，32 个十六进制字符。它随派发通过 `heurena.json` 下发给 Judge（见 §4.3），Judge 用它决定这一局里所有随机的事——五子棋就是谁先手。
+
+**为什么平台不掷硬币决定谁先手**：颜色是五子棋的规则，不是对战题的定义。见 §2.3「`seed` 是什么」。
+
+**为什么这一步就把提交 id 固定下来**：重派时按 id 读代码，同一局跑三遍用的还是同一份代码。如果每次派发都取「当前激活的提交」，同一个人在两遍之间改了代码，这一局的结果就说不清是在测哪份代码了。
+
+**这一步不改 `matches`。** 局数是从 `versus_records` 数出来的，不需要计数器。
+
+### 4.3 派发
+
+判题机来要任务时，用一条语句完成「挑一个」和「占住它」：
+
+```sql
+UPDATE records
+   SET state        = 'dispatched',
+       key          = :new_key,
+       dispatched_at = :now,
+       deadline_at   = :now + :wall_ms + :grace,
+       sandbox_token = :token,
+       dispatches    = dispatches + 1
+ WHERE id = (
+   SELECT r.id FROM records r
+    WHERE r.state = 'created'
+      AND NOT EXISTS (
+        SELECT 1 FROM refusals f
+         WHERE f.record_id = r.id
+           AND f.sandbox_token = :token
+           AND f.refused_at > :cool_down_start)
+    ORDER BY r.created_at, r.id
+    LIMIT 1)
+RETURNING *;
+```
+
+要点：
+
+| 部分 | 作用 |
+|---|---|
+| `state='created'` | 只看还没派发的 |
+| `NOT EXISTS (refusals ...)` | 这台机器刚拒收过的，不再派给它（对接报告 §2.6） |
+| `ORDER BY created_at, id` | 先来先派；加 `id` 是因为时间戳可能撞 |
+| 一条语句 | 两个并发的取任务请求只有一个能改到那行 |
+| `RETURNING *` | 拿到 `key` 和整行的字段来构建派发包 |
+
+**`grace` 从哪来**：S55 建议 30 秒，和一个长轮询周期同量级。存在配置里，不存库。
+
+**改到 0 行时**：说明此刻没有可派的，挂住等下一轮或者返回 204。
+
+#### 派发包里放什么
+
+`RETURNING *` 拿到行之后，Server 组装 `/work` 的响应（格式见 `heurena-execution/heurena-sandbox/docs/协议设计.md` §3.1）：
+
+```jsonc
+{
+  "evaluationId": "42",              // records.id 的字符串
+  "key": "<新 key>",
+  "files": {
+    "judge.py": "<题目目录的 judge 文件>",
+    "<题目目录里的其他文件>": "...",
+    "player_a.py": "<records.files 里的内容>",
+    "player_b.py": "<records.files 里的内容>",
+    "heurena.json": "{\"seed\": \"...\"}"     // 见下
+  },
+  "entry": "<meta.json 的 judge 字段>",
+  "killLimits": { "wallMs": 2 * estimatedDurationMs, "memMb": totalMemoryMb },
+  "maxPlayers": "<records.players 的值>"
+}
+```
+
+**组装方式**：`records.files`（选手代码）覆盖题目目录里的同名文件。
+
+```python
+files = {**packs.read_problem_files(problem), **json.loads(record.files)}
+```
+
+题目目录里不允许有 `player_a.py` / `player_b.py` / `heurena.json` 这些保留名（题包格式文档已规定），所以覆盖只会发生在选手代码上。
+
+**`/work` 不读 `submissions` 表。** 代码内容已经在 `records.files` 里。
+
+**`heurena.json` 是平台给 Judge 的一封信。** 里面只有平台自己的数据，不含游戏规则：
+
+```json
+{ "seed": "9f3c8a1b2d4e5f60718293a4b5c6d7e8" }
+```
+
+- 建局时生成，存在 `records.seed`
+- **重派时发同一个**——所以同一局跑几遍，游戏内的随机决定不变
+- Judge 读它、用 `random.Random(seed)` 决定谁先手（或任何它想随机化的事）
+- 题目目录里不允许有同名文件（保留文件名，和 `player_a.py` / `player_b.py` 一样）
+
+将来如果平台要告诉 Judge 更多东西（比如这一局的时限），往这个 JSON 里加字段即可，不需要抢文件名。
+
+**`Date` 响应头用 `dispatched_at` 的值，不是「现在」。** 两者差几个微秒，但语义不同——Sandbox 用这个头校准评测墙钟的起点（S80）。用错会让每次 `wall_killed` 都晚到。
+
+### 4.4 结果处理：完整分支
+
+这是整个 Server 最容易出错的地方。判题机 POST 一个结果，带着它那次派发的 `key`。
+
+**第一步：原子地尝试落库**
+
+```sql
+BEGIN IMMEDIATE;
+
+UPDATE records
+   SET state = 'finished', finished_at = :now
+ WHERE key = :key AND state = 'dispatched';
+
+-- 影响 1 行才继续；0 行就 ROLLBACK，走下面的分支
+UPDATE versus_records SET outcome = :outcome
+ WHERE record_id = :record_id;
+
+COMMIT;
+```
+
+**第二步：按影响行数决定走哪条路**
+
+| 影响行数 | 再查什么 | 情况 | 回什么 | 做什么 |
+|---|---|---|---|---|
+| **1** | — | 有效结果 | 200 | 往下走「结算」 |
+| 0 | `SELECT state FROM records WHERE key=:key` | 查到，`state='finished'` | **200** | **什么都不做**。这是重复送达 |
+| 0 | 同上 | 查到，`state='created'` | 409 | 这局已被回收重派，结果作废 |
+| 0 | 同上 | 查不到 | 409 | 不认识的 key |
+
+**为什么重复要回 200 而不是 409。** Sandbox 在没收到 200 时按 1/2/4/8/16 秒退避重发（协议 §3.2）。它重发说明它上次没收到我们的确认——但**我们其实已经处理过了**。回 409 会让它的日志记「结果被拒」，排查时误导人。回 200 让它停止重试，且语义正确：结果确实收到了。
+
+**409 只在真的作废时用**：结果来自一次已经不存在的派发。
+
+**`WHERE key=? AND state='dispatched'` 是这条路径的全部安全性**：两个相同的请求同时到达时，只有一个能改到那一行。另一个改到 0 行，走「重复送达」分支。
+
+### 4.5 有效结果做什么（一个事务）
+
+**上一步的 `UPDATE` 和结算必须在同一个事务里**——否则会出现「状态已改成 finished，但 rating 没更新」。所以正确的顺序是：
+
+```
+BEGIN IMMEDIATE;
+
+  -- 1. 落结果
+  UPDATE records SET state='finished', finished_at=:now
+   WHERE key=:key AND state='dispatched';
+  --    改到 0 行 → ROLLBACK，走 §4.4 的分支表
+
+  UPDATE versus_records SET outcome=:outcome WHERE record_id=:record_id;
+
+  -- 2. 检查这个 record 所属的 match 状态
+  SELECT status FROM matches WHERE id = :match_id;
+  -- 如果是 aborted / cancelled：这一局不该更新 rating
+  --   → COMMIT，回 200（结果留着供诊断，但不影响任何人的分数）
+  -- 注意：只查这一局所属的那个 match，不是查双方的 match
+
+  -- 3. 正常路径：算 Elo（纯函数，零和）
+  --    K=32，初始 1500（L6）
+  --    winner 得 K*(1-expected)，loser 得 -(同样多)
+
+  -- 4. 写回双方 rating
+  UPDATE ratings SET value = :a_new, updated_at = :now
+   WHERE user_id = :a AND problem_id = :problem;
+  UPDATE ratings SET value = :b_new, updated_at = :now
+   WHERE user_id = :b AND problem_id = :problem;
+
+  -- 5. 把「当时的分」写进 versus_records（不可推导，必须当场记）
+  UPDATE versus_records SET
+    rating_a_before = :a_old, rating_a_after = :a_new,
+    rating_b_before = :b_old, rating_b_after = :b_new
+   WHERE record_id = :record_id;
+
+  -- 6. 推进这个 match
+  --    COUNT 有效局（state='finished' 且 verdict 不是 violation）
+  --    满 games_target → status='finished', finished_at=:now
+
+COMMIT;
+```
+
+**第 6 步数的是有效局，不是已建的局。** 这和 §4.2 的 `game_index` 用的是两个不同的计数：
+
+| 用途 | 数什么 | 为什么 |
+|---|---|---|
+| `game_index`（建局时） | **已建的局数** | 保证序号不重复（作废局也占了序号） |
+| match 是否打完（结算时） | **有效局数** | L26 说「直到打满 10 局**有效**对局」——作废局不计数 |
+
+这两个数在正常路径下一样（没有作废局），只有违规作废时才会分叉。搞混的话：
+
+- 用「已建」判结束 → 对手在 10 局里遇到 2 次违规作废，只打了 8 局有效就结束了（违反 L26）
+- 用「有效」做 `game_index` → 作废局之后会撞序号（违反 I6）
+
+**第 2 步不可省。** 一个 match 可以在 `running` 的同时被中止（自己违规）或被取消——而它可能有一个已经派发出去的 record。那个结果到达时，第 1 步的 UPDATE 会成功（改到 1 行），但**绝不能更新 rating**：这个 match 已经不以成绩结算了。
+
+**第 1 步和结算同一事务的理由**：如果分成两个事务，中间崩溃会让这一局停在「已结束但没有 rating 变化」——一个不可恢复的状态（没有任何东西会再来处理它，因为 key 已经消费掉了）。
+
+### 4.6 违规结果
+
+`verdict` 是 `a_violation` 或 `b_violation` 时，事务里的第 3–6 步换成：
+
+```
+  -- 3'. 不更新 ratings（作废局，L24）
+  --     也不写 rating_* 快照（留 NULL）
+
+  -- 4'. 冻结违规方的激活提交（L22，只影响这道题）
+  UPDATE submissions SET frozen_at = :now
+   WHERE user_id = :violator AND problem_id = :problem AND is_active = 1;
+
+  -- 5'. 中止违规方自己的 match（L25）
+  --     注意：不是「这一局所属的 match」，是「违规方的 match」
+  UPDATE matches SET status='aborted', finished_at=:now, end_reason='violation'
+   WHERE user_id = :violator
+     AND problem_id = :problem
+     AND status IN ('queued','running');
+```
+
+#### 第 5' 步的 `WHERE` 为什么不是 `id = :match_id`
+
+这是最容易写错的一处。`versus_records.match_id` 是**发起这一局的那个 match**，它属于 `player_a` 或 `player_b` 中的某一个——**不一定是违规方**。
+
+对照 L25 / L26：
+
+| 谁发起这一局 | 谁违规 | 该中止哪个 match |
+|---|---|---|
+| A（`match_id` 是 A 的） | **A** | **A 的**——就是这一局的 match |
+| A（`match_id` 是 A 的） | **B** | **B 的**——B 自己的 match（可能不存在，也可能在打另一道题） |
+| B 发起（A 被抽中） | **A** | **A 的**——A 自己可能有一个 match |
+| B 发起 | **B** | **B 的**——就是这一局的 match |
+
+**所以不能按这一局的 `match_id` 中止，必须按违规方的 `user_id` 查。** 用 `:match_id` 的话，「A 发起、B 违规」这种情况会错误地中止 A 的 match，而 B 的 match（如果有）会继续跑——两边都错。
+
+`status IN ('queued','running')` 也算上 `queued`：违规方可能正在另一道题上排队。按 L25「剩余局不打」，排队中的也该撤掉。
+
+**如果违规方没有 match**（他只是被别人抽中，自己没在打），这条 UPDATE 改到 0 行——那是正常的，不是错误。
+
+#### 对手的 match 不动
+
+L26：对手继续，这一局不算数，继续抽，直到打满 10 局**有效**对局。
+
+**唯一可能被波及的情况**：如果违规方恰好**就是**这一局的发起者，那么这一局的 match 就是他的，中止它等于中止了这一局所属的 match。这时对手的 match（他自己的，如果正在打）**仍然不动**——两个 match 是独立的。
+
+**没有「回收在途 records」这一步，因为不会有在途的**：中止发生在这一局的结果处理里，它已经是 `finished`；而调度器只在「这个 match 没有在途局」时才建下一局，所以任何时刻最多一条在途。重派复用同一行 record，不产生第二个副本。
+
+（如果将来真的出现了——比如你手动改数据库把某个 match 中止了，而它有一局在途——那一局的结果回来时会在 §4.5 第 2 步被拦下，不更新 rating。所以不需要额外清理。）
+
+**记录上留什么**：`verdict='a_violation'` 或 `'b_violation'`，`rating_*` 全为 NULL。界面显示「代码不符合题目规范」并指明是哪一方（已定）。
+
+**冻结只影响那一道题**（已定）。其他题的提交和 rating 不受影响。
+
+### 4.7 拒收
+
+```sql
+INSERT INTO refusals (sandbox_token, record_id, refused_at, detail)
+VALUES (:token, :record_id, :now, :detail);
+
+UPDATE records
+   SET state = 'created', key = NULL
+ WHERE id = :record_id AND key = :key;
+```
+
+**`dispatches` 不动。** 拒收是「没接」，不是「跑了」——它没有消耗判题机的任何资源。
+
+**冷却窗口**目前是 5 秒（配置值）。实际行为由派发语句里的 `NOT EXISTS` 实现。
+
+### 4.8 超时回收
+
+每秒扫一次：
+
+```sql
+SELECT id FROM records
+ WHERE state = 'dispatched' AND deadline_at < :now;
+```
+
+对每一行：
+
+```sql
+UPDATE records
+   SET state = 'created', key = NULL
+ WHERE id = :record_id AND state = 'dispatched';
+```
+
+**`WHERE state='dispatched'` 不能省。** 扫描和更新之间，结果可能刚好到达。带上这个条件，谁先到谁生效：结果先到就把状态改成 `finished`，回收语句改到 0 行，这一局正常结算；回收先到就把状态改回 `created`，结果到达时 `UPDATE ... WHERE key=? AND state='dispatched'` 改到 0 行 → 409。
+
+**旧 key 的字段不清理。** 它被置为 NULL 之后，旧结果回来时 `WHERE key=?` 就匹配不到了。
+
+### 4.9 事务边界一览
+
+| 操作 | 几条语句 | 是否一个事务 |
+|---|---|---|
+| 建局 | INSERT records + INSERT versus_records | **是** |
+| 派发 | 1 条 UPDATE | 单语句，天然原子 |
+| 正常结果 | UPDATE records + UPDATE versus_records(outcome) + 2×UPDATE ratings + UPDATE versus_records(rating_*) + UPDATE matches | **是** |
+| 违规结果 | UPDATE records + UPDATE versus_records(outcome) + UPDATE submissions + UPDATE matches | **是** |
+| 拒收 | INSERT refusals + UPDATE records | **是** |
+| 超时回收 | 1 条 UPDATE | 单语句 |
+| 取消 match | 1 条 UPDATE matches | 单语句 |
+| **提交代码** | **UPDATE submission(is_active=0) + INSERT submission + INSERT ratings** | **是** |
+| 写快照 | 读 ratings + INSERT snapshots | **是** |
+| 注册 | INSERT users + UPDATE invites | **是** |
+
+**提交代码为什么是一个事务**：三个动作必须一起成功。如果旧提交已经下架、新提交还没插进去就崩了，这个人就失去了出战代码；如果没有创建 `ratings` 行，他永远不会进候选池（§2.2）。
+
+**取消 match 是一条语句就够的。** 因为只有 `queued` 的 match 能取消，而 `queued` 的 match 还没有任何 record——没有任何东西要跟着改。
+
+```sql
+UPDATE matches SET status='cancelled', finished_at=:now
+ WHERE id=:match_id AND status='queued';
+```
+
+`WHERE status='queued'` 不能省：它让「取消一个已经开打的 match」改到 0 行，接口据此回 409 `match_running`（而不是靠应用层先查一次再改，那有竞争）。
+
+**建局为什么是两个 INSERT 却只算「一个事务」**：两条语句必须一起成功。如果只插了 `records` 而 `versus_records` 失败，会出现一条派发得出去、但结算不了的局——它能被派给判题机、跑完、结果回来却没有地方放。这是拆表的直接代价，写在 §六 I14。
+
+---
+
+## 五、查询示例
+
+### 我的对局记录（题目页右侧，L17）
+
+一次 join：
+
+```sql
+SELECT
+  r.id,
+  r.finished_at,
+  CASE WHEN v.player_a = :me THEN v.player_b ELSE v.player_a END AS opponent_id,
+  CASE
+    WHEN v.verdict = 'draw'                              THEN 'draw'
+    WHEN v.verdict = 'a_violation' AND v.player_a = :me  THEN 'void_self'
+    WHEN v.verdict = 'a_violation' AND v.player_b = :me  THEN 'void_opponent'
+    WHEN v.verdict = 'b_violation' AND v.player_b = :me  THEN 'void_self'
+    WHEN v.verdict = 'b_violation' AND v.player_a = :me  THEN 'void_opponent'
+    WHEN v.verdict = 'a_win' AND v.player_a = :me        THEN 'win'
+    WHEN v.verdict = 'b_win' AND v.player_b = :me        THEN 'win'
+    ELSE 'loss'
+  END AS result,
+  CASE WHEN v.player_a = :me THEN v.rating_a_before ELSE v.rating_b_before END,
+  CASE WHEN v.player_a = :me THEN v.rating_a_after  ELSE v.rating_b_after  END
+FROM records r
+JOIN versus_records v ON v.record_id = r.id
+WHERE (v.player_a = :me OR v.player_b = :me)
+  AND v.match_id IN (SELECT id FROM matches
+                      WHERE problem_id = :problem AND user_id = :me)
+  AND r.state = 'finished'
+ORDER BY r.id DESC;
+```
+
+**「我是哪边」「我赢没赢」全部现场推导。** 改判定规则时只改这一处，不会出现「表里写着 loss 但界面显示赢了」。
+
+**查询里没有颜色。** 平台不知道这一局谁是什么颜色——那是 Judge 用 `seed` 决定的事（§4.2）。记录列表里显示的是「对手、胜负、分数变化」，这正是 L17 要求的四项（主动/被动 · 对手 · 胜负 · delta）中的后三项。
+
+### 候选池（L37）
+
+```sql
+SELECT s.user_id, r.value, s.submitted_at
+FROM submissions s
+JOIN ratings r ON r.user_id = s.user_id AND r.problem_id = s.problem_id
+WHERE s.problem_id = :problem
+  AND s.is_active = 1
+  AND s.frozen_at IS NULL
+  AND s.user_id <> :me;
+```
+
+「在池子里」= 有激活的提交且没被冻结。**和这个人是否正在打自己的 session 无关**——取消匹配不撤回代码。
+
+### 抽对手（L9/L10）
+
+```sql
+-- x ~ N(我的 rating, 200²)，选 |rating − x| 最近的
+-- 实际实现：Python 里算，候选池最多 20 行
+```
+
+抽样在应用层做：候选池最多 20 人，线性扫描比 SQL 表达更清楚。
+
+规则（L9 / L10）：
+
+1. 从候选池里排除自己。
+2. 抽 `x ~ N(我的 rating, 200²)`。
+3. 选 `|rating − x|` 最近的。
+4. 平局时选**上架时间最早**的（`submissions.submitted_at`）。
+
+**候选池可能为空**——那时不建局，match 停在 `running` 等有人可用（已定：阻塞在评测中，按 L20 手动处理）。
+
+### 我在这道题的提交状态（题目页用）
+
+```sql
+SELECT s.id, s.code, s.submitted_at, s.is_active, s.frozen_at
+FROM submissions s
+WHERE s.user_id = :me AND s.problem_id = :problem AND s.is_active = 1;
+```
+
+`frozen_at IS NOT NULL` 表示被冻结（L22）。**重新提交会产生新行，新行不带 `frozen_at`**，所以「重新提交才能恢复」是数据模型自带的，不需要额外逻辑。
+
+### 我在这道题的匹配状态
+
+```sql
+SELECT id, status, queued_at, started_at
+FROM matches
+WHERE user_id = :me AND problem_id = :problem
+  AND status IN ('queued','running');
+```
+
+唯一索引保证最多一行。
+
+### 排队位次
+
+```sql
+SELECT COUNT(*) + 1
+FROM matches
+WHERE status = 'queued'
+  AND (queued_at, id) < (:my_queued_at, :my_id);
+```
+
+「我前面还有几个人」= 比我早申请的排队中 match 数量。注意**跨题目**：队列是全局的（L42），不是每题一个。
+
+### 榜单（进行中 / 已结束）
+
+```sql
+-- 进行中：实时 ratings，只含打过有效局的人
+SELECT u.username, r.value
+FROM ratings r
+JOIN users u ON u.id = r.user_id
+WHERE r.problem_id = :problem
+  AND EXISTS (
+    SELECT 1 FROM versus_records v JOIN records rec ON rec.id = v.record_id
+     WHERE v.match_id IN (SELECT id FROM matches
+                           WHERE problem_id = :problem AND user_id = r.user_id)
+       AND rec.state = 'finished'
+       AND v.verdict NOT IN ('a_violation','b_violation'))
+ORDER BY r.value DESC, r.user_id;
+
+-- 已结束：冻结快照（快照里只有打过的人）
+SELECT u.username, s.rating, s.rank
+FROM rating_snapshots s JOIN users u ON u.id = s.user_id
+WHERE s.problem_id = :problem
+ORDER BY s.rank;
+```
+
+**两个排序都要确定**：实时榜的 `user_id` 让同分时顺序稳定（不会每刷一次换个位置）；快照的 `rank` 在生成时就带 `user_id` 做第二键（架构设计 §3.5）。
+
+**只列出至少打过一局有效局的人**（已定）。`EXISTS` 子查询实现这个过滤。
+
+**快照也只含打过的人**——生成快照的 SQL 要带同样的过滤：
+
+```sql
+INSERT INTO rating_snapshots (problem_id, user_id, rating, rank, frozen_at)
+SELECT :problem_id, r.user_id, r.value,
+       ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
+       :now
+  FROM ratings r
+ WHERE r.problem_id = :problem_id
+   AND EXISTS (有效局条件，同上);
+```
+
+---
+
+## 六、不变量
+
+这些是「任何时候都必须成立」的条件。它们不是约束（数据库里有的已经用 CHECK / UNIQUE 表达了），而是**测试应该覆盖的断言**。
+
+| # | 不变量 | 靠什么保证 |
+|---|---|---|
+| I1 | 一个人同时最多一个 `queued` 或 `running` 的 match | 唯一索引 `matches_one_active_per_user` |
+| I2 | 一个人在一道题上最多一条 `is_active=1` 的提交 | 唯一索引 `submissions_one_active` |
+| I3 | 一个 key 在库里最多出现一次 | 唯一索引 `records_key` |
+| I4 | `records.state='finished'` 的**对战**记录，`versus_records.verdict` 非空 | **应用层**（跨表，CHECK 做不到）+ 测试 |
+| I5 | 「有效局」= `state='finished'` 且 `verdict NOT IN ('a_violation','b_violation')` | 定义，测试据此断言 |
+| I6 | 一个 match 的 `game_index` 不重复 | 应用层（建局时 = **已建的局数** + 1，含作废局） |
+| I7 | **已结束的作废局**：`rating_*` 四列全为 NULL | 应用层（§4.6 不写） |
+| I8 | **已结束的有效局**：`rating_*` 四列全非 NULL | 应用层（§4.5 第 5 步） |
+| I8a | **未结束的记录**（`state` 为 created / dispatched）：`rating_*` 全为 NULL | 定义（还没结算） |
+| I9 | 一局用的代码是**建局时**写进 `records.files` 的，重派不换 | 结构上保证：重派只更新 `records` 的派发字段 |
+| I10 | `matches.status` 只可能按 §4.1 的箭头变化 | 应用层 |
+| I11 | 冻结只影响那道题 | 应用层（`WHERE problem_id=?`） |
+| I12 | rating 更新是**零和**的：`Δa + Δb = 0` | Elo 公式 + 测试 |
+| I13 | `verdict` 不可能和 `outcome.result` 不一致 | 生成列，物理上同源 |
+| I14 | 每个 `finished` 的 `records` 行，如果是 `versus` 题，一定有一条 `versus_records` | **应用层**（建局时同一事务写入）+ 测试 |
+
+**I7、I8、I8a 三条合起来说的是一件事**：一条 `versus_records` 行的 `rating_*` 只有两种合法状态——**全 NULL**（还没结算，或作废）或**全非 NULL**（已结算）。**不存在「一半填了」的中间状态。**
+
+这条很容易在实现时破坏：比如结算事务里先更新 `rating_a_before` 再算分、算分时抛异常，就会留下半填的行。所以结算事务必须是原子的（§4.5），而测试要断言「不存在 `rating_a_after IS NULL` 但 `rating_a_before` 非空的行」。
+
+**I4 和 I14 是这次拆表新引入的跨表不变量。** 拆表之后，数据库没法用 CHECK 跨表保证「`records` 有一行就一定有对应的 `versus_records` 行」。这只能靠：
+
+- **建局时用一个事务同时插两张表**（§4.2）
+- **测试断言**：跑完一轮之后，`SELECT COUNT(*) FROM records r LEFT JOIN versus_records v ON v.record_id=r.id WHERE v.record_id IS NULL` 必须是 0
+
+这是拆表的真实代价，写在这里以免以后忘了。
+
+---
+
+## 七、被删掉的表和字段，以及为什么
+
+| 删掉的 | 为什么 |
+|---|---|
+| `evaluations` 表 | 改名并入 `records`。`evaluation` 和 `record` 是同一个东西，两个名字会造成两套说法 |
+| `game_records` 表（一局两行） | 纯粹的对局视图。胜败、颜色、delta 全部可以算出来 |
+| `record_outcomes` 表 | 评测数据直接放 `versus_records.outcome` 一列。拆表唯一的理由是性能，而这里没有性能问题 |
+| `records.refuses` 字段 | 从 `refusals` 表数出来，而且那里还有时间戳，信息更全 |
+| `matches.games_completed` | 从 `versus_records` 数出来 |
+| `ratings.games_played` | 同上 |
+| `versus_records.verdict` 的独立写入 | 改成生成列，从 `outcome` 自动派生 |
+| `players` 之类的中间表 | 一局只有两个人，`player_a` / `player_b` 两个外键足够 |
+| **`records.player_a/b`、`match_id`、`outcome`、`verdict`、`rating_*`** | **2026-11-19 拆到 `versus_records`。它们只在对战题里有意义，不该出现在所有题型共用的派发表里** |
+
+### 仍然保留的冗余，以及它们的理由
+
+本文没有「有意的冗余」——只有两个字段是**算不出来**而不是冗余：
+
+| 字段 | 为什么算不出来 |
+|---|---|
+| `records.dispatches` | 没有派发历史表 |
+| `records.sandbox_token` | 最后一次派给谁只有当场知道 |
+
+### 为什么不限重派次数
+
+已定：基础设施失败**不限次数，一直阻塞**。所以 `records` 没有 `attempts` 上限字段，`dispatches` 只是诊断信息。一个坏题包会一直卡住队列，由 L20 的手动处理解决。
+
+---
+
+## 八、规模估算
+
+按 ≤20 人（U1）、每题一个池：
+
+| 表 | 一年后的量级 |
+|---|---|
+| `users` | 20 行 |
+| `problems` | 个位数 |
+| `submissions` | 几百行（每次改代码一行） |
+| `matches` | 几千行（10 局一次） |
+| `records` | 几万行（match × 10） |
+| `refusals` | 很少 |
+| `sessions` | 几十行（过期清理） |
+
+`records` 是唯一会持续增长的表。几万行、每行几百字节，SQLite 完全不需要优化。
+
+**库文件不能放在 `/mnt/d`（9p）。** 锁和 WAL 在 9p 上不可靠。
+
+---
+
+## 九、还没定的
+
+| # | 问题 | 什么时候需要 |
+|---|---|---|
+| 1 | 清理策略：登录态过期行、`refusals` 的老记录留多久 | 上线前 |
+| 2 | `outcome` 超过某个大小是否报警 | 出现第一道大判决书的题时 |
+| 3 | 备份方式 | 上线前 |
+| 4 | 多语言提交（E1 只允许 Python） | 出现第二道题时 |
+| 5 | 榜单是否只包含「有激活提交的人」 | 接口层讨论时 |
+| 6 | 冻结后是否需要「申诉 / 解冻」的运维动作 | 第一次真正发生违规时 |
+| 7 | 结束快照的触发时机（1 Hz 的检查，还是精确到 `ends_at`） | 实现时 |

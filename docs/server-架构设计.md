@@ -1,0 +1,367 @@
+# Server 架构设计
+
+> 2026-11-19。进程模型、调度器、长轮询、启动关闭、配置、测试策略。
+>
+> **模块划分和依赖方向不在本文**——它们在 `docs/server-模块划分.md`。
+> 两者曾经写在一起，导致同一件事有两份说法；现在只有一份。
+>
+> 其余文档：数据形状 `server-数据模型.md`、接口 `server-接口契约.md`、
+> 题包 `server-题包格式.md`。
+>
+> 上游：`docs/决议台账.md` V1–V13。
+
+---
+
+## 一、一句话
+
+**单进程、单事件循环、状态全在数据库、一个协程推进时间。**
+
+四个决定，其余全部从这里推出来。
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | 单进程单 worker | 调度器在多个进程里会重复执行「开下一局」和「冻结快照」 |
+| 2 | 单事件循环，不用线程池跑 SQLite | 本地查询微秒级；多线程反而要处理连接、锁、竞争 |
+| 3 | 状态的唯一真相在数据库 | 重启能续跑；判题机并发 claim 安全 |
+| 4 | 一个调度协程 | 状态只有一个写者，不加锁 |
+
+---
+
+## 二、进程模型
+
+```
+┌────────────────────── uvicorn（1 个进程，1 个事件循环）──────────────────────┐
+│                                                                             │
+│   HTTP 路由（组装见 api/app.py）                                              │
+│   ├── /api/auth/*        用户认证                                             │
+│   ├── /api/problems*     题目、提交、匹配、榜单                                │
+│   ├── /api/sandbox/*     判题机（长轮询 + 交结果）                             │
+│   └── /*                 前端静态文件 + SPA 兜底                               │
+│                                                                             │
+│   长轮询协程 × N         每个挂着的判题机一个（await sleep 1 秒，循环）          │
+│   调度协程 × 1           while True: tick(); await sleep(1)                    │
+│                                                                             │
+│        ↓ 全部同步调用，不 await、不丢线程池                                     │
+│                                                                             │
+│   SQLite（WAL，单连接）                                                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 2.1 为什么不用多进程
+
+`uvicorn --workers N` 会起 N 个独立进程，每个都有自己的调度协程。两个调度器会：
+
+- 各自给同一个 match 开下一局 → 重复开局
+- 各自生成一份结束快照 → `INSERT` 撞主键或者插进两份
+
+派发和结果处理是安全的（带条件的 `UPDATE`，只有一个能改到那行）。但上面两个不是。
+
+**部署约束：不能用 `--workers`。**
+
+要真正支持多进程，得给调度器加一个「谁是调度器」的选举，那就是引入了分布式锁。20 个用户不需要。
+
+### 2.2 为什么不用线程池跑 SQLite
+
+FastAPI 是异步的，`sqlite3` 是同步的。三种做法：
+
+| 做法 | 问题 |
+|---|---|
+| 直接在事件循环里调 | 查询期间整个服务器停顿 |
+| 丢到线程池 | 每个线程一个连接；写操作要排队；多了竞争 |
+| `aiosqlite` | 内部也是线程池，只是包装好了 |
+
+**选第一种。** 停顿时间是微秒级——一个走索引的单行查询，人感觉不到。
+
+这和「不要在事件循环里做同步 I/O」的常规警告不冲突：那条针对的是网络请求、大文件这类几十毫秒起步的操作。
+
+**代价（已知边界）**：如果哪条查询变慢了，整个服务器都会卡，不只是那个请求。所以「接口变慢」的第一个排查方向是「这条 SQL 有没有索引」，不是加线程池。
+
+### 2.3 一个连接
+
+整个进程一个 SQLite 连接，`check_same_thread=True`（默认值，反正只有一个线程用）。
+
+启动时：
+
+```python
+conn = sqlite3.connect(db_path, isolation_level=None)  # 手动控制事务
+conn.execute("PRAGMA journal_mode=WAL")
+conn.execute("PRAGMA foreign_keys=ON")
+conn.execute("PRAGMA busy_timeout=5000")
+```
+
+`isolation_level=None` 意味着**自动提交模式**——每条语句自己是一个事务，除非你显式 `BEGIN`。这正好对应数据模型里「单语句天然原子」的说法。
+
+**建表顺序**（三个 schema 文件有外键依赖）：
+
+```
+1. core/schema.sql       users, invites, sessions, problems, sandboxes, refusals
+2. dispatch/schema.sql   records  ──► references problems
+3. versus/schema.sql     submissions, matches, versus_records, ratings, rating_snapshots
+                         其中 versus_records ──► references records, matches
+```
+
+**跨包的 `REFERENCES` 是允许的**：同一个 SQLite 文件，`foreign_keys=ON` 只要求被引用的表已经存在。所以顺序错了会在建表时直接报错，不会静默。
+
+---
+
+## 三、调度器
+
+### 3.1 形状
+
+```python
+async def scheduler_loop(conn, config):
+    while True:
+        try:
+            tick(conn, config)        # 同步，不 await
+        except Exception:
+            log.exception("scheduler tick failed")
+        await asyncio.sleep(config.TICK_SECONDS)
+```
+
+**`tick()` 全程同步。** 它不 `await`，所以在它执行期间没有别的请求能插进来。这让它成为一个原子的「观察 → 决策 → 执行」单元——不需要事务包裹整个 tick，每一步自己保证原子性就够了。
+
+**`tick()` 抛异常不退出循环。** 一次失败不该让调度器死掉；下一轮会重试。异常记日志。
+
+### 3.2 每秒做三件事，顺序固定
+
+```python
+# scheduler.py —— 组装点，同时 import dispatch / versus / core
+with db.transaction() as cur:
+    dispatch.record.reclaim_expired(cur, now)   # 1. 回收超时（所有题型共用）
+    versus.advance(cur, now)                    # 2. 对战题自己的推进
+    core.accounts.cleanup_sessions(cur, now)    # 3. 清过期登录态
+```
+
+**第 1 步必须在第 2 步之前。** 不先回收超时的话，第 2 步会以为「这个 match 有在途的局」而不开下一局——但那一局其实已经死了。
+
+**第 3 步和顺序无关**，放在最后只是习惯。
+
+### 3.3 `versus.advance` 做什么
+
+```
+2a. running 但没有在途 record 的 match
+    → 数有效局；满 games_target 就标 finished，否则开下一局
+    → 抽不到对手：什么都不做，match 保持 running（阻塞在评测中，L20 手动处理）
+
+2b. 闸门有空位（MAX_CONCURRENT_MATCHES = 1）
+    → 取队列头
+    → 能抽到对手就升格为 running；抽不到就继续排队（不占闸门）
+
+3.  到 ends_at 且还没有快照的题
+    → INSERT rating_snapshots（只含打过有效局的人）
+```
+
+细节见数据模型 §4 和 `server-模块划分.md`。
+
+---
+
+## 四、长轮询
+
+### 4.1 形状
+
+```python
+async def handle_work(request, token):
+    # 1. S37 拒旧迎新：这个 token 已经挂着一条？旧的立刻回 204
+    old = waiting.pop(token, None)
+    if old:
+        old.release(204)
+
+    # 2. 挂住 30 秒
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        with db.transaction() as cur:
+            record = dispatch.record.claim(cur, token)   # 同步，微秒级
+        if record:
+            return respond(200, build_pack(record), date=record.dispatched_at)
+        await asyncio.sleep(1)
+
+    return respond(204, None)
+```
+
+### 4.2 为什么是「每秒重试」而不是「被唤醒」
+
+被唤醒需要维护「开了新局之后要叫醒哪台判题机」的关系。那是一个容易写错的东西：忘了通知不会报错，只是变慢。
+
+重试只依赖数据库。versus 开了局，判题机的循环下一秒自己看到。
+
+**代价**：最坏 2 秒延迟（调度器 1 秒 + 长轮询 1 秒）。对 30 秒量级的评测不重要。
+
+### 4.3 派发是「抢」，不是「推」
+
+```sql
+UPDATE records
+   SET state='dispatched', key=?, dispatched_at=?, deadline_at=?,
+       sandbox_token=?, dispatches=dispatches+1
+ WHERE id = (
+   SELECT r.id FROM records r
+    WHERE r.state='created'
+      AND NOT EXISTS (SELECT 1 FROM refusals f
+                       WHERE f.record_id=r.id AND f.sandbox_token=?
+                         AND f.refused_at > ?)
+    ORDER BY r.created_at, r.id LIMIT 1)
+RETURNING *;
+```
+
+两台判题机同时来要，数据库保证只有一个能改到那行。另一个改到 0 行，继续等。
+
+**Server 不需要知道有几台判题机。** 加一台 = 往 `sandboxes` 表插一行。代码不改。
+
+### 4.4 派发包怎么组装
+
+```python
+files = {**core.packs.read_problem_files(problem), **json.loads(record.files)}
+
+pack = {
+    "evaluationId": str(record.id),
+    "key": record.key,
+    "files": {**files, "heurena.json": json.dumps({"seed": record.seed})},
+    "entry": problem.judge_path,
+    "killLimits": {
+        "wallMs": 2 * problem.estimated_duration_ms,   # E9
+        "memMb":  problem.total_memory_mb,             # E11a
+    },
+    "maxPlayers": record.players,
+}
+```
+
+**`/work` 不读 `submissions` 表**——选手代码已经在 `record.files` 里。
+
+**`maxPlayers` 也从 `records` 读**，不从题型取。建 record 时由题型填（`versus` 填 2），之后 dispatch 只存和读。
+
+这和 `files` 是同一个模式：**建局那一刻题型决定的东西，写进 record；派发时 dispatch 只读自己的表。** 所以 `dispatch/` 对 `versus/` 零依赖，连一行 import 都不需要。
+
+### 4.5 `Date` 头
+
+派发响应的 `Date` 必须是 `record.dispatched_at` 的值，不是「现在」。
+
+Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最坏后果是每次 `wall_killed` 都晚到一点，然后被自己的 409 丢掉。
+
+**FastAPI 会自动给响应加 `Date` 头。** 要确认它用的是我们给的值，或者覆盖掉它。这条要在实现时实测——`对接报告` §7.4 在 `http.server` 上踩过一次。
+
+---
+
+## 五、启动与关闭
+
+### 5.1 启动顺序
+
+```
+1. 解析参数（--db、--problems-dir、--port、--secure-cookies）
+2. 连数据库，PRAGMA，检查 user_version
+   - 0 → 按顺序执行三个 schema.sql，设 user_version=1
+3. 作废所有在途的评测（Q1 已定）
+   UPDATE records SET state='created', key=NULL WHERE state='dispatched'
+4. 加载题包（core.packs）
+   - 每个题：校验 → 算指纹 → 写库
+   - endsAt 变了 → 拒绝这个题
+   - 指纹变了 → 允许，记警告
+   - 加载失败的题 → 跳过，记错误
+5. 起调度协程
+6. 起 uvicorn（单 worker）
+```
+
+**第 3 步为什么不能省。** 重启意味着「我不知道这些局现在什么状态了」。判题机可能还在跑，也可能早就死了；结果可能还在路上。不主动作废的话：
+
+- 旧结果回来会被当成有效结果（key 还对得上），正常结算
+- 而调度器又会重派这一局（`deadline_at` 过期后），可能被另一台机器跑第二遍
+- 两份结果都会到达——第一份结算，第二份因 key 已换回 409
+
+结果是「可能算了一局旧代码的结果」。作废掉 key 之后，旧结果回来一律 409，新派发的结果才被接受。
+
+代价是重启时那一局白跑（S40 已接受）。
+
+**加载题包在第 4 步。** 加载失败的题不该出现在接口里。
+
+### 5.2 关闭
+
+收到 SIGTERM / SIGINT：
+
+```
+1. 停调度协程
+2. 等在途的 HTTP 请求结束（uvicorn 的默认行为）
+3. 关数据库连接
+```
+
+**关闭时不需要清理在途的评测。** 它们会在**下一次启动的第 3 步**被作废。
+
+判题机那边呢？它的长轮询会断，然后按协议退避重连（1/2/4/8/16 秒，5 次后转 30 秒慢重试，永不退出——S68）。所以 Server 重启不会弄死判题机。**它可能还在跑重启前那一局**——那一局的结果回来时会因为 key 已作废而得到 409，Sandbox 记日志后丢弃（S39）。
+
+---
+
+## 六、配置常量
+
+全部在 `config.py`，一处改全处生效：
+
+| 常量 | 默认 | 出处 |
+|---|---|---|
+| `MAX_CONCURRENT_MATCHES` | 1 | 已定：可配 |
+| `KEY_GRACE_SECONDS` | 30 | S55 |
+| `REFUSAL_COOLDOWN_SECONDS` | 5 | 对接报告 §2.6 |
+| `TICK_SECONDS` | 1 | 本文 |
+| `LONG_POLL_HOLD_SECONDS` | 30 | 协议 §3.1 |
+| `SESSION_TTL_DAYS` | 30 | 接口契约 |
+| `CODE_MAX_BYTES` | 262144 | 接口契约 |
+| `PASSWORD_MIN_LENGTH` | 8 | 已定 |
+| `OUTCOME_MAX_BYTES` | 1048576 | S51 |
+
+**题型自己的常量在题型里**，不在这个表：
+
+| 常量 | 值 | 位置 | 出处 |
+|---|---|---|---|
+| `PLAYERS` | 2 | `versus/rules/__init__.py` | S58 |
+| `GAMES_PER_MATCH` | 10 | `versus/rules/__init__.py` | L5 |
+| `ELO_INITIAL` | 1500 | `versus/rules/elo.py` | L6 |
+| `ELO_K` | 32 | `versus/rules/elo.py` | L6 |
+| `MATCHMAKING_SIGMA` | 200 | `versus/rules/matchmaking.py` | L9 |
+
+**`killLimits` 由题目算出来**，不是常量（见 §4.4）。
+
+---
+
+## 七、测试策略
+
+三层，从便宜到贵。
+
+| 层 | 测什么 | 要数据库吗 | 要 HTTP 吗 |
+|---|---|---|---|
+| 纯函数 | `versus/rules/` 里的全部 | 不要 | 不要 |
+| 数据层 | 每条 SQL、并发 claim、幂等、超时回收 | 内存 SQLite | 不要 |
+| 端到端 | 全部端点 + 假判题机 | 真文件 SQLite | 要 |
+
+**标准照抄执行层**：能真跑就真跑，不 mock 数据库。`sqlite3.connect(":memory:")` 是真实的 SQLite，不是 mock。
+
+调度器的 `tick()` 可以脱离时间测：传一个假的 `now` 进去，构造「有超时的局」「有该开局的 match」等状态，调用 `tick`，断言数据库状态。
+
+**不 mock 的东西**：SQLite、FastAPI 的 TestClient（它跑真的 ASGI 应用）。
+
+**要 mock 的**：判题机（用一个假的长轮询客户端）。
+
+---
+
+## 八、已知边界
+
+这些是**接受的代价**，不是待办。
+
+| 边界 | 后果 |
+|---|---|
+| 单进程 | 不能 `--workers N`；一个进程挂了全站停 |
+| 同步 SQLite | 一条慢查询会卡住整个服务器 |
+| 每秒轮询 | 状态变化最坏延迟 2 秒（调度 1 秒 + 长轮询 1 秒） |
+| 无限重派 | 一个坏题包会一直卡住队列，直到人工处理（L20） |
+| `records.files` 存代码内容 | 每局多存约 8 KB（两份代码）；1000 局约 8 MB/年 |
+| 没有强制下线 | cookie 泄漏只能等 30 天或手动删库 |
+| 没有登录限流 | 知道用户名就能无限试密码 |
+| 没有管理员接口 | 看数据靠 `sqlite3` 命令行 |
+| 题面和榜单公开 | 未登录能看到参与者的用户名和分数 |
+
+---
+
+## 九、还没定的
+
+| # | 问题 | 什么时候需要 |
+|---|---|---|
+| 1 | 日志格式（JSON 还是文本） | 写第一行代码时 |
+| 2 | 数据库备份方式 | 上线前 |
+| 3 | 部署形态：Server 跑在哪、判题机在哪 | 上线前 |
+| 4 | 是否需要 `/healthz` 之类的健康检查端点 | 部署时 |
+| 5 | 是否要做多进程（需要调度器选举） | 单进程撑不住时（16 核机器上不可能） |
+| 6 | `records.files` 的代码内容上限 | 实现时（目前只受题目提交上限 256 KB 间接约束） |
