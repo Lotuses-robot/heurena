@@ -52,7 +52,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         handlers={"versus": settle.apply},
         advancers={"versus": versus_advance.on_result},
         problems_dir=problems_dir,
-        gate=cfg.max_concurrent_matches,
+        gate=cfg.max_running_per_problem,
     )
     core_api.configure(problems_dir=problems_dir)
 
@@ -287,7 +287,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     #: "this problem changed" does not narrow it down.
     def nudge(cur, now: str) -> None:
         versus_advance.push_queue(
-            cur, now=now, gate=cfg.max_concurrent_matches)
+            cur, now=now, gate=cfg.max_running_per_problem)
 
     @app.put("/api/problems/{problem_id}/submission")
     async def put_submission(problem_id: str, request: Request):

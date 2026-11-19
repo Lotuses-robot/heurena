@@ -9,9 +9,17 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Config:
-    #: How many matches may be running at once. v1 is one; the machinery does
-    #: not assume it (docs/server-问题与决策 §闸门).
-    max_concurrent_matches: int = 1
+    #: How many matches may be running **per problem**, at once.
+    #:
+    #: Per problem, not global: two matches on the same problem would both
+    #: settle ratings against a snapshot taken before either result landed,
+    #: so a player's score would move by an amount neither Elo calculation
+    #: accounted for. Different problems share no pool and no rating, so they
+    #: run in parallel -- one slot each by default.
+    #:
+    #: Raising this above 1 reintroduces the same problem within one problem.
+    #: The machinery supports it; the decision does not.
+    max_running_per_problem: int = 1
 
     #: S55. A key stays valid for the evaluation's wall clock plus this.
     key_grace_seconds: int = 30

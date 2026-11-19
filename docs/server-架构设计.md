@@ -176,16 +176,21 @@ push_queue(cur, now, gate)             # 池子变大了：升格 + 开第一局
     → 数有效局；满 games_target 就标 finished，否则开下一局
     → 抽不到对手：什么都不做，match 保持 running（阻塞在评测中，L20 手动处理）
 
-2b. 闸门有空位（MAX_CONCURRENT_MATCHES = 1）
-    → 取队列头
-    → 能抽到对手就升格为 running；抽不到就继续排队（不占闸门）
-    → 注意：这是**全局**队头，不分题目。冷门题上孤身一人在队头会挡住后面
-      所有题，直到管理员处理。这是接受的行为（见 `advance.push_queue`
-      的 docstring 与 `test_advance_events.py::test_a_lonely_head_blocks_the_queue`）
+2b. 闸门：每道题最多 MAX_RUNNING_PER_PROBLEM 个 running（默认 1）
+    → 按 queued_at, id 扫整条队列
+    → 这道题还有空位、且能抽到对手 → 升格为 running
+    → 否则跳过，继续看下一行
+    → 不同题各占各的位，所以两道题可以同时跑
 
 3.  到 ends_at 且还没有快照的题
     → INSERT rating_snapshots（只含打过有效局的人）
 ```
+
+**闸门是按题的，不是全局的。** 两道题同时跑没有 Elo 问题——它们不共享池子，也不共享 rating。但**同一道题**上两个 match 同时跑会有问题：两边都按各自结果写入时的 rating 快照算分，其中一笔的期望值是用另一笔之前的分数算的，玩家看到的分数变化两笔加起来对不上。
+
+所以 `MAX_RUNNING_PER_PROBLEM = 1` 是默认值，也是设计意图。机制支持改成更大的数，但那个选择会把上面这个问题带回来。
+
+**扫描不取队头。** 以前是「取全局队头，不行就停」——闸门按题之后那就不成立了：队头所属的题满了或者没人，不代表它后面那道题不能跑。所以 `_promote` 走完整条队列，能起的都起。队列顺序仍是 `queued_at, id`，所以在**能起的那些**里，最早的先起。
 
 **`on_result` 的顺序不能反**：先判结束，再开下一局。反了的话第十局之后会多开一局。
 
@@ -331,7 +336,7 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 
 | 常量 | 默认 | 出处 |
 |---|---|---|
-| `MAX_CONCURRENT_MATCHES` | 1 | 已定：可配 |
+| `MAX_RUNNING_PER_PROBLEM` | 1 | 已定：可配。按题，不是全局 |
 | `KEY_GRACE_SECONDS` | 30 | S55 |
 | `REFUSAL_COOLDOWN_SECONDS` | 5 | 对接报告 §2.6 |
 | `TICK_SECONDS` | 1 | 本文 |

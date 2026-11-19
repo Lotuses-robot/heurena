@@ -33,10 +33,11 @@ def run(cur, *, now: str, gate: int, rng=None) -> None:
     died between two statements, a result that never arrived -- is corrected
     within a second. When the events are doing their job this does nothing.
 
-    `gate` is how many matches may be running at once (v1: 1). A queued match
-    only becomes running if a slot is free *and* an opponent exists -- the
-    second condition is what stops a lone player from holding the gate while
-    waiting for someone to submit.
+    `gate` is how many matches may run **per problem** (v1: 1). A queued
+    match only becomes running if its problem has a free slot *and* an
+    opponent exists -- the second condition is what stops a lone player from
+    holding a slot while waiting for someone to submit. Different problems do
+    not compete for each other's slots, so they run in parallel.
     """
     rng = rng or _rng()
     _promote(cur, now=now, gate=gate, rng=rng)
@@ -95,11 +96,10 @@ def push_queue(cur, *, now: str, gate: int, rng=None) -> None:
     different reason. Both calls are idempotent, so running them again from
     the tick changes nothing.
 
-    It promotes *one* match: `_promote` reads the global queue head and gives
-    up if that head cannot start. That is a deliberate limit -- a lonely
-    player at the head blocks the queue until an organiser deals with it.
-    Scanning the whole queue on every event was the alternative, and the
-    ledger chose not to.
+    The gate is per problem, so one busy or lonely problem cannot hold up
+    another: `_promote` walks the whole queue and starts whatever can start.
+    A match that cannot (alone on its problem, or its problem's slot is
+    taken) is skipped, and the matches behind it are still considered.
     """
     rng = rng or _rng()
     _promote(cur, now=now, gate=gate, rng=rng)
@@ -117,34 +117,54 @@ def _rng():
 
 
 def _promote(cur, *, now: str, gate: int, rng) -> None:
-    cur.execute("SELECT COUNT(*) FROM matches WHERE status='running'")
-    if cur.fetchone()[0] >= gate:
-        return
+    """Start every queued match that can start, oldest first.
 
+    **The gate is per problem.** Two matches running on the same problem would
+    both settle ratings against a snapshot taken before either result landed,
+    so a player's score would move by an amount neither Elo calculation
+    accounted for. Separate problems share no pool and no rating, so they run
+    in parallel -- one slot each by default.
+
+    It therefore loops instead of taking one row. A head that cannot start
+    (alone on its problem, or its problem's slot is full) says nothing about
+    the next row, which may be on a different problem entirely. Stopping at
+    the first row would make a busy problem block every other one.
+
+    The order is still `queued_at, id`, so within the matches that *can*
+    start, the oldest goes first.
+    """
     cur.execute(
         "SELECT id, user_id, problem_id FROM matches"
-        " WHERE status='queued' ORDER BY queued_at, id LIMIT 1"
+        " WHERE status='queued' ORDER BY queued_at, id"
     )
-    head = cur.fetchone()
-    if head is None:
-        return
-    match_id, user_id, problem_id = head
+    for match_id, user_id, problem_id in cur.fetchall():
+        if _running_count(cur, problem_id) >= gate:
+            continue
 
-    candidates = _pool(cur, problem_id=problem_id, exclude=user_id)
-    if not candidates:
-        # No opponent yet. Stay queued: a match that cannot start must not
-        # occupy the gate, or one lonely player blocks every other problem.
-        return
-    # Draw once here so a pool that exists but is unreachable is not promoted
-    # and then immediately stuck with no game to create.
-    if matchmaking.pick_opponent(_rating(cur, user_id, problem_id), candidates, rng) is None:
-        return
+        candidates = _pool(cur, problem_id=problem_id, exclude=user_id)
+        if not candidates:
+            # Alone on this problem. Stay queued; it costs nothing, because a
+            # queued match holds no slot.
+            continue
+        # Draw once here so a pool that exists but is unreachable is not
+        # promoted and then immediately stuck with no game to create.
+        if matchmaking.pick_opponent(
+                _rating(cur, user_id, problem_id), candidates, rng) is None:
+            continue
 
+        cur.execute(
+            "UPDATE matches SET status='running', started_at=?"
+            " WHERE id=? AND status='queued'",
+            (now, match_id),
+        )
+
+
+def _running_count(cur, problem_id: str) -> int:
     cur.execute(
-        "UPDATE matches SET status='running', started_at=? "
-        "WHERE id=? AND status='queued'",
-        (now, match_id),
+        "SELECT COUNT(*) FROM matches WHERE status='running' AND problem_id=?",
+        (problem_id,),
     )
+    return cur.fetchone()[0]
 
 
 # ── finishing matches ────────────────────────────────────────────────────────

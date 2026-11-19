@@ -40,10 +40,11 @@ _advancers: dict[str, object] = {}
 _problems_dir = "/"
 
 
-#: How many matches may run at once. Opaque to dispatch -- it exists only to
-#: be handed to an advancer, which is the only thing that understands it. A
-#: scalar rather than `cfg` so dispatch does not start depending on the shape
-#: of the server's configuration.
+#: How many matches may run per problem. Opaque to dispatch -- it exists only
+#: to be handed to an advancer, which is the only thing that understands it,
+#: including whether it is per problem or global. A scalar rather than `cfg`
+#: so dispatch does not start depending on the shape of the server's
+#: configuration.
 _gate = 1
 
 

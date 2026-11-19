@@ -34,6 +34,8 @@ PROBES = {
           "violations: void, freeze, abort, the opponent survives"),
     "e": ("probe_e_ladder.py",
           "ladder: ten games, the freeze, frozen ladder is authoritative"),
+    "g": ("probe_gate.py",
+          "gate: two problems in parallel, one match per problem"),
 }
 
 

@@ -189,15 +189,14 @@ class TestPushQueue(Base):
         self.assertEqual(self.status_of(queued), "queued",
                          "the gate is full; promotion must wait")
 
-    def test_a_lonely_head_blocks_the_queue(self):
-        """A deliberate limit, recorded here so it is not mistaken for a bug.
+    def test_a_lonely_head_does_not_block_another_problem(self):
+        """The head is alone on its problem; the match behind it still starts.
 
-        `_promote` takes the global queue head and gives up if it cannot
-        start. One player alone on their problem at the head therefore blocks
-        everyone behind them until an organiser deals with it. That was
-        accepted: the alternative is scanning the whole queue on every event.
+        Under the old global gate the head being unstartable stopped the scan
+        entirely, so one lonely player froze every problem. The gate is now
+        per problem, so the scan skips what cannot start and keeps going --
+        see tests/test_gate.py for the full matrix.
         """
-        # A problem nobody else has submitted to.
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
             " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
@@ -214,15 +213,16 @@ class TestPushQueue(Base):
                          (lonely,))
         queued_lonely = self.match(lonely, queued_at=iso(0), problem_id='solo')
 
-        bob = self.user("bob")
+        bob, carol = self.user("bob"), self.user("carol")
         queued_bob = self.match(bob, queued_at=iso(10))
+        self.match(carol, queued_at=iso(11))   # bob needs an opponent
 
         advance.push_queue(self.cur, now=NOW, gate=1)
 
         self.assertEqual(self.status_of(queued_lonely), "queued",
                          "alice is alone on her problem")
-        self.assertEqual(self.status_of(queued_bob), "queued",
-                         "the head is stuck, so bob waits -- documented")
+        self.assertEqual(self.status_of(queued_bob), "running",
+                         "gomoku is a different problem and has a free slot")
 
 
 class TestTickIsolation(Base):

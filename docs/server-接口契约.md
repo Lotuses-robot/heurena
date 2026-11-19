@@ -591,6 +591,8 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 
 **这一条和「抽不到对手」有关但不同**：`queued` 的 match 不占闸门，所以一个在等对手的人不会堵住别的题。只有已经开打的 match（`running`）才占闸门。
 
+**闸门是按题的。** 每道题最多 `MAX_RUNNING_PER_PROBLEM`（默认 1）个 running，不同题各占各的位。所以题目 A 有一局在打，不影响题目 B 开打；但 A 上想再开一局就要等前一局打完。理由见 `server-架构设计.md` §3.4：同一道题上两局同时跑会让 rating 的变动对不上。
+
 **`match_already_active`** 是跨题目的（已定：一个人同时只能有一个自己的 match）。
 
 ### DELETE `/api/problems/{id}/match`

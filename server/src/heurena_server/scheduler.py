@@ -38,7 +38,7 @@ def tick(conn, cfg, *, now: str | None = None) -> None:
     _step(conn, "reclaim", lambda cur: records.reclaim_expired(
         cur, now=moment))
     _step(conn, "advance", lambda cur: advance.run(
-        cur, now=moment, gate=cfg.max_concurrent_matches))
+        cur, now=moment, gate=cfg.max_running_per_problem))
     _step(conn, "sessions", lambda cur: accounts.cleanup_sessions(
         cur, now=moment))
 
