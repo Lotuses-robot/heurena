@@ -18,7 +18,7 @@ import client  # noqa: E402
 import fixtures  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOMOKU = os.path.join(fixtures.REPO, "problems", "gomoku")
+GOMOKU = os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku")
 PASSED, FAILED = [], []
 
 

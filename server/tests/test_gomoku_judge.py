@@ -16,8 +16,10 @@ import sys
 import types
 import unittest
 
-JUDGE = os.path.join(os.path.dirname(__file__), "..", "problems", "gomoku",
-                     "judge.py")
+#: The fixture judge, not the real problem pack. `problems/gomoku` is the
+#: renju pack now and has its own tests (test_renju.py, test_renju_judge.py);
+#: this file covers the simple judge that e2e and the probes still run.
+JUDGE = os.path.join(os.path.dirname(__file__), "fixtures", "gomoku", "judge.py")
 
 
 def load_judge():

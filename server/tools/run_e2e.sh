@@ -19,7 +19,7 @@ PORT=8791
 
 TMP=$(mktemp -d)
 DB="$TMP/heurena.db"
-PROBLEMS="$REPO/problems"
+PROBLEMS="$REPO/tests/fixtures"   # the fixture pack; problems/ holds real problems
 LOG="$TMP/server.log"
 
 INVITE_ALICE=$(python3 -c 'import secrets; print(secrets.token_hex(10))')

@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""A minimal gomoku player: read the board, answer with the first empty cell."""
+"""A minimal renju player: take the first empty square.
+
+It plays legal moves and finishes a game, so it is a working starting point.
+It does not defend, attack, or check for fouls -- a black player using this
+will eventually lose on an overline or a double three, which is itself a
+useful thing to see once.
+
+Read `statement.md` for the protocol and the foul rules. `renju.py` ships in
+the resources if you want to import the rule checks.
+"""
 
 import sys
 
@@ -25,29 +34,33 @@ def main():
         print(f"move {r} {c}", flush=True)
 
     while True:
-        line = read_line().split()
-        if not line:
+        parts = read_line().split()
+        if not parts:
             continue
-        if line[0] == "move":
-            r, c = int(line[1]), int(line[2])
+        if parts[0] == "move":
+            r, c = int(parts[1]), int(parts[2])
             if r >= 0:
                 board[r][c] = "opponent"
             my_turn = True
-        elif line[0] == "pass":
+        elif parts[0] == "pass":
             my_turn = True
+
         if not my_turn:
             continue
+
+        # First empty square, reading order. Slow to lose, fast to write.
+        placed = False
         for r in range(SIZE):
             for c in range(SIZE):
                 if board[r][c] is None:
                     board[r][c] = "me"
                     reply(r, c)
+                    placed = True
                     my_turn = False
                     break
-            else:
-                continue
-            break
-        else:
+            if placed:
+                break
+        if not placed:
             print("pass", flush=True)
             my_turn = False
 

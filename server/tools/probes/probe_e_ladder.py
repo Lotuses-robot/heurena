@@ -40,7 +40,7 @@ def check(label, condition, detail=""):
         print(f"  FAIL  {label} {detail}")
 
 
-TEMPLATE = open(os.path.join(fixtures.REPO, "problems", "gomoku", "template.py"),
+TEMPLATE = open(os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku", "template.py"),
                 encoding="utf-8").read()
 
 
@@ -56,7 +56,7 @@ def main():
 
     os.environ["PROBE_BASE"] = f"http://127.0.0.1:{PORT}"
     server, _ = fixtures.start_server(
-        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "problems"))
+        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "tests", "fixtures"))
     try:
         invites = fixtures.fresh_invites(db_path, 2, prefix="e")
         people = {}

@@ -44,7 +44,7 @@ def main():
     invites = list(env["invites"].values())
 
     server, _ = fixtures.start_server(
-        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "problems"))
+        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "tests", "fixtures"))
     try:
         print("1. register")
         status, payload, cookie, headers = client.call(

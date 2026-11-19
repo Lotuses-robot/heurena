@@ -1,11 +1,11 @@
 {
-  "title": "五子棋",
+  "title": "五子棋（连珠）",
   "kind": "versus",
   "statement": "statement.md",
   "judge": "judge.py",
-  "startsAt": "2026-01-01T00:00:00Z",
-  "endsAt": "2027-01-01T00:00:00Z",
-  "estimatedDurationMs": 60000,
-  "totalMemoryMb": 512,
-  "resources": ["template.py"]
+  "startsAt": "2026-11-19T00:00:00Z",
+  "endsAt": "2027-06-01T00:00:00Z",
+  "estimatedDurationMs": 30000,
+  "totalMemoryMb": 1024,
+  "resources": ["template.py", "renju.py"]
 }

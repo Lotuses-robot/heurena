@@ -37,9 +37,9 @@ def check(label, condition, detail=""):
         print(f"  FAIL  {label} {detail}")
 
 
-TEMPLATE = open(os.path.join(fixtures.REPO, "problems", "gomoku", "template.py"),
+TEMPLATE = open(os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku", "template.py"),
                 encoding="utf-8").read()
-PROBLEMS = os.path.join(fixtures.REPO, "problems")
+PROBLEMS = os.path.join(fixtures.REPO, "tests", "fixtures")
 
 
 def main():

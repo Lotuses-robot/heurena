@@ -176,7 +176,7 @@ def main() -> int:
     check("not logged in sees no submission", problem["mySubmission"] is None)
 
     print("4. submit code")
-    code_a = open("problems/gomoku/template.py", encoding="utf-8").read()
+    code_a = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
     _, sub = admin.call(
         "PUT", "/api/problems/gomoku/submission", {"code": code_a}, expect=200
     )

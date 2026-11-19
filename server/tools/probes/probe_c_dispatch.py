@@ -38,7 +38,7 @@ def check(label, condition, detail=""):
         print(f"  FAIL  {label} {detail}")
 
 
-TEMPLATE = open(os.path.join(fixtures.REPO, "problems", "gomoku", "template.py"),
+TEMPLATE = open(os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku", "template.py"),
                 encoding="utf-8").read()
 
 
@@ -73,7 +73,7 @@ def main():
 
     os.environ["PROBE_BASE"] = f"http://127.0.0.1:{PORT}"
     server, _ = fixtures.start_server(
-        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "problems"))
+        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "tests", "fixtures"))
     try:
         print("C1. an empty queue holds the poll")
         started = time.time()
@@ -237,7 +237,7 @@ def main():
     print("\nC6. a restart invalidates an in-flight key")
     os.environ["PROBE_BASE"] = f"http://127.0.0.1:{PORT}"
     server, _ = fixtures.start_server(
-        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "problems"))
+        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "tests", "fixtures"))
     try:
         cookies = two_players(db_path, "r")
         start_match(cookies[0])
@@ -253,7 +253,7 @@ def main():
 
     # Restart. The old key must be dead, and the game must come back.
     server, _ = fixtures.start_server(
-        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "problems"))
+        WORKDIR, port=PORT, problems_dir=os.path.join(fixtures.REPO, "tests", "fixtures"))
     try:
         status, payload, _, _ = client.result(token, pack["key"],
                                               outcome={"result": "draw"})

@@ -33,7 +33,7 @@ def check(label, condition, detail=""):
         print(f"  FAIL  {label} {detail}")
 
 
-TEMPLATE = open(os.path.join(fixtures.REPO, "problems", "gomoku", "template.py"),
+TEMPLATE = open(os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku", "template.py"),
                 encoding="utf-8").read()
 
 
@@ -46,9 +46,9 @@ def two_pack_dir(workdir):
     """
     packs = os.path.join(workdir, "packs")
     os.makedirs(packs)
-    shutil.copytree(os.path.join(fixtures.REPO, "problems", "gomoku"),
+    shutil.copytree(os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku"),
                     os.path.join(packs, "gomoku"))
-    shutil.copytree(os.path.join(fixtures.REPO, "problems", "gomoku"),
+    shutil.copytree(os.path.join(fixtures.REPO, "tests", "fixtures", "gomoku"),
                     os.path.join(packs, "copycat"))
     meta_path = os.path.join(packs, "copycat", "meta.json")
     with open(meta_path, encoding="utf-8") as f:

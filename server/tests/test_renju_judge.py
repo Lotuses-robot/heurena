@@ -1,0 +1,272 @@
+"""The renju judge, driven with fake players.
+
+`play()` takes two handles and never touches the network, so a whole game is
+testable in microseconds. That matters for the same reason the rule module
+does: this is where a result gets *decided*, and the two facts a result
+carries -- who won, and why -- came apart once already in the other judge.
+
+The tests also pin the shape of the returned outcome, because the platform
+stores it verbatim for later inspection and a renderer will read it. Anything
+a person would want to see about a finished game (every move, the final board,
+who took how long) must be in there.
+"""
+
+import importlib.util
+import os
+import sys
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PACK = os.path.join(HERE, "..", "problems", "gomoku")
+
+
+def load_judge():
+    """Import judge.py without running `main()`.
+
+    `main()` reads heurena.json and needs a real Sandbox. `play()` is pure, so
+    the entry-point call is cut and `rpc_client` is stubbed.
+    """
+    if "rpc_client" not in sys.modules:
+        rpc = types.ModuleType("rpc_client")
+
+        class Violation(Exception):
+            def __init__(self, player, kind, message=""):
+                self.player = player
+                self.kind = kind
+                super().__init__(f"{player}: {kind}")
+
+        rpc.Sandbox = object
+        rpc.Violation = Violation
+        sys.modules["rpc_client"] = rpc
+
+    sys.path.insert(0, PACK)
+    with open(os.path.join(PACK, "judge.py"), encoding="utf-8") as f:
+        source = f.read()
+    if source.rstrip().endswith("main()"):
+        source = source.rstrip()[: -len("main()")]
+
+    module = types.ModuleType("renju_judge")
+    module.__file__ = os.path.join(PACK, "judge.py")
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    return module
+
+
+judge = load_judge()
+
+
+class FakePlayer:
+    """A handle answering from a scripted list of lines.
+
+    Running out of script is a closed output, which the judge reports as the
+    side forfeiting -- useful and not what most tests want.
+    """
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.seen = []
+        self.killed = False
+
+    def write(self, text):
+        self.seen.append(text.strip())
+
+    def read_line(self, max_bytes=64):
+        return self.answers.pop(0) if self.answers else None
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self):
+        return {"status": "ok", "exitCode": 0, "signal": None, "cpuMs": 1.0,
+                "wallMs": 2.0, "memPeakKb": 1000, "reason": "",
+                "stderrTail": ""}
+
+
+def played(*, black, a, b, seed="seed"):
+    return judge.play({"a": FakePlayer(*a), "b": FakePlayer(*b)}, black, seed)
+
+
+class TestOutcomeShape(unittest.TestCase):
+    """What a renderer and a person need is all present."""
+
+    def setUp(self):
+        self.outcome = played(
+            black="a",
+            a=["move 0 0", "move 0 1", "move 0 2", "move 0 3", "move 0 4"],
+            b=["move 1 0", "move 1 1", "move 1 2", "move 1 3"])
+
+    def test_the_result_is_one_of_the_legal_verdicts(self):
+        self.assertIn(self.outcome["result"],
+                      {"a_win", "b_win", "draw", "a_violation", "b_violation"})
+
+    def test_it_names_who_had_black(self):
+        self.assertEqual(self.outcome["black"], "a")
+
+    def test_every_move_is_recorded_in_order(self):
+        self.assertEqual(self.outcome["moves"],
+                         [[0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2],
+                          [0, 3], [1, 3], [0, 4]])
+
+    def test_the_final_board_is_recorded(self):
+        board = self.outcome["board"]
+        self.assertEqual(len(board), judge.SIZE)
+        self.assertEqual(board[0][:5], ["b", "b", "b", "b", "b"])
+        self.assertEqual(board[1][:4], ["w", "w", "w", "w"])
+        self.assertEqual(board[2][0], "")
+
+    def test_the_seed_is_recorded(self):
+        self.assertEqual(self.outcome["seed"], "seed")
+
+    def test_per_side_timing_is_recorded(self):
+        timing = self.outcome["timing"]
+        self.assertEqual(timing["a"]["moves"], 5)
+        self.assertEqual(timing["b"]["moves"], 4)
+        self.assertIn("usedMs", timing["a"])
+
+    def test_the_outcome_stays_well_under_the_platform_cap(self):
+        import json
+        size = len(json.dumps(self.outcome, ensure_ascii=False).encode())
+        self.assertLess(size, 64 * 1024,
+                        "the platform caps an outcome at 1 MB; a long game "
+                        "must not approach it")
+
+
+class TestWin(unittest.TestCase):
+    def test_five_in_a_row_wins_for_the_side_that_placed_it(self):
+        outcome = played(
+            black="a",
+            a=["move 0 0", "move 0 1", "move 0 2", "move 0 3", "move 0 4"],
+            b=["move 1 0", "move 1 1", "move 1 2", "move 1 3"])
+        self.assertEqual(outcome["result"], "a_win")
+        self.assertEqual(outcome["reason"], "five_in_a_row")
+        self.assertEqual(outcome["winner"], "a")
+
+    def test_the_same_when_b_is_black(self):
+        outcome = played(
+            black="b",
+            a=["move 1 0", "move 1 1", "move 1 2", "move 1 3"],
+            b=["move 0 0", "move 0 1", "move 0 2", "move 0 3", "move 0 4"])
+        self.assertEqual(outcome["result"], "b_win")
+        self.assertEqual(outcome["black"], "b")
+
+
+class TestForfeits(unittest.TestCase):
+    def test_a_side_that_closes_its_output_loses(self):
+        outcome = played(black="a", a=[], b=["move 5 5"])
+        self.assertEqual(outcome["result"], "b_win")
+        self.assertEqual(outcome["reason"], "forfeit:exited")
+        self.assertEqual(outcome["loser"], "a")
+
+    def test_an_unreadable_line_loses(self):
+        outcome = played(black="a", a=["I resign"], b=["move 5 5"])
+        self.assertEqual(outcome["result"], "b_win")
+        self.assertEqual(outcome["reason"], "forfeit:unreadable")
+
+    def test_an_illegal_move_loses(self):
+        # a plays (0,0), then (0,0) again -- occupied.
+        outcome = played(
+            black="a",
+            a=["move 0 0", "move 0 0"],
+            b=["move 1 1"])
+        self.assertEqual(outcome["result"], "b_win")
+        self.assertEqual(outcome["reason"], "illegal_move")
+
+    def test_an_out_of_board_move_loses(self):
+        outcome = played(black="a", a=["move 99 99"], b=["move 1 1"])
+        self.assertEqual(outcome["result"], "b_win")
+        self.assertEqual(outcome["reason"], "illegal_move")
+
+
+class TestForfeitIsNotAViolation(unittest.TestCase):
+    def test_none_of_the_game_rules_produce_a_platform_violation(self):
+        """A rule of the game is not misbehaviour.
+
+        `a_violation` / `b_violation` freeze a submission and abort that
+        player's match (L22/L25). Losing at renju must never do that --
+        otherwise a bad game costs a player their whole contest.
+        """
+        cases = [
+            played(black="a", a=[], b=["move 5 5"]),              # exited
+            played(black="a", a=["garbage"], b=["move 5 5"]),     # unreadable
+            played(black="a", a=["move 0 0", "move 0 0"], b=["move 1 1"]),
+        ]
+        for outcome in cases:
+            self.assertNotIn("violation", outcome["result"], outcome)
+
+
+class TestBlackFoul(unittest.TestCase):
+    def test_black_losing_to_an_overline_is_reported_as_a_foul(self):
+        # Black fills (0,0)(0,1)(0,2)(0,4)(0,5) first, then (0,3) closes the
+        # gap and makes six. Playing them in order would complete five at the
+        # fifth stone and the game would end before the sixth.
+        outcome = played(
+            black="a",
+            a=["move 0 0", "move 0 1", "move 0 2", "move 0 4", "move 0 5",
+               "move 0 3"],
+            b=["move 1 0", "move 1 1", "move 1 2", "move 1 4", "move 1 5"])
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertEqual(outcome["reason"], "foul:overline")
+        self.assertEqual(outcome["foul"], "overline")
+        self.assertEqual(outcome["loser"], "a")
+
+    def test_black_losing_to_a_double_three_is_reported_as_a_foul(self):
+        # Black's last move at (3,4) makes an open three horizontally
+        # (3,2)(3,3) and vertically (1,4)(2,4).
+        outcome = played(
+            black="a",
+            a=["move 3 2", "move 3 3", "move 1 4", "move 2 4", "move 3 4"],
+            b=["move 0 0", "move 0 2", "move 0 4", "move 0 6"])
+        self.assertEqual(outcome["reason"], "foul:forbidden", outcome)
+        self.assertEqual(outcome["foul"], "forbidden")
+        self.assertEqual(outcome["result"], "b_win")
+
+    def test_white_is_never_fouled(self):
+        """White's six in a row wins; it does not lose as black's would."""
+        # b is black and plays the diversion; a is white and builds six.
+        outcome = played(
+            black="b",
+            a=["move 0 0", "move 0 1", "move 0 2", "move 0 4", "move 0 5",
+               "move 0 3"],
+            b=["move 9 0", "move 9 1", "move 9 2", "move 9 4", "move 9 5",
+               "move 9 6"])
+        self.assertEqual(outcome["result"], "a_win", outcome)
+        self.assertEqual(outcome["reason"], "five_in_a_row")
+        self.assertNotIn("foul", outcome)
+
+
+class TestPlayerFacts(unittest.TestCase):
+    """`players` is filled by `main()`, not by `play()`.
+
+    `play()` returns the game's outcome; collecting each process's post-mortem
+    needs a real handle, so it happens in `main()` after the verdict. The
+    functions below are tested directly -- driving them through `play()` would
+    only test the fake.
+    """
+
+    def test_a_played_out_side_yields_its_facts(self):
+        handle = FakePlayer()
+        facts = judge._player_facts(handle)
+        self.assertEqual(facts["status"], "ok")
+        self.assertEqual(facts["exitCode"], 0)
+
+    def test_a_wait_that_raises_becomes_an_error_field(self):
+        class Broken(FakePlayer):
+            def wait(self):
+                raise RuntimeError("already reaped")
+
+        facts = judge._player_facts(Broken())
+        self.assertIn("error", facts,
+                      "losing the diagnostics must not lose the verdict")
+
+    def test_stderr_is_trimmed_before_it_goes_in_the_outcome(self):
+        class Chatty(FakePlayer):
+            def wait(self):
+                return {"status": "ok", "stderrTail": "x" * 100_000}
+
+        facts = judge._player_facts(Chatty())
+        self.assertLessEqual(len(facts["stderrTail"]),
+                             judge.STDERR_IN_OUTCOME)
+
+
+if __name__ == "__main__":
+    unittest.main()

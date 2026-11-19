@@ -125,7 +125,7 @@ def main() -> int:
     # there, so the match stays queued and cancellation is possible. On gomoku
     # she would be promoted on the spot -- alice and bob have both submitted,
     # and a match with an opponent does not queue.
-    code = open("problems/gomoku/template.py", encoding="utf-8").read()
+    code = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
     call("PUT", "/api/problems/gomoku/submission", body={"code": code}, cookie=cookie)
     status, payload, _ = call(
         "POST", "/api/problems/gomoku/match", body={}, cookie=cookie
