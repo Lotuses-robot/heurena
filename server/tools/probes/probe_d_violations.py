@@ -123,18 +123,55 @@ def main():
 
         status, payload, _, _ = client.post_match(people["cheat"], "gomoku")
         check("now matching works", status == 201, f"{status} {payload}")
+        # With other players in the pool this starts at once rather than
+        # queueing, so it has to be drained, not cancelled: a running match
+        # cannot be cancelled (L18 -- "cannot back out mid-way").
+        check("and starts immediately, because opponents exist",
+              payload["match"]["status"] == "running", str(payload))
+        status, pack, _, _ = sandbox_mod.wait_until(
+            lambda: client.work(token, timeout=6) or None,
+            timeout=20, interval=0.5, label="cheat's reinstated game")
+        status, payload, _, _ = client.result(token, pack["key"],
+                                              outcome={"result": "draw"})
+        check("the reinstated match runs a game", status == 200,
+              f"{status} {payload}")
 
-        # Clean up that match so the gate is free for the next case.
-        client.delete_match(people["cheat"], "gomoku")
-        sandbox_mod.wait_until(
-            lambda: client.get_match(people["cheat"], "gomoku")[1]["match"] is None,
-            timeout=10, label="the queued match to clear")
+        # Close that match so the gate is free for D3. Ten games would take
+        # the rest of the probe to play, and this case is about the frozen
+        # flag clearing, not about finishing a match. Organiser access is
+        # what L12 permits, and it is what an operator would do.
+        cheat_name = next(k for k in people if k.startswith("cheat"))
+        fixtures.sql(
+            db_path,
+            "UPDATE matches SET status='finished', finished_at=?"
+            " WHERE user_id IN (SELECT id FROM users WHERE username=?)"
+            "   AND status='running'",
+            ("2026-11-19T00:00:00Z", cheat_name))
+        # No drain needed: the scheduler only starts another game for a match
+        # that is still 'running', so closing this one stops the queue at
+        # source. The settled game stays in the history, which D1 already
+        # checked for the previous match.
 
         print("D3. the opponent's match survives, and the game does not count")
         # `fair` owns a match; `cheat` is drawn as the opponent and violates.
         # The fair match must still be running, with zero effective games.
+        fair_name = next(k for k in people if k.startswith("fair"))
+
+        # The gate is 1, so D2's match has to be closed before fair can start.
+        # Its game is still in flight; settling it as a draw is what an
+        # evaluation that comes back normally would do, and it leaves the
+        # ratings alone.
+        leftover = client.work_or_none(token, timeout=5)
+        if leftover is not None:
+            client.result(token, leftover["key"], outcome={"result": "draw"})
+        fixtures.sql(
+            db_path,
+            "UPDATE matches SET status='finished', finished_at=?, end_reason='probe'"
+            " WHERE status IN ('queued','running')",
+            ("2026-11-19T00:00:00Z",))
+
         status, payload, _, _ = client.post_match(people["fair"], "gomoku")
-        check("fair is queued", status == 201, str(payload))
+        check("fair matches", status == 201, str(payload))
 
         deadline = time.time() + 20
         while time.time() < deadline:
@@ -145,15 +182,29 @@ def main():
         check("fair is running", view["match"] and view["match"]["status"] == "running",
               str(view))
 
-        # `cheat` now queues too; it will be drawn as player_b for fair's game.
-        # Wait for a dispatch and answer it as b_violation.
+        # The verdict names the *side*, so it must match the slot the cheater
+        # landed in. Guessing one would blame the wrong player and abort the
+        # very match this case is about -- which is what the first version of
+        # this probe did. The side is read from the database, which is the
+        # only place that knows it: the payload carries two opaque files.
         status, pack, _, _ = sandbox_mod.wait_until(
             lambda: client.work(token, timeout=6) or None,
             timeout=20, interval=0.5, label="fair's game")
-        status, payload, _, _ = client.result(token, pack["key"],
-                                              outcome={"result": "b_violation",
-                                                       "reason": "probe"})
-        check("the b_violation was accepted", status == 200, f"{status} {payload}")
+        (record_id,) = fixtures.sql(
+            db_path,
+            "SELECT record_id FROM versus_records ORDER BY record_id DESC LIMIT 1")[0]
+        (a_side,) = fixtures.sql(
+            db_path,
+            "SELECT player_a FROM versus_records WHERE record_id=?", (record_id,))[0]
+        (a_name,) = fixtures.sql(
+            db_path, "SELECT username FROM users WHERE id=?", (a_side,))[0]
+        check("cheat was drawn into fair's match",
+              a_name == fair_name, f"player_a is {a_name}, not {fair_name}")
+        blamed_side = "b" if a_name == fair_name else "a"
+        status, payload, _, _ = client.result(
+            token, pack["key"],
+            outcome={"result": f"{blamed_side}_violation", "reason": "probe"})
+        check("the violation was accepted", status == 200, f"{status} {payload}")
 
         time.sleep(2.5)
         _, view, _, _ = client.get_match(people["fair"], "gomoku")
@@ -169,8 +220,12 @@ def main():
         results = [row["result"] for row in history["items"]]
         check("seen from the fair player as void_opponent",
               "void_opponent" in results, str(results))
-        check("with no delta",
-              all(row["delta"] is None for row in history["items"]), str(history))
+        # Only the voided rows: the effective ones legitimately carry a delta,
+        # and this probe settles a few as draws to free the gate.
+        voided = [row for row in history["items"]
+                  if row["result"].startswith("void_")]
+        check("the voided games carry no rating change",
+              voided and all(row["delta"] is None for row in voided), str(voided))
 
         status, cheat_history, _, _ = client.games(people["cheat"], "gomoku")
         results = [row["result"] for row in cheat_history["items"]]

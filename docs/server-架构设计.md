@@ -118,25 +118,58 @@ async def scheduler_loop(conn, config):
         await asyncio.sleep(config.TICK_SECONDS)
 ```
 
-**`tick()` 全程同步。** 它不 `await`，所以在它执行期间没有别的请求能插进来。这让它成为一个原子的「观察 → 决策 → 执行」单元——不需要事务包裹整个 tick，每一步自己保证原子性就够了。
+**`tick()` 全程同步。** 它不 `await`，所以在它执行期间没有别的请求能插进来。这让它成为一个原子的「观察 → 决策 → 执行」单元。
 
 **`tick()` 抛异常不退出循环。** 一次失败不该让调度器死掉；下一轮会重试。异常记日志。
 
-### 3.2 每秒做三件事，顺序固定
+### 3.2 时钟不是主路径
+
+**推进由事件驱动，tick 只是兜底。**
+
+改动前 tick 是唯一的推进入口，所以每一件事都要等最多 1 秒：
+
+| 事件 | 现在谁推 |
+|---|---|
+| 一局结果到达 | `dispatch.api.result` → `advance.on_result`（同一事务） |
+| 提交代码 / 请求匹配 / 取消匹配 | 对应的端点 → `advance.push_queue`（同一事务） |
+| 时间造成的状态变化（超时、到期、失效） | tick |
+
+实际差别很大：真 sandbox 跑一局五子棋在同一秒内就结束了，等 tick 意味着一半时间是空等。探针 E 的十局耗时从 13.4 秒降到 2.1 秒。
+
+事件路径的每一步都是**幂等的、从数据库状态推出来的**，所以 tick 再跑一遍不会改变任何东西。tick 存在的理由是覆盖事件路径覆盖不到的情况：
+
+- 管理员直接改数据库（L12/L31 允许）
+- 进程在两条语句之间崩溃
+- 有人写了新题型但忘了注册推进器
+
+`versus/advance.py` 里的 `_finish_completed_matches` 就是因为这个理由保留在 tick 里：它不是主路径，是一致性检查。代价是每秒一次索引扫描（微秒级）。
+
+### 3.3 每步一个事务，不是一个
 
 ```python
 # scheduler.py —— 组装点，同时 import dispatch / versus / core
-with db.transaction() as cur:
-    dispatch.record.reclaim_expired(cur, now)   # 1. 回收超时（所有题型共用）
-    versus.advance(cur, now)                    # 2. 对战题自己的推进
-    core.accounts.cleanup_sessions(cur, now)    # 3. 清过期登录态
+reclaimed = _step("reclaim", records.reclaim_expired)   # 事务 1
+           _step("advance", versus.advance)             # 事务 2
+           _step("sessions", accounts.cleanup_sessions) # 事务 3
 ```
+
+**三步以前共用一个事务，那是个真 bug。** `advance` 抛异常会连带回滚 `reclaim_expired`——超时的评测收不回来，而且下一轮还会再回滚一次。`_rating()` 在 ratings 行缺失时抛 `KeyError`，而管理员删一行就是这种情形，所以这个失败不需要任何代码 bug 就能触发。
+
+一个组件的问题不能让另一个组件的恢复机制失效。`_step` 捕获异常并记日志，下一步照常执行。
 
 **第 1 步必须在第 2 步之前。** 不先回收超时的话，第 2 步会以为「这个 match 有在途的局」而不开下一局——但那一局其实已经死了。
 
 **第 3 步和顺序无关**，放在最后只是习惯。
 
-### 3.3 `versus.advance` 做什么
+### 3.4 `versus.advance` 做什么
+
+三个入口，都调用下面这组函数：
+
+```python
+run(cur, now, gate)                # tick：全部四个
+on_result(cur, record_id, now, gate)   # 结果到达：2a 结束判定 + 2b 开下一局
+push_queue(cur, now, gate)             # 池子变大了：升格 + 开第一局
+```
 
 ```
 2a. running 但没有在途 record 的 match
@@ -146,10 +179,15 @@ with db.transaction() as cur:
 2b. 闸门有空位（MAX_CONCURRENT_MATCHES = 1）
     → 取队列头
     → 能抽到对手就升格为 running；抽不到就继续排队（不占闸门）
+    → 注意：这是**全局**队头，不分题目。冷门题上孤身一人在队头会挡住后面
+      所有题，直到管理员处理。这是接受的行为（见 `advance.push_queue`
+      的 docstring 与 `test_advance_events.py::test_a_lonely_head_blocks_the_queue`）
 
 3.  到 ends_at 且还没有快照的题
     → INSERT rating_snapshots（只含打过有效局的人）
 ```
+
+**`on_result` 的顺序不能反**：先判结束，再开下一局。反了的话第十局之后会多开一局。
 
 细节见数据模型 §4 和 `server-模块划分.md`。
 

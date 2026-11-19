@@ -196,9 +196,14 @@ def main() -> int:
 
     print("5. matchmaking")
     _, match = admin.call("POST", "/api/problems/gomoku/match", {}, expect=201)
-    check("alice is queued", match["match"]["status"] == "queued")
+    # Bob has submitted, so the pool is non-empty and the match starts here
+    # rather than waiting for a tick. The 201 reports the state *after* that
+    # decision: answering "queued" and flipping to running a moment later
+    # would be a lie the client cannot see.
+    check("alice is running immediately", match["match"]["status"] == "running",
+          str(match))
 
-    print("6. the scheduler promotes and a sandbox claims the first game")
+    print("6. a sandbox claims the first game")
     deadline = time.time() + 20
     while time.time() < deadline:
         _, view = admin.call("GET", "/api/problems/gomoku/match", expect=200)

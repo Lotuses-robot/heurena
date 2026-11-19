@@ -157,14 +157,28 @@ GET /api/sandbox/work                          dispatch/api.py
 
 **`players` 和 `files` 是同一个模式**：建局那一刻题型决定的东西，写进 record；派发时 dispatch 只读自己的表。所以 `dispatch/` 对 `versus/` 零依赖——连一行 import 都不需要。
 
-### 3.3 `scheduler.py` —— 每秒
+### 3.3 `scheduler.py` —— 每秒，但不是主路径
+
+推进发生在**事件里**，不是每秒：
 
 ```python
-with db.transaction() as cur:
-    dispatch.record.reclaim_expired(cur, now)
-    versus.advance(cur, now)          # 排队升格、开下一局、冻结到期快照
-    core.accounts.cleanup_sessions(cur, now)
+# 结果到达 —— dispatch/api.py，和结算同一个事务
+handlers[kind](cur, record_id=..., outcome=..., now=...)
+advancers[kind](cur, record_id=..., now=..., gate=...)
+
+# 用户操作 —— api/app.py，和写入同一个事务
+POST/PUT/DELETE match 或 submission  →  versus.advance.push_queue(cur, now, gate)
 ```
+
+tick 只处理**时间造成的**状态变化，而且**每步一个事务**：
+
+```python
+_step("reclaim",  records.reclaim_expired)     # 超时的评测回池子
+_step("advance",  versus.advance)              # 兜底：补上事件路径漏掉的
+_step("sessions", accounts.cleanup_sessions)
+```
+
+分开的理由：以前三步共用一个事务，vs. 抛异常会连带回滚 `reclaim_expired`。详见 `server-架构设计.md` §3.2–3.3。
 
 启动时额外一次：
 
@@ -216,6 +230,20 @@ dispatch/*        ──► versus                       ❌ 零 import
 versus/*          ──► dispatch.record, core.db     ✅
 core/*            ──► 谁都不                        ✅
 ```
+
+**dispatch 把 results 交给题型，但不认识题型。** `/result` 里有三个注册表查询：
+
+```python
+HANDLERS  = {"versus": settle.apply}      # 这个结果什么意思
+ADVANCERS = {"versus": advance.on_result} # 这个 match 接下来做什么
+gate      = 1                             # 原样转交，dispatch 不解释
+```
+
+`dispatch/api.py` 只写 `_handlers.get(kind)` / `_advancers.get(kind)`。没有静态 import，`grep versus src/heurena_server/dispatch/` 仍然零命中。
+
+**`gate` 是一个标量，不是 `Config`。** dispatch 不需要知道服务器配置长什么样，它只是把一个数字转交给唯一理解它的人。
+
+**两个注册表分开，不是同一个对象上的两个方法**：一个题型可能只结算、不推进（单次提交打分的题型就是），所以「没有 advancer」是正常状态，不是配置错误。
 
 ### 两条可以机械验证的规则
 

@@ -97,6 +97,21 @@ def work(bearer, timeout=45):
     return call("GET", "/api/sandbox/work", bearer=bearer, timeout=timeout)
 
 
+def work_or_none(bearer, timeout=5):
+    """A `/work` attempt that treats a timeout as "nothing to claim".
+
+    The long poll holds for 30 seconds, so a short client timeout is a normal
+    outcome, not an error: it means the server had nothing to give. Probes
+    that just want to drain a queue use this; ones asserting on the poll
+    itself use `work` and check the status.
+    """
+    try:
+        status, payload, cookie, headers = work(bearer, timeout=timeout)
+    except Exception:                            # noqa: BLE001 - timeout is fine
+        return None
+    return payload if status == 200 else None
+
+
 def result(bearer, key, *, ok=True, outcome=None, error=None,
            evaluation_id="probe"):
     body = {"evaluationId": evaluation_id, "key": key, "ok": ok}

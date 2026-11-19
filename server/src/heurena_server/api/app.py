@@ -26,6 +26,7 @@ from heurena_server.core import accounts, api as core_api, clock, db, errors, pr
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
 from heurena_server.dispatch import api as dispatch_api
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.versus import advance as versus_advance
 from heurena_server.versus import api as versus_api, settle
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 
@@ -48,7 +49,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     `conn` is accepted for tests, which drive the app in one thread.
     """
     dispatch_api.configure(
-        handlers={"versus": settle.apply}, problems_dir=problems_dir
+        handlers={"versus": settle.apply},
+        advancers={"versus": versus_advance.on_result},
+        problems_dir=problems_dir,
+        gate=cfg.max_concurrent_matches,
     )
     core_api.configure(problems_dir=problems_dir)
 
@@ -276,20 +280,32 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, user_id=user_id, problem_id=problem_id
             )
 
+    #: The three endpoints that can make a queued match promotable. Each calls
+    #: `push_queue` in its own transaction after the write, so the promotion
+    #: happens now rather than on the next scheduler tick. All three run it
+    #: unconditionally: the promotion depends on the global queue head, so
+    #: "this problem changed" does not narrow it down.
+    def nudge(cur, now: str) -> None:
+        versus_advance.push_queue(
+            cur, now=now, gate=cfg.max_concurrent_matches)
+
     @app.put("/api/problems/{problem_id}/submission")
     async def put_submission(problem_id: str, request: Request):
         require_json(request)
         user_id = require_user(request)
         payload = await body_of(request)()
+        now = clock.now()
         with db.transaction(app.state.conn) as cur:
-            return versus_api.put_submission(
+            result = versus_api.put_submission(
                 cur,
                 user_id=user_id,
                 problem_id=problem_id,
                 code=payload.get("code"),
-                now=clock.now(),
+                now=now,
                 max_bytes=cfg.code_max_bytes,
             )
+            nudge(cur, now)
+        return result
 
     @app.get("/api/problems/{problem_id}/match")
     async def get_match(problem_id: str, request: Request):
@@ -302,18 +318,29 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     @app.post("/api/problems/{problem_id}/match", status_code=201)
     async def post_match(problem_id: str, request: Request):
         user_id = require_user(request)
+        now = clock.now()
         with db.transaction(app.state.conn) as cur:
-            return versus_api.post_match(
-                cur, user_id=user_id, problem_id=problem_id, now=clock.now()
+            versus_api.post_match(
+                cur, user_id=user_id, problem_id=problem_id, now=now
             )
+            # Promote *before* reading the response. With an opponent already
+            # in the pool this match becomes running right here, and the
+            # caller must be told that: answering `queued` and then flipping
+            # to running a moment later is a lie the client cannot detect.
+            nudge(cur, now)
+            # Re-read: the state is what it is after the nudge.
+            return versus_api.get_match(
+                cur, user_id=user_id, problem_id=problem_id)
 
     @app.delete("/api/problems/{problem_id}/match")
     async def delete_match(problem_id: str, request: Request):
         user_id = require_user(request)
+        now = clock.now()
         with db.transaction(app.state.conn) as cur:
             versus_api.delete_match(
-                cur, user_id=user_id, problem_id=problem_id, now=clock.now()
+                cur, user_id=user_id, problem_id=problem_id, now=now
             )
+            nudge(cur, now)
         return Response(status_code=204)
 
     @app.get("/api/problems/{problem_id}/ladder")

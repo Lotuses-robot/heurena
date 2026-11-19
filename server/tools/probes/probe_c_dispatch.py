@@ -192,16 +192,18 @@ def main():
                      (__import__("hashlib").sha256(second.encode()).hexdigest(),
                       "second", "2026-11-19T00:00:00Z"))
 
-        # Three more matches queued, then both sandboxes race for them.
+        # Eight more players, so both sandboxes have a steady supply. With
+        # only two, the faster thread claimed everything before the other had
+        # issued its first poll -- which says nothing about the claim being
+        # atomic, and the check below is about exactly that.
         for cookie in cookies:
             client.delete_match(cookie, "gomoku")
-        more = fixtures.fresh_invites(db_path, 2, prefix="c5")
-        racers = []
+        more = fixtures.fresh_invites(db_path, 8, prefix="c5")
         for index, invite in enumerate(more):
             status, _, cookie, _ = client.register(f"c5_{index}", invite)
             assert status == 201
             client.submit(cookie, "gomoku", TEMPLATE)
-            racers.append(cookie)
+            client.post_match(cookie, "gomoku")
 
         got = {"a": [], "b": []}
         lock = threading.Lock()

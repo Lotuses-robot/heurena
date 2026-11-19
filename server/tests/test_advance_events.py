@@ -1,0 +1,269 @@
+"""Advancing on the event, not on the clock.
+
+`advance.run` was only ever called from the scheduler, once a second. So a
+game that finished in the same wall-clock second it started waited up to a
+full second before the next one was created -- ten times per match. These
+tests pin the two new entry points that remove that wait:
+
+    on_result(cur, record_id=...)   a result arrived; finish or continue
+    push_queue(cur, ...)            the pool changed; try to promote
+
+Both must be **identical in effect** to the tick, because the tick stays as
+the backstop: anything the event path missed (an organiser editing the
+database, a crash mid-transaction) is corrected within a second.
+
+The third thing here is the transaction boundary. The scheduler used to run
+dispatch, versus, and core work inside one transaction, so a `KeyError` in
+versus rolled back the reclaim of expired evaluations -- and would do it again
+on every tick. A versus failure must not stop dispatch from recovering.
+"""
+
+import sqlite3
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from heurena_server.core import db
+from heurena_server.core.db import create_schema
+from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
+from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
+from heurena_server import scheduler
+
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+from heurena_server.versus import advance
+
+NOW = "2026-11-19T10:00:00Z"
+
+
+def iso(seconds: int) -> str:
+    base = datetime(2026, 11, 19, 10, 0, 0, tzinfo=timezone.utc)
+    return (base + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:", isolation_level=None)
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        create_schema(self.conn, ALL_SCHEMAS)
+        self.cur = self.conn.cursor()
+        self.cur.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " fingerprint,loaded_at)"
+            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            (iso(-86400), iso(86400), NOW),
+        )
+
+    def user(self, name, submitted_at=None):
+        self.cur.execute(
+            "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
+            (name, "x", NOW))
+        uid = self.cur.lastrowid
+        self.cur.execute(
+            "INSERT INTO submissions (user_id,problem_id,code,submitted_at)"
+            " VALUES (?,?,?,?)", (uid, "gomoku", "code", submitted_at or NOW))
+        self.cur.execute(
+            "INSERT INTO ratings (user_id,problem_id,value,updated_at)"
+            " VALUES (?,?,1500,?)", (uid, "gomoku", NOW))
+        return uid
+
+    def match(self, user_id, *, status="queued", queued_at=None, target=10,
+              problem_id="gomoku"):
+        self.cur.execute(
+            "INSERT INTO matches (user_id,problem_id,status,queued_at,games_target)"
+            " VALUES (?,?,?,?,?)",
+            (user_id, problem_id, status, queued_at or NOW, target))
+        return self.cur.lastrowid
+
+    def records_of(self, match_id):
+        return [r[0] for r in self.cur.execute(
+            "SELECT record_id FROM versus_records WHERE match_id=? ORDER BY record_id",
+            (match_id,))]
+
+    def status_of(self, match_id):
+        return self.cur.execute(
+            "SELECT status FROM matches WHERE id=?", (match_id,)).fetchone()[0]
+
+    def settle(self, record_id, result="a_win", *, now=NOW):
+        """Finish one record the way /result would, minus the http layer."""
+        self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (record_id,))
+        from heurena_server.versus import settle
+        settle.apply(self.cur, record_id=record_id,
+                     outcome={"result": result}, now=now)
+
+    def running_match_with_one_game(self, target=10):
+        alice, bob = self.user("alice"), self.user("bob")
+        match_id = self.match(alice, status="running", target=target)
+        advance.run(self.cur, now=NOW, gate=1)
+        return alice, bob, match_id, self.records_of(match_id)[0]
+
+
+class TestOnResult(Base):
+    """A result arrives; the next game starts without waiting for a tick."""
+
+    def test_the_next_game_is_created_immediately(self):
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        self.assertEqual(len(self.records_of(match_id)), 1)
+
+        self.settle(record_id)
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+
+        self.assertEqual(len(self.records_of(match_id)), 2,
+                         "the next game must exist before the tick runs")
+
+    def test_the_tenth_game_finishes_the_match_immediately(self):
+        # target=1: the first result is also the last.
+        alice, bob, match_id, record_id = self.running_match_with_one_game(target=1)
+        self.settle(record_id)
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+        self.assertEqual(self.status_of(match_id), "finished")
+
+    def test_a_voided_game_does_not_count_toward_the_target(self):
+        """L26: ten *effective* games. A violation must not end the match."""
+        alice, bob, match_id, record_id = self.running_match_with_one_game(target=1)
+        self.settle(record_id, "a_violation", now=NOW)
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+        # The violator owns this match, so it is aborted -- not finished, and
+        # not advanced to a second game.
+        self.assertEqual(self.status_of(match_id), "aborted")
+        self.assertEqual(len(self.records_of(match_id)), 1)
+
+    def test_on_result_twice_is_harmless(self):
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        self.settle(record_id)
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+        created = self.records_of(match_id)
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+        self.assertEqual(self.records_of(match_id), created,
+                         "a repeated event must not create a second game")
+
+    def test_on_result_matches_what_the_tick_would_do(self):
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        self.settle(record_id)
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+        via_event = self.records_of(match_id)
+
+        # Fresh database, same events, but let the tick do the advancing.
+        self.setUp()
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        self.settle(record_id)
+        advance.run(self.cur, now=NOW, gate=1)
+        via_tick = self.records_of(match_id)
+
+        self.assertEqual(len(via_event), len(via_tick),
+                         "the event path and the tick must agree on the count")
+
+    def test_a_record_with_no_versus_half_is_ignored(self):
+        """Not every record is a versus game -- a future kind shares this table.
+
+        `on_result` is registered per kind, but a stale registration or a
+        record created by another type must not raise out of /result and roll
+        back the settlement that already happened.
+        """
+        alice, bob = self.user("alice"), self.user("bob")
+        self.cur.execute(
+            "INSERT INTO records (problem_id,seed,files,players,state,created_at)"
+            " VALUES ('gomoku','s','{}',2,'finished',?)", (NOW,))
+        orphan = self.cur.lastrowid
+        advance.on_result(self.cur, record_id=orphan, now=NOW, gate=1)  # no raise
+
+
+class TestPushQueue(Base):
+    """The pool changed; promotions that are now possible happen now."""
+
+    def test_a_queued_match_promotes_when_an_opponent_appears(self):
+        alice = self.user("alice")
+        match_id = self.match(alice)
+        advance.push_queue(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(match_id), "queued", "no opponent yet")
+
+        self.user("bob")
+        advance.push_queue(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(match_id), "running")
+
+    def test_the_gate_still_applies(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        running = self.match(alice, status="running")
+        queued = self.match(bob)
+        advance.push_queue(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(queued), "queued",
+                         "the gate is full; promotion must wait")
+
+    def test_a_lonely_head_blocks_the_queue(self):
+        """A deliberate limit, recorded here so it is not mistaken for a bug.
+
+        `_promote` takes the global queue head and gives up if it cannot
+        start. One player alone on their problem at the head therefore blocks
+        everyone behind them until an organiser deals with it. That was
+        accepted: the alternative is scanning the whole queue on every event.
+        """
+        # A problem nobody else has submitted to.
+        self.cur.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " fingerprint,loaded_at)"
+            " VALUES ('solo','S','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            (iso(-86400), iso(86400), NOW))
+        lonely = self.user("alice")
+        # `user()` always submits to gomoku; move both rows so alice is on the
+        # solo problem. Updating only `submissions` leaves a rating row behind
+        # that the pool query still joins to, and she would not be alone.
+        self.cur.execute("UPDATE submissions SET problem_id='solo' WHERE user_id=?",
+                         (lonely,))
+        self.cur.execute("UPDATE ratings SET problem_id='solo' WHERE user_id=?",
+                         (lonely,))
+        queued_lonely = self.match(lonely, queued_at=iso(0), problem_id='solo')
+
+        bob = self.user("bob")
+        queued_bob = self.match(bob, queued_at=iso(10))
+
+        advance.push_queue(self.cur, now=NOW, gate=1)
+
+        self.assertEqual(self.status_of(queued_lonely), "queued",
+                         "alice is alone on her problem")
+        self.assertEqual(self.status_of(queued_bob), "queued",
+                         "the head is stuck, so bob waits -- documented")
+
+
+class TestTickIsolation(Base):
+    """A versus failure must not stop dispatch from reclaiming its work."""
+
+    def test_a_versus_failure_does_not_roll_back_the_reclaim(self):
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        # Make the next game impossible in the way an organiser's DELETE
+        # would: the rating row the pool query needs is gone.
+        self.cur.execute("DELETE FROM ratings WHERE user_id=?", (bob,))
+        self.cur.execute("DELETE FROM submissions WHERE user_id=?", (bob,))
+
+        # An expired dispatch that the reclaim must return to the pool.
+        self.cur.execute(
+            "INSERT INTO records (problem_id,seed,files,players,state,key,"
+            " sandbox_token,dispatched_at,deadline_at,dispatches,created_at)"
+            " VALUES ('gomoku','s','{}',2,'dispatched','k','t',?,?,1,?)",
+            (iso(-600), iso(-300), iso(-700)))
+        expired = self.cur.lastrowid
+
+        scheduler.tick(self.conn, self._cfg(), now=NOW)
+
+        state = self.cur.execute(
+            "SELECT state FROM records WHERE id=?", (expired,)).fetchone()[0]
+        self.assertEqual(state, "created",
+                         "a versus failure rolled back the reclaim; every "
+                         "expired evaluation would be stuck forever")
+
+    def test_the_tick_still_advances_versus(self):
+        """The tick remains the backstop: nothing must depend on an event."""
+        alice = self.user("alice")
+        match_id = self.match(alice)
+        self.user("bob")
+        # No event fires; only the tick runs.
+        scheduler.tick(self.conn, self._cfg(), now=NOW)
+        self.assertEqual(self.status_of(match_id), "running")
+
+    def _cfg(self):
+        from heurena_server import config
+        return config.Config()
+
+
+if __name__ == "__main__":
+    unittest.main()

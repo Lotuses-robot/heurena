@@ -25,16 +25,35 @@ log = logging.getLogger(__name__)
 #: Filled by api/app.py. kind -> callable(cur, record_id, outcome, now).
 _handlers: dict[str, object] = {}
 
+#: Also filled by api/app.py. kind -> callable(cur, record_id, now, gate).
+#:
+#: A second registry rather than one object with two methods, because the two
+#: are called at different moments and may be absent independently: a problem
+#: type could settle results without ever needing to advance anything (a
+#: single-submission scoring type is exactly that). Keeping them separate
+#: means "no advancer" is a normal state, not a broken handler.
+_advancers: dict[str, object] = {}
+
 #: Where the problem packs live on disk. `/work` re-reads a pack on every
 #: dispatch, so a directory that disappeared after startup fails loudly rather
 #: than shipping a pack with no judge.
 _problems_dir = "/"
 
 
-def configure(*, handlers: dict, problems_dir: str) -> None:
-    global _handlers, _problems_dir
+#: How many matches may run at once. Opaque to dispatch -- it exists only to
+#: be handed to an advancer, which is the only thing that understands it. A
+#: scalar rather than `cfg` so dispatch does not start depending on the shape
+#: of the server's configuration.
+_gate = 1
+
+
+def configure(*, handlers: dict, problems_dir: str,
+              advancers: dict | None = None, gate: int = 1) -> None:
+    global _handlers, _advancers, _problems_dir, _gate
     _handlers = dict(handlers)
+    _advancers = dict(advancers or {})
     _problems_dir = problems_dir
+    _gate = gate
 
 
 def _authenticate(cur, token: str) -> str:
@@ -165,6 +184,17 @@ def result(cur, *, token: str, body: dict, now: str) -> str:
         raise ApiError(500, "internal_error", f"no handler for kind {kind!r}")
 
     handler(cur, record_id=record.id, outcome=body.get("outcome"), now=now)
+
+    # The type's own work is done; now let it act on what the result makes
+    # possible -- the next game, a finished match. Same transaction, so a
+    # crash cannot leave a settled result with no successor.
+    #
+    # Separate from the handler rather than part of it: "what this result
+    # means" and "what this match does next" are two jobs, and a type may need
+    # only the first. A missing advancer is therefore normal, not an error.
+    advancer = _advancers.get(kind)
+    if advancer is not None:
+        advancer(cur, record_id=record.id, now=now, gate=_gate)
     return "ok"
 
 

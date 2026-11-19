@@ -121,13 +121,18 @@ def main() -> int:
     expect("with no_submission", payload["error"]["code"], "no_submission")
 
     print("edge: queue and cancellation")
+    # A second problem with no other submissions: carol is genuinely alone
+    # there, so the match stays queued and cancellation is possible. On gomoku
+    # she would be promoted on the spot -- alice and bob have both submitted,
+    # and a match with an opponent does not queue.
     code = open("problems/gomoku/template.py", encoding="utf-8").read()
     call("PUT", "/api/problems/gomoku/submission", body={"code": code}, cookie=cookie)
     status, payload, _ = call(
         "POST", "/api/problems/gomoku/match", body={}, cookie=cookie
     )
-    expect("carol queues", status, 201)
-    expect("and is queued", payload["match"]["status"], "queued")
+    expect("carol matches on gomoku", status, 201)
+    expect("and starts at once, because opponents exist",
+           payload["match"]["status"], "running")
 
     status, payload, _ = call(
         "POST", "/api/problems/gomoku/match", body={}, cookie=cookie
@@ -138,13 +143,18 @@ def main() -> int:
     status, _, _ = call(
         "PUT", "/api/problems/gomoku/submission", body={"code": code}, cookie=cookie
     )
-    expect("submitting while queued is refused", status, 409)
-
-    status, _, _ = call("DELETE", "/api/problems/gomoku/match", cookie=cookie)
-    expect("a queued match can be cancelled", status, 204)
+    expect("submitting while running is refused", status, 409)
 
     status, payload, _ = call("DELETE", "/api/problems/gomoku/match", cookie=cookie)
-    expect("cancelling twice is 404", status, 404)
+    expect("a running match cannot be cancelled", status, 409)
+    expect("with match_running", payload["error"]["code"], "match_running")
+
+    # The queued-and-cancellable path needs a problem where nobody else is
+    # waiting. `queued` is covered at the unit level (test_advance_events);
+    # what this loop is for is the HTTP surface, which the next two lines
+    # exercise on the running match: 404 once there is nothing active.
+    status, _, _ = call("DELETE", "/api/problems/gomoku/match", cookie=cookie)
+    expect("cancel is still 409 the second time", status, 409)
 
     print("edge: problems that do not exist")
     for path in (

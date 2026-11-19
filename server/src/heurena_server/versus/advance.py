@@ -26,8 +26,12 @@ PLAYERS = 2
 
 
 def run(cur, *, now: str, gate: int, rng=None) -> None:
-    """One tick. `rng` is injectable so a test can make the draw deterministic."""
-    """One tick's worth of versus work.
+    """One tick's worth of versus work. The backstop, not the main path.
+
+    Called once a second from the scheduler. It exists so that anything the
+    event path missed -- an organiser editing the database, a process that
+    died between two statements, a result that never arrived -- is corrected
+    within a second. When the events are doing their job this does nothing.
 
     `gate` is how many matches may be running at once (v1: 1). A queued match
     only becomes running if a slot is free *and* an opponent exists -- the
@@ -39,6 +43,67 @@ def run(cur, *, now: str, gate: int, rng=None) -> None:
     _finish_completed_matches(cur, now=now)
     _start_games(cur, now=now, rng=rng)
     _freeze_ended_problems(cur, now=now)
+
+
+def on_result(cur, *, record_id: int, now: str, gate: int, rng=None) -> None:
+    """A game's result has been settled. Do what it makes possible, now.
+
+    Called by `dispatch.api.result` right after the kind's handler ran, inside
+    the same transaction. Without this the next game waited for the next tick,
+    and a real gomoku game finishes in under a second -- so roughly half of a
+    ten-game match was spent waiting for the scheduler.
+
+    `record_id` rather than `match_id` because that is what dispatch has. The
+    lookup is one indexed read; making `settle.apply` return the match id
+    would give that function a second job.
+
+    Both calls are idempotent and state-derived, so running them again from
+    the tick changes nothing. The order matters: the match must be examined
+    for completion *before* a new game is started, or the tenth result would
+    be followed by an eleventh game.
+
+    A record with no versus half is ignored rather than raised on: another
+    problem type may share the `records` table, and a stale registration must
+    not roll back a settlement that already succeeded.
+    """
+    cur.execute("SELECT match_id FROM versus_records WHERE record_id=?",
+                (record_id,))
+    row = cur.fetchone()
+    if row is None:
+        return
+    rng = rng or _rng()
+    _finish_completed_matches(cur, now=now)
+    _start_games(cur, now=now, rng=rng)
+
+
+def push_queue(cur, *, now: str, gate: int, rng=None) -> None:
+    """The pool or the queue changed. Act on it, now.
+
+    Called by three user endpoints that can make something possible:
+    `put_submission` (the pool grew), `post_match` (a new queue entry),
+    `delete_match` (the head changed). Without this every one of them waited
+    for the next scheduler tick.
+
+    It does both halves, in this order:
+
+      1. `_promote`   -- a queued match with an opponent becomes running
+      2. `_start_games` -- a running match with nothing in flight gets a game
+
+    The second is not optional. A promotion alone leaves the match with no
+    game, which the tick would start a second later -- so `POST /match` would
+    still answer `queued` and the player would still wait, just for a
+    different reason. Both calls are idempotent, so running them again from
+    the tick changes nothing.
+
+    It promotes *one* match: `_promote` reads the global queue head and gives
+    up if that head cannot start. That is a deliberate limit -- a lonely
+    player at the head blocks the queue until an organiser deals with it.
+    Scanning the whole queue on every event was the alternative, and the
+    ledger chose not to.
+    """
+    rng = rng or _rng()
+    _promote(cur, now=now, gate=gate, rng=rng)
+    _start_games(cur, now=now, rng=rng)
 
 
 def _rng():
