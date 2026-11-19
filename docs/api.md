@@ -1,0 +1,751 @@
+# Heurena HTTP API
+
+Every endpoint the server exposes, in the order a client meets them. Each one
+lists its method, path, who may call it, what it takes, what it returns, and
+every error it can produce.
+
+This file describes what the server **does**, taken from the running code and
+verified against a live server. Where it disagrees with
+`server-接口契约.md`, this one is current.
+
+- [0. Conventions](#0-conventions)
+- [1. Auth](#1-auth)
+- [2. Problems](#2-problems)
+- [3. Submissions](#3-submissions)
+- [4. Matches](#4-matches)
+- [5. Ladder and history](#5-ladder-and-history)
+- [6. Sandbox](#6-sandbox)
+- [7. Static files](#7-static-files)
+- [8. Constants](#8-constants)
+
+---
+
+## 0. Conventions
+
+### 0.1 Base
+
+All paths are under `/api` except the static-file fallback. The server speaks
+HTTP/1.1 and JSON. There is no versioning prefix: the frontend ships from the
+same build as the server, so they change together.
+
+### 0.2 Who may call what
+
+| Marker | Meaning |
+|---|---|
+| **public** | No session needed. An anonymous caller gets the same answer. |
+| **optional** | Works anonymously, but returns more when logged in. |
+| **login** | Requires a session cookie. Anonymous → `401 unauthenticated`. |
+| **sandbox** | Requires `Authorization: Bearer <token>`. A browser never has one. |
+
+A cookie that is expired or unknown is treated exactly like no cookie: the
+request is anonymous. Only endpoints marked **login** then fail.
+
+### 0.3 Sessions
+
+```
+Set-Cookie: heurena_session=<43 chars>; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000
+```
+
+- The token is opaque. The database stores only its SHA-256.
+- Multiple browsers may be logged in at once; each has its own session.
+- Logging out ends **that one session**, not the account.
+- `Secure` is added when the server runs with `--secure-cookies`. Off by
+  default so local http development works.
+- Lifetime: 30 days, extended on every login. There is no "log out everywhere".
+
+### 0.4 Writing: content type
+
+`POST` and `PUT` must carry `Content-Type: application/json`, even when the
+body is `{}`. Without it: `415 unsupported_media_type`. The one exception is
+`POST /api/auth/logout`, which has no body.
+
+`DELETE` does not need a content type.
+
+### 0.5 Errors
+
+Every error the application produces has this shape:
+
+```json
+{ "error": { "code": "some_code", "message": "人类可读的说明" } }
+```
+
+`code` is stable and meant for branching. `message` is for a person and may
+change.
+
+Three exceptions, all from the framework rather than the application:
+
+- An unknown path with no frontend build returns FastAPI's `{"detail": "Not
+  Found"}` with 404.
+- A malformed JSON body returns `400` with `{"error": {"code":
+  "bad_request", ...}}` — the application's own handler.
+- A `500` from an unhandled exception returns FastAPI's default shape.
+
+### 0.6 Time
+
+Every timestamp is ISO-8601 UTC with second resolution, e.g.
+`2026-11-19T12:08:06Z`. They sort lexicographically in time order, which is
+what the database relies on.
+
+### 0.7 Field names
+
+JSON is `camelCase` (`sizeBytes`, `gamesCompleted`). The database is
+`snake_case`. Conversion happens at the serialisation boundary.
+
+### 0.8 Pagination
+
+Only `/games` paginates. Query parameters are `page` (1-based) and `limit`.
+Out-of-range values are `400`, not clamped.
+
+---
+
+## 1. Auth
+
+### POST `/api/auth/register`
+
+**public** · Creates an account. Requires an invite code.
+
+**Body**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `inviteCode` | string | yes | Must exist and be unused |
+| `username` | string | yes | `^[A-Za-z][A-Za-z0-9_]{0,31}$` |
+| `password` | string | yes | At least 8 characters |
+
+**201**
+
+```json
+{ "user": { "id": 1, "username": "alice", "isAdmin": false } }
+```
+
+Sets the session cookie. The account is logged in on creation.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | `inviteCode`, `username` or `password` is not a string |
+| 400 | `username_invalid` | Fails the pattern above |
+| 400 | `password_too_short` | Shorter than the configured minimum (8) |
+| 400 | `invite_invalid` | The code does not exist, or has been used |
+| 400 | `username_taken` | Someone already has that name (case-insensitive) |
+| 415 | `unsupported_media_type` | Missing `Content-Type: application/json` |
+
+### POST `/api/auth/login`
+
+**public** · Starts a new session. An existing session is not affected.
+
+**Body**
+
+| Field | Type | Required |
+|---|---|---|
+| `username` | string | yes |
+| `password` | string | yes |
+
+**200**
+
+```json
+{ "user": { "id": 1, "username": "alice", "isAdmin": false } }
+```
+
+Sets a **new** session cookie. Logging in twice from two browsers produces two
+independent sessions.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `invalid_credentials` | Unknown user **or** wrong password |
+| 415 | `unsupported_media_type` | Missing the JSON content type |
+
+The two failure causes are deliberately indistinguishable: saying "no such
+user" would reveal who has an account.
+
+### POST `/api/auth/logout`
+
+**public** · Ends the session this cookie names. Calling it twice is fine.
+
+**Body**: none. Does **not** need a content type.
+
+**204** with an empty body, and a `Set-Cookie` that clears the cookie
+(`Max-Age=0`).
+
+No errors. A missing or unknown cookie is still `204`.
+
+### GET `/api/auth/me`
+
+**optional** · Who the caller is.
+
+**200**, logged in:
+
+```json
+{ "user": { "id": 1, "username": "alice", "isAdmin": false } }
+```
+
+**200**, anonymous or expired cookie:
+
+```json
+{ "user": null }
+```
+
+This is the intended way for a frontend to discover its login state. It never
+answers `401`.
+
+---
+
+## 2. Problems
+
+### GET `/api/problems`
+
+**public** · Every loaded problem, with its phase.
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "id": "gomoku",
+      "title": "五子棋（连珠）",
+      "status": "ongoing",
+      "startsAt": "2026-11-19T00:00:00Z",
+      "endsAt": "2027-06-01T00:00:00Z"
+    }
+  ]
+}
+```
+
+`status` is one of:
+
+| Value | Meaning |
+|---|---|
+| `upcoming` | `startsAt` is in the future |
+| `ongoing` | Started, no frozen ladder yet |
+| `ended` | A frozen ladder exists |
+
+**`ended` wins over `upcoming`**: a problem whose `endsAt` precedes its
+`startsAt` (a configuration error) reads as `ended` forever. `ended` is decided
+by the existence of a rating snapshot, not by comparing `endsAt` to now — so
+in the seconds between the end time passing and the snapshot being taken, the
+problem still reads `ongoing`. That matches which ladder is shown.
+
+Sorted by `id`.
+
+### GET `/api/problems/{id}`
+
+**optional** · One problem, with its statement.
+
+**200**
+
+```json
+{
+  "id": "gomoku",
+  "title": "五子棋（连珠）",
+  "status": "ongoing",
+  "startsAt": "2026-11-19T00:00:00Z",
+  "endsAt": "2027-06-01T00:00:00Z",
+  "statement": "# 五子棋（连珠）\n\n15×15 棋盘……",
+  "mySubmission": null,
+  "myMatch": null
+}
+```
+
+| Field | Notes |
+|---|---|
+| `statement` | The raw Markdown of the pack's statement file. The frontend renders it. |
+| `mySubmission` | `null` when anonymous or not submitted. **Never carries the code.** |
+| `myMatch` | `null` when anonymous or no active match. |
+
+`mySubmission`, when present:
+
+```json
+{ "id": 1, "submittedAt": "2026-11-19T12:08:06Z", "sizeBytes": 2046,
+  "frozen": false }
+```
+
+`myMatch` has the same shape as in [§4](#4-matches).
+
+**The code is not in this response.** Fetch it from
+`GET /api/problems/{id}/submission` when the editor opens.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 404 | `problem_not_found` | No such problem |
+| 500 | `internal_error` | The pack's files became unreadable after startup |
+
+### GET `/api/problems/{id}/resources`
+
+**login** · The files the pack declares as resources: a template, a reference
+implementation, a local test harness.
+
+**200**
+
+```json
+{
+  "files": [
+    { "name": "template.py", "content": "#!/usr/bin/env python3\n…" },
+    { "name": "renju.py", "content": "…" }
+  ]
+}
+```
+
+Only the names listed in the pack's `meta.json`. The judge and the statement
+are **never** included, even though they live in the same directory.
+A problem with no resources returns `{"files": []}`, not `404`.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthenticated` | No session |
+| 404 | `problem_not_found` | No such problem |
+| 500 | `internal_error` | The pack's files became unreadable after startup |
+
+---
+
+## 3. Submissions
+
+One active submission per person per problem. Submitting again replaces it:
+the old row is kept as history and marked inactive.
+
+### GET `/api/problems/{id}/submission`
+
+**login** · My code, for editing.
+
+**200**
+
+```json
+{
+  "id": 1,
+  "code": "#!/usr/bin/env python3\n…",
+  "submittedAt": "2026-11-19T12:08:06Z",
+  "sizeBytes": 2046,
+  "frozen": false
+}
+```
+
+This is the **only** endpoint that returns `code`.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthenticated` | No session |
+| 404 | `no_submission` | I have never submitted to this problem |
+
+### PUT `/api/problems/{id}/submission`
+
+**login** · Submit or replace my code.
+
+**Body**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `code` | string | yes | Non-empty, at most 256 KiB (262144 bytes) after UTF-8 encoding |
+
+**200**
+
+```json
+{
+  "id": 2,
+  "submittedAt": "2026-11-19T12:10:00Z",
+  "sizeBytes": 2048,
+  "frozen": false,
+  "replacedId": 1
+}
+```
+
+`replacedId` is the previous submission, or `null` on a first submission.
+
+A new submission is active immediately and **unfreezes**: a player frozen by a
+violation is back in the pool as soon as they submit again.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | `code` is not a string |
+| 400 | `code_empty` | `code` is `""` |
+| 400 | `code_too_large` | Over 256 KiB |
+| 401 | `unauthenticated` | No session |
+| 404 | `problem_not_found` | No such problem |
+| 409 | `problem_not_started` | The problem is `upcoming` |
+| 409 | `match_queued` | I have a queued match — cancel it first |
+| 409 | `match_in_progress` | I have a running match — it must finish first |
+| 415 | `unsupported_media_type` | Missing the JSON content type |
+
+Changing code mid-match is refused because the code a game ran is decided when
+that game is created; a later edit would make two games of the same match use
+different programs.
+
+---
+
+## 4. Matches
+
+A match is ten effective games against opponents drawn from the same problem's
+pool. One person may have at most one match queued or running, **across all
+problems**.
+
+### The lifecycle
+
+```
+POST /match  ──► queued ──► running ──► finished
+                   │           │
+                   │           ├──► aborted   (a violation by the owner)
+                   └──► cancelled             (the owner cancelled)
+
+POST /match creates it in `queued`.
+A queued match starts as soon as its problem has a free slot and an opponent
+exists — often in the same request.
+```
+
+The gate is **per problem**: `max_running_per_problem` (default 1). Two
+different problems run at the same time; a second match on one problem waits.
+
+### GET `/api/problems/{id}/match`
+
+**login** · My active match.
+
+**200**, no active match:
+
+```json
+{ "match": null }
+```
+
+**200**, active:
+
+```json
+{
+  "match": {
+    "id": 1,
+    "status": "queued",
+    "queuedAt": "2026-11-19T12:08:06Z",
+    "startedAt": null,
+    "gamesCompleted": 0,
+    "gamesTarget": 10
+  }
+}
+```
+
+| Field | Notes |
+|---|---|
+| `status` | Only `queued` or `running`. A finished, aborted or cancelled match is not "active" and does not appear. |
+| `gamesCompleted` | **Effective** games only. A voided game does not count (L26). |
+| `gamesTarget` | Ten. |
+
+The lookup is by **user**, not by problem. Because a person can have only one
+active match anywhere, `GET /api/problems/other/match` returns the same match
+as `GET /api/problems/gomoku/match` if that is where the match is. The
+response carries no `problemId` — a client that needs it should remember which
+page it is on, or fetch `/games`.
+
+### POST `/api/problems/{id}/match`
+
+**login** · Start looking for a match.
+
+**Body**: none, or `{}`.
+
+**201**
+
+```json
+{
+  "match": {
+    "id": 1,
+    "status": "running",
+    "queuedAt": "2026-11-19T12:08:06Z",
+    "startedAt": "2026-11-19T12:08:06Z",
+    "gamesCompleted": 0,
+    "gamesTarget": 10
+  }
+}
+```
+
+**The status may already be `running`.** If an opponent is in the pool and the
+gate is free, the match starts during this request. The response reports the
+state **after** that decision, so a client never sees `queued` and then has to
+poll to find out it already started.
+
+A lone player may queue. The match holds no slot while queued and can be
+cancelled at any time.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthenticated` | No session |
+| 404 | `problem_not_found` | No such problem |
+| 409 | `no_submission` | I have no active submission |
+| 409 | `submission_frozen` | My active submission is frozen — submit again |
+| 409 | `problem_not_started` | The problem is `upcoming` |
+| 409 | `match_already_active` | I already have a queued or running match, on **any** problem |
+| 415 | `unsupported_media_type` | Missing the JSON content type |
+
+### DELETE `/api/problems/{id}/match`
+
+**login** · Cancel a match that has not started.
+
+**204**, empty body.
+
+Cancelling does **not** withdraw the submission: the player stays in the pool
+and can be drawn as an opponent by someone else.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthenticated` | No session |
+| 404 | `no_active_match` | Nothing queued or running |
+| 409 | `match_running` | It already started — a started match must finish |
+
+---
+
+## 5. Ladder and history
+
+### GET `/api/problems/{id}/ladder`
+
+**optional** · The ranking for one problem.
+
+**200**
+
+```json
+{
+  "status": "ongoing",
+  "items": [
+    { "rank": 1, "username": "bob", "rating": 1620, "gamesPlayed": 47 },
+    { "rank": 2, "username": "alice", "rating": 1544, "gamesPlayed": 10 }
+  ],
+  "me": { "rank": 2, "rating": 1544 }
+}
+```
+
+| Field | Notes |
+|---|---|
+| `status` | `upcoming` always returns an empty list; `ongoing` is the live table; `ended` is the frozen snapshot. |
+| `gamesPlayed` | **Effective** games (finished, not voided). |
+| `me` | `null` when anonymous, or when I am not on the ladder. |
+
+**Who appears**: only people who have played at least one effective game on
+this problem. A rating of 1500 means "never played", and showing that as a rank
+would fill the ladder with people who are not playing.
+
+**When `ended`**, the ratings come from the frozen snapshot, not from the live
+table — the live table keeps moving after the problem is over. The snapshot is
+taken when `endsAt` passes and is authoritative from then on.
+
+Not paginated. The pool is small by design.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 404 | `problem_not_found` | No such problem |
+
+### GET `/api/problems/{id}/games`
+
+**login** · My finished games on this problem, newest first.
+
+**Query**
+
+| Parameter | Default | Range |
+|---|---|---|
+| `page` | 1 | ≥ 1 |
+| `limit` | 20 | 1–100 |
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "recordId": 42,
+      "finishedAt": "2026-11-19T12:09:00Z",
+      "opponent": "bob",
+      "result": "win",
+      "ratingBefore": 1500,
+      "ratingAfter": 1516,
+      "delta": 16
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1
+}
+```
+
+Every field is "as I saw it": `opponent`, `result` and `delta` are all from the
+caller's side, so the client never has to work out whether it was a or b.
+
+`result` is one of:
+
+| Value | Meaning |
+|---|---|
+| `win` | I won |
+| `loss` | I lost |
+| `draw` | Draw |
+| `void_self` | Voided, and I was blamed |
+| `void_opponent` | Voided, and the opponent was blamed |
+| `failed` | The evaluation failed; no verdict |
+
+`ratingBefore` / `ratingAfter` / `delta` are `null` for voided and failed
+games: no rating moved.
+
+Only my own games, always — even after the problem has ended, nobody else can
+see who I played or who won.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | `page < 1`, or `limit` outside 1–100 |
+| 401 | `unauthenticated` | No session |
+| 404 | `problem_not_found` | No such problem |
+
+---
+
+## 6. Sandbox
+
+These are for `heurena-sandbox`, never for a browser. Authentication is
+`Authorization: Bearer <device-token>`; the server stores only the token's
+SHA-256.
+
+### GET `/api/sandbox/work`
+
+**sandbox** · Claim one evaluation. **Long poll.**
+
+The request is held open until work appears or 30 seconds pass, so the sandbox
+does not have to busy-loop. The server checks for work once a second while
+holding.
+
+**200** — an evaluation to run:
+
+```json
+{
+  "evaluationId": "42",
+  "key": "kZ8xN3qR7tY2wV5m",
+  "files": {
+    "judge.py": "…",
+    "renju.py": "…",
+    "statement.md": "…",
+    "template.py": "…",
+    "player_a.py": "…",
+    "player_b.py": "…",
+    "heurena.json": "{\"seed\": \"9f3c8a1b2d4e5f60718293a4b5c6d7e8\"}"
+  },
+  "entry": "judge.py",
+  "killLimits": { "wallMs": 80000, "memMb": 1024 },
+  "maxPlayers": 2
+}
+```
+
+| Field | Notes |
+|---|---|
+| `evaluationId` | The record's id, as a string. A label; not a credential. |
+| `key` | The identity of **this dispatch**. Goes back in `/result`. |
+| `files` | Every pack file, plus one per player, plus `heurena.json`. |
+| `entry` | Which file the sandbox runs. |
+| `killLimits.wallMs` | The whole evaluation. `2 ×` the pack's `estimatedDurationMs`. |
+| `killLimits.memMb` | The whole evaluation: judge plus all players share one cgroup. |
+| `maxPlayers` | How many players may be alive at once. |
+
+**The `Date` header on a 200 is the dispatch moment**, not the moment the
+response was written. It is how the sandbox knows when its deadline started.
+Exactly one `Date` header is sent; a second one would make clients read the
+wrong value.
+
+**204** — nothing to do. No body. The hold expired.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthorized` | Missing or unknown bearer token |
+
+### POST `/api/sandbox/result`
+
+**sandbox** · Report an evaluation's outcome.
+
+**Body**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `key` | string | yes | The key from `/work` |
+| `ok` | boolean | yes | See below |
+| `outcome` | object | when `ok: true` | The judge's answer. Must contain `result`, one of `a_win` / `b_win` / `draw` / `a_violation` / `b_violation`. At most 1 MiB. Stored verbatim. |
+| `error` | object | when `ok: false` | `{ "kind": "...", "detail": "..." }` |
+
+`ok: false` covers two unrelated situations:
+
+| `error.kind` | Meaning | What the server does |
+|---|---|---|
+| `insufficient_memory` | The sandbox declined to start the task. Nothing ran. | Puts the record back in the pool and cools this machine down for 5 seconds. |
+| anything else | The task ran and failed: `wall_killed`, `judge_crashed`, `mem_killed`, `no_outcome`, `bad_outcome`. | Settles the record as a failed evaluation. The match starts a replacement game. |
+
+Treating the second as a refusal would re-dispatch it every five seconds
+forever.
+
+**200**
+
+```json
+{ "ok": true }
+```
+
+Also returned for a **duplicate**: the same key arriving twice is accepted and
+ignored, not rejected. Answering 409 would make the sandbox log a rejection for
+something that succeeded.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | Body is not a JSON object, or `key` is missing |
+| 401 | `unauthorized` | Missing or unknown bearer token |
+| 409 | `key_expired` | The key is unknown, was reclaimed after its deadline, or belongs to a dispatch that a restart invalidated |
+| 500 | `internal_error` | No handler registered for the problem's kind, or the outcome failed validation |
+
+**A `409` means "drop this result"**, not "retry". The evaluation has been
+re-dispatched under a new key, and this answer is for a run nobody is waiting
+for.
+
+---
+
+## 7. Static files
+
+Only when the server is started with `--static-dir`:
+
+- `GET /assets/*` serves the built frontend's assets.
+- `GET /{path}` serves `index.html` for any non-`/api` path, so client-side
+  routing works on a deep link.
+- A path starting with `api/` under the catch-all is `404` with the standard
+  error envelope.
+
+Without `--static-dir`, an unknown path is FastAPI's default `404`
+`{"detail": "Not Found"}`.
+
+---
+
+## 8. Constants
+
+From `config.py`, all overridable by editing the file and restarting. There is
+no command-line flag for most of them.
+
+| Constant | Default | Effect |
+|---|---|---|
+| `max_running_per_problem` | 1 | How many matches may run per problem. Not global: different problems run in parallel. |
+| `key_grace_seconds` | 30 | How long a result may arrive after the evaluation's wall clock. |
+| `tick_seconds` | 1.0 | How often the scheduler runs. It is a backstop, not the main path. |
+| `long_poll_hold_seconds` | 30 | How long `/work` holds an empty poll. |
+| `long_poll_retry_seconds` | 1.0 | How often the holding poll re-checks for work. |
+| `session_ttl_days` | 30 | Session lifetime. |
+| `code_max_bytes` | 262144 | Submission size limit. |
+| `password_min_length` | 8 | Minimum password length. |
+| `secure_cookies` | false | Set by `--secure-cookies`. |
+
+### Derived from the problem pack
+
+| Value | Formula | Where |
+|---|---|---|
+| `killLimits.wallMs` | `2 × meta.json:estimatedDurationMs` | `/work` |
+| `killLimits.memMb` | `meta.json:totalMemoryMb`, unmodified | `/work` |
+| `maxPlayers` | Written by the problem type when it creates the record | `/work` |
