@@ -99,17 +99,36 @@ MAX_LINE_BYTES = 64
 #: whole outcome at 1 MB and two players share it.
 STDERR_IN_OUTCOME = 2_000
 
-#: How `Facts.status` reads as a reason. All of these are losses for the side
-#: they describe -- see the note in `play` about why none of them is a
+#: How `Facts.status` reads as a reason, and whether it is a loss or a
 #: platform violation.
-DEATH_REASONS = {
-    "cpu_exceeded": "limit:cpu",
-    "mem_exceeded": "limit:memory",
-    "wall_exceeded": "limit:wall",
-    "nonzero_exit": "crashed",
-    "signaled": "crashed",
-    "internal_error": "crashed",
+#:
+#: **A loss** is a game result: the player's code ran and did not win.
+#: **A violation** settles as `a_violation` / `b_violation`, which freezes the
+#: submission and aborts that player's match (L22/L25).
+#:
+#: The split is "did their program work?":
+#:
+#:   cpu / memory / crash   their program ran but was unfit -- a violation
+#:   wall                   it stopped responding entirely -- a violation
+#:   illegal move, pass     the game went against them -- a loss
+#:
+#: Something that never finishes, or dies, or produces unparseable output is
+#: not a bad player; it is a broken program, and the contest is better off
+#: with it out of the pool until it is fixed.
+DEATHS = {
+    # status            reason            violation?
+    "cpu_exceeded":     ("limit:cpu",     True),
+    "mem_exceeded":     ("limit:memory",  True),
+    "wall_exceeded":    ("limit:wall",    True),
+    "nonzero_exit":     ("crashed",       True),
+    "signaled":         ("crashed",       True),
+    "internal_error":   ("crashed",       True),
 }
+
+#: Protocol failures that `play` detects itself, without needing the facts.
+#: An unreadable line is the program printing something the protocol does not
+#: allow -- broken, not beaten.
+PROTOCOL_VIOLATIONS = {"unreadable", "protocol"}
 
 
 class Forfeit(Exception):
@@ -305,11 +324,16 @@ def _end_line(result, side):
     the kill: `read_line` has no timeout, so waiting for a player to act on
     the notice would let a program that ignores it hold the game open until
     its own wall clock fired.
+
+    **The line does not say who won.** `play` sends it before `_refine` has
+    looked at the facts, and `_refine` can still turn the result into a
+    violation -- telling a side "you won" and then settling the game as void
+    would be worse than telling it nothing.
+
+    `result` is accepted for symmetry with the two callers and is deliberately
+    unused.
     """
-    if result == "draw":
-        return "end draw"
-    winner = "a" if result == "a_win" else "b"
-    return "end win" if side == winner else "end lose"
+    return "end"
 
 
 def _notify(handles, result):
@@ -346,33 +370,63 @@ def _finish_sides(handles):
     return {side: _player_facts(handle) for side, handle in handles.items()}
 
 
-def _refine_reason(outcome):
-    """Fill in *why* a side died, now that the facts are in.
+def _refine(outcome):
+    """Turn a defeat into the right *kind* of defeat, now that facts are in.
 
-    `play` reports `forfeit:died` -- it only knows the process stopped
-    answering, because the reason lives in the sandbox's post-mortem, not in
-    the socket. The facts say which limit fired:
+    `play` reports `forfeit:died` for a process that stopped answering -- it
+    only knows the socket went quiet, because the reason lives in the
+    sandbox's post-mortem. This function reads that post-mortem and decides:
 
-        cpu_exceeded    it used its 10 seconds of CPU
-        mem_exceeded    it exceeded its own memory limit
-        wall_exceeded   it hung without using CPU
-        nonzero_exit    it crashed
-        signaled        it was killed by a signal nobody here sent
-        killed          the judge ended it because the game was over
+    * **A platform violation** (`a_violation` / `b_violation`) when the
+      program was unfit: out of CPU, out of memory, hung, crashed, or printed
+      something the protocol does not allow. Settling one freezes the
+      submission and aborts that player's match (L22/L25), so they have to
+      submit again before they can play -- which is right for a program that
+      does not work.
 
-    **None of these becomes a platform violation.** See the note in `play`.
-    The reason is for the record and for the person reading their result.
+    * **An ordinary loss** when the program worked and the *game* went
+      against them: an illegal move, a pass on a non-full board, or simply a
+      better opponent.
+
+    A violation always names one side, and the platform reads that side from
+    the verdict. The outcome keeps `loser` and `reason` for the record.
     """
     loser = outcome.get("loser")
     if loser is None:
-        return                                  # a draw: nobody died
+        return                                  # a draw: nobody is blamed
+
+    verdict = outcome.get("reason", "")
+
+    # `play` already caught a protocol failure -- the line was unreadable, so
+    # no facts are needed to know the program is broken.
+    if verdict == "forfeit:unreadable":
+        _blame(outcome, loser, "protocol:unreadable")
+        return
+
+    if verdict != "forfeit:died":
+        return                                  # a game result; leave it alone
+
     facts = outcome.get("players", {}).get(loser, {})
     status = facts.get("status")
-    mapped = DEATH_REASONS.get(status)
-    if mapped is None:
-        return                                  # "killed" or "ok": play's reason stands
-    outcome["reason"] = mapped
+    entry = DEATHS.get(status)
+    if entry is None:
+        # "killed" (the judge ended it) or "ok" (it exited cleanly, having
+        # closed its output). Neither says the program is broken, so the loss
+        # `play` reported stands.
+        return
+
+    reason, is_violation = entry
+    outcome["reason"] = reason
     outcome["deathStatus"] = status
+    if is_violation:
+        _blame(outcome, loser, reason)
+
+
+def _blame(outcome, side, reason):
+    """Rewrite the verdict so `side` is named as the violator."""
+    outcome["result"] = "a_violation" if side == "a" else "b_violation"
+    outcome["violator"] = side
+    outcome["reason"] = reason
 
 
 def main():
@@ -402,7 +456,7 @@ def main():
 
     outcome["players"] = _finish_sides(handles)
 
-    _refine_reason(outcome)
+    _refine(outcome)
 
     box.finish(outcome)
 

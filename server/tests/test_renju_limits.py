@@ -40,14 +40,22 @@ rpc_client = judge_loader.rpc_client()
 class DeadPlayer:
     """A handle whose process died the way unisolate reports it.
 
-    `cause` is what the judge will see: "eof" for a clean end of stream, or a
-    Violation kind for a killed process.
+    Two separate things, and conflating them is what made the first version
+    of these tests wrong:
+
+      `cause`    what the judge sees on the socket -- "eof" for a closed
+                 output, or a Violation kind for a killed process
+      `status`   what `wait()` reports afterwards -- `cpu_exceeded`,
+                 `wall_exceeded`, `nonzero_exit`, `ok`, ...
+
+    A process can close its output (`eof`) and still have died from
+    `nonzero_exit`; that is exactly the case the judge has to get right.
     """
 
-    def __init__(self, cause, *answers):
+    def __init__(self, cause, *answers, status=None):
         self.cause = cause
         self.answers = list(answers)
-        self.status = cause if cause != "eof" else "ok"
+        self.status = status or ("ok" if cause == "eof" else cause)
         self.killed = False
         self.written = []
 
@@ -70,42 +78,104 @@ class DeadPlayer:
                 "reason": "", "stderrTail": ""}
 
 
-def run(a_cause, b_cause, *, black="a"):
-    a = DeadPlayer(a_cause)
-    b = DeadPlayer(b_cause)
+def run(a_cause, b_cause, *, black="a", a_status=None, b_status=None):
+    """Play, then apply the facts-driven verdict.
+
+    `play` alone reports `forfeit:died` -- it only knows the socket went
+    quiet. `_refine` is what reads the facts and decides loss-versus-
+    violation, so a test about limits has to run both.
+
+    `a_status` / `b_status` override what `wait()` reports. A process that
+    stops answering (`child_gone`) is usually killed by a limit, so
+    `cpu_exceeded` is the default for that cause -- but the tests that care
+    about a specific limit say so.
+    """
+    a = DeadPlayer(a_cause, status=a_status or
+                   ("cpu_exceeded" if a_cause == "child_gone" else None))
+    b = DeadPlayer(b_cause, status=b_status or
+                   ("cpu_exceeded" if b_cause == "child_gone" else None))
     outcome = judge.play({"a": a, "b": b}, black, "seed")
+    outcome["players"] = {"a": judge._player_facts(a),
+                          "b": judge._player_facts(b)}
+    judge._refine(outcome)
     return outcome, a, b
 
 
-class TestKilledPlayersAreLosses(unittest.TestCase):
-    def test_a_cpu_exhausted_player_loses(self):
+class TestKilledPlayersAreFrozen(unittest.TestCase):
+    """A program that was unfit is frozen, not merely beaten.
+
+    `a_violation` / `b_violation` freeze the submission and abort that
+    player's match (L22/L25): they have to submit again before they can play.
+    That is the right answer for a program that ran out of CPU, hung, or
+    crashed -- the contest is better off with it out of the pool until it is
+    fixed.
+    """
+
+    def test_a_cpu_exhausted_player_is_a_violation(self):
         outcome, _, _ = run("child_gone", "eof")
+        self.assertEqual(outcome["result"], "a_violation", outcome)
+        self.assertEqual(outcome["violator"], "a")
+        self.assertEqual(outcome["reason"], "limit:cpu")
+
+    def test_a_crashed_player_is_a_violation(self):
+        # Both ended without answering; `a` was asked first and its facts say
+        # it exited nonzero rather than being killed by a limit.
+        a = DeadPlayer("eof", status="nonzero_exit")
+        b = DeadPlayer("eof", status="killed")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        outcome["players"] = {"a": judge._player_facts(a),
+                              "b": judge._player_facts(b)}
+        judge._refine(outcome)
+        self.assertEqual(outcome["result"], "a_violation", outcome)
+        self.assertEqual(outcome["reason"], "crashed")
+
+    def test_the_verdict_names_the_side_that_broke(self):
+        a = DeadPlayer("eof", status="nonzero_exit")
+        b = DeadPlayer("child_gone")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        outcome["players"] = {"a": judge._player_facts(a),
+                              "b": judge._player_facts(b)}
+        judge._refine(outcome)
+        self.assertEqual(outcome["result"], "a_violation")
+
+
+class TestGameResultsAreNotViolations(unittest.TestCase):
+    """Losing at the game is not misbehaving.
+
+    An illegal move or a pass on a non-full board is a game result: the
+    program worked, the move was wrong. Freezing the submission would cost a
+    player the rest of the contest over one bad move.
+    """
+
+    def test_an_illegal_move_is_a_loss(self):
+        a = DeadPlayer("eof", "move 0 0", "move 0 0")
+        b = DeadPlayer("eof", "move 1 1")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        judge._refine(outcome)
         self.assertEqual(outcome["result"], "b_win", outcome)
-        self.assertEqual(outcome["loser"], "a")
+        self.assertNotIn("violator", outcome)
 
-    def test_a_memory_exhausted_player_loses(self):
-        outcome, _, _ = run("child_gone", "eof")
-        self.assertEqual(outcome["result"], "b_win")
-
-    def test_a_crashed_player_loses(self):
-        outcome, _, _ = run("eof", "eof")
-        # Both ended at once; whoever was asked first loses. The test only
-        # pins that it is a clean loss and names a side.
-        self.assertIn(outcome["result"], ("a_win", "b_win"))
-        self.assertIn("loser", outcome)
+    def test_a_pass_on_a_non_full_board_is_a_loss(self):
+        a = DeadPlayer("eof", "pass")
+        b = DeadPlayer("eof", "move 1 1")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        judge._refine(outcome)
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertNotIn("violator", outcome)
 
 
-class TestNoPlatformViolation(unittest.TestCase):
-    def test_exceeding_limits_never_produces_a_violation(self):
-        """`a_violation` freezes the submission and aborts the match (L22/L25).
+class TestUnreadableOutputIsAViolation(unittest.TestCase):
+    """Printing something the protocol does not allow means the program is
+    broken, the same as crashing -- so it freezes too."""
 
-        Running out of CPU or memory is a bad algorithm, not cheating. If it
-        settled as a violation, one slow game would take away everything the
-        player had done in the contest.
-        """
-        for cause in ("child_gone", "eof"):
-            outcome, _, _ = run(cause, "eof")
-            self.assertNotIn("violation", outcome["result"], outcome)
+    def test_a_line_the_protocol_does_not_allow(self):
+        a = DeadPlayer("eof", "hello there")
+        b = DeadPlayer("eof", "move 1 1")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        judge._refine(outcome)
+        self.assertEqual(outcome["result"], "a_violation", outcome)
+        self.assertEqual(outcome["violator"], "a")
+        self.assertEqual(outcome["reason"], "protocol:unreadable")
 
 
 class TestEndNotice(unittest.TestCase):
@@ -115,39 +185,28 @@ class TestEndNotice(unittest.TestCase):
         outcome, a, b = run("eof", "eof")
         for handle, side in ((a, "a"), (b, "b")):
             self.assertTrue(
-                any(line.startswith("end ") for line in handle.written),
+                any(line.startswith("end") for line in handle.written),
                 f"{side} was never told the game ended: {handle.written}")
 
-    def test_the_end_line_says_what_happened_to_that_side(self):
-        outcome, a, b = run("child_gone", "eof")
-        winner = outcome["winner"]
-        for handle, side in ((a, "a"), (b, "b")):
-            ends = [line for line in handle.written if line.startswith("end ")]
-            self.assertEqual(len(ends), 1, handle.written)
-            if side == winner:
-                self.assertEqual(ends[0], "end win")
-            else:
-                self.assertEqual(ends[0], "end lose")
+    def test_the_end_line_does_not_announce_a_winner(self):
+        """It cannot, and trying would be a lie half the time.
 
-    def test_a_draw_tells_both_sides(self):
-        # Fill the board with a game that neither side wins. Easier: verify
-        # the mapping directly, since constructing a 225-move scripted game
-        # here would test the script, not the judge.
-        self.assertEqual(judge._end_line("draw", "a"), "end draw")
-        self.assertEqual(judge._end_line("draw", "b"), "end draw")
+        `play` sends the notice before `_refine` has read the facts, and
+        `_refine` can still turn the result into a violation. Telling a side
+        "you won" and then settling the game as void is worse than saying
+        nothing.
+        """
+        _, a, b = run("child_gone", "eof")
+        for handle in (a, b):
+            ends = [line for line in handle.written if line.startswith("end")]
+            self.assertEqual(ends, ["end"], handle.written)
 
     def test_the_notice_is_sent_before_the_kill(self):
-        """A notice delivered after the process is dead is not a notice.
-
-        `play` writes it as its last act; `_finish_sides` is what ends the
-        processes, and it must not be the thing that writes.
-        """
         handles = {"a": DeadPlayer("eof"), "b": DeadPlayer("eof")}
         judge._notify(handles, "a_win")
-        for side, handle in handles.items():
+        for handle in handles.values():
             self.assertFalse(handle.killed, "notify must not kill")
-            expected = "end win" if side == "a" else "end lose"
-            self.assertIn(expected, handle.written)
+            self.assertIn("end", handle.written)
 
         judge._finish_sides(handles)
         for handle in handles.values():
