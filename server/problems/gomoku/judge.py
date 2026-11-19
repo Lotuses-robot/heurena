@@ -55,15 +55,15 @@ MAX_PLAYERS = 2
 #: Exceeding it kills the process, and the judge reads `cpu_exceeded` from the
 #: facts -- the judge does not count time itself.
 #:
-#: `wallMs` is a backstop for a process that hangs without using CPU (a
-#: `sleep`, a deadlock). It must be far enough above `cpuMs` that a player
-#: doing real work never reaches it.
+#: `wallMs` is the internal clock: a per-player hang detector. unisolate
+#: counts it from the moment the process is spawned, so a normal game never
+#: reaches it -- `cpuMs` fires long before, at a fraction of the time.
 #:
 #: `memMb` is per player, and the players' total must leave the judge room
 #: inside `meta.json`'s `totalMemoryMb`. The whole evaluation shares one
 #: cgroup, so a total that the players can consume alone turns "this player
 #: used too much" into `mem_killed` -- a failed evaluation that blames nobody.
-LIMITS = {"cpuMs": 10_000, "wallMs": 30_000, "memMb": 256, "procLimit": 8}
+LIMITS = {"cpuMs": 10_000, "wallMs": 60_000, "memMb": 256, "procLimit": 8}
 
 #: The evaluation's own walls, used by the tests to check the arithmetic in
 #: the sandbox documentation:

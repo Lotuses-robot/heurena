@@ -185,18 +185,45 @@ class TestLimitsLeaveHeadroom(unittest.TestCase):
                            f"{players} MB of players + {judge_allowance} MB "
                            f"of judge must fit in {total} MB with room to spare")
 
-    def test_the_wall_clock_covers_the_players_own_limits(self):
-        """`judge overhead + sum(player wallMs) < killLimits.wallMs`.
+    def test_a_player_hang_is_caught_before_the_evaluation_dies(self):
+        """The two wall clocks, and which one is meant to fire.
 
-        Otherwise the evaluation is killed while a player is still being
-        waited on, and the result is `wall_killed` -- a failed evaluation --
-        instead of a clean loss for whoever was slow.
+        unisolate counts a player's `wallMs` from the moment it is spawned
+        (`deadline = started + limit`), and both players are spawned at the
+        same time. So the constraint is a **max**, not a sum:
+
+            player wallMs + report overhead < evaluation wallMs
+
+        The evaluation's clock is the outer one -- the sandbox's own
+        self-preservation. It is supposed to never fire in normal operation:
+        if it does, the sandbox is not working, the whole group is killed, and
+        the result is `wall_killed` -- a failed evaluation, not a loss for
+        whoever happened to be playing.
+
+        A player's clock is the inner one. It fires when one program hangs,
+        and then the judge can still report *which side* -- it reads
+        `wall_exceeded` from that player's facts before the outer clock has
+        any reason to move.
         """
-        players = judge.LIMITS["wallMs"] * judge.MAX_PLAYERS
+        per_player = judge.LIMITS["wallMs"]
         budget = judge.evaluation_wall_ms()
-        self.assertLess(players, budget,
-                        f"players alone need {players} ms of a {budget} ms "
-                        f"evaluation")
+        overhead = 5_000          # discover, collect facts, POST, plenty
+        self.assertLess(per_player + overhead, budget,
+                        f"a hung player needs {per_player} ms plus reporting "
+                        f"to finish inside the evaluation's {budget} ms, or "
+                        f"the outer clock fires first and the result is "
+                        f"wall_killed instead of naming the side")
+
+    def test_the_player_wall_clock_is_far_above_the_cpu_limit(self):
+        """A player doing real work must hit `cpuMs`, never `wallMs`.
+
+        The wall clock exists for a program that does nothing at all -- it
+        holds no CPU, so `cpu_exceeded` can never fire. A normal game must
+        finish with plenty of wall time to spare.
+        """
+        self.assertGreaterEqual(judge.LIMITS["wallMs"],
+                                judge.LIMITS["cpuMs"] * 4,
+                                "wallMs must leave a normal game room to run")
 
 
 if __name__ == "__main__":
