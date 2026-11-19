@@ -258,16 +258,60 @@ class TestSnapshots(VersusCase):
         rows = self.cur.execute(
             "SELECT user_id, rating, rank FROM rating_snapshots ORDER BY rank"
         ).fetchall()
-        self.assertEqual(rows, [(alice, 1516, 1)])
+        # Both players, because both played: alice owns the match and the
+        # helper's opponent was drawn into it. The freeze counts games played,
+        # not matches owned (see test_an_opponent_only_player_is_frozen).
+        self.assertEqual([row[0] for row in rows], [alice, alice + 1])
+        self.assertEqual(rows[0][1], 1516)
 
     def test_only_players_who_played_are_frozen(self):
         alice = self.user("alice")
-        bob = self.user("bob")  # submitted, never played
         self._finish_a_game(alice)
+        # Created *after* the game: a submission in the pool at pairing time
+        # would be drawn as the opponent, and then she would have played.
+        carol = self.user("carol")
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
         ids = [r[0] for r in self.cur.execute("SELECT user_id FROM rating_snapshots")]
         self.assertIn(alice, ids)
-        self.assertNotIn(bob, ids)
+        self.assertNotIn(carol, ids)
+
+    def test_an_opponent_only_player_is_frozen(self):
+        """Someone who never queued, but was drawn into someone else's match.
+
+        The snapshot must include them: L14 makes it the final standings, and
+        they played every game of it. The live ladder already counts them (its
+        filter is `versus_records.player_a/player_b`); the freeze used
+        `matches.user_id`, which is the *match owner*, so an opponent-only
+        player was silently dropped from the standings at the moment the
+        problem ended. Found by probe E against a live server.
+        """
+        alice = self.user("alice")
+        bob = self.user("bob")           # in the pool, never queues
+        self._finish_a_game(alice)       # bob is player_b in it
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        ids = [r[0] for r in self.cur.execute(
+            "SELECT user_id FROM rating_snapshots ORDER BY rank")]
+        self.assertIn(bob, ids,
+                      "an opponent-only player must not vanish from the freeze")
+
+    def test_the_frozen_ladder_matches_the_live_ladder(self):
+        """The two ladders must be computed from the same membership rule.
+
+        If the freeze and the live query disagree, the standings change at the
+        moment the problem ends -- which is the one moment nobody can check
+        them against the previous minute's.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        bob = self.user("bob")
+        self._finish_a_game(alice)
+        live = {row["username"] for row in store.ladder(self.cur, problem_id="gomoku")}
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        frozen = {name for name, in self.cur.execute(
+            "SELECT u.username FROM rating_snapshots s"
+            " JOIN users u ON u.id = s.user_id WHERE s.problem_id='gomoku'")}
+        self.assertEqual(frozen, live)
 
     def test_equal_ratings_are_ranked_deterministically(self):
         a, b = self.user("alice"), self.user("bob")
@@ -288,9 +332,12 @@ class TestSnapshots(VersusCase):
         alice = self.user("alice")
         self._finish_a_game(alice)
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        frozen_at_end = self.cur.execute(
+            "SELECT COUNT(*) FROM rating_snapshots").fetchone()[0]
         advance.run(self.cur, now=iso(86400 + 2), gate=1)
         self.assertEqual(
-            self.cur.execute("SELECT COUNT(*) FROM rating_snapshots").fetchone()[0], 1
+            self.cur.execute("SELECT COUNT(*) FROM rating_snapshots").fetchone()[0],
+            frozen_at_end,
         )
 
     def _finish_a_game(self, user_id):

@@ -149,6 +149,10 @@ Content-Type: application/json
 
 不带就返回 `415`。理由：HTML 表单发不出这个 Content-Type，所以跨站构造的请求会被挡住。配合 `SameSite=Lax` 的 cookie，v1 不需要 CSRF token。
 
+**返回 `415` 前必须把请求体读完。** 这不是可选的礼貌：uvicorn 关闭连接时如果接收缓冲里还有没读的请求体，内核发的是 RST 而不是 FIN，排在它后面的响应会被丢掉。客户端看到的是「连接被重置」而不是这个 `415`，而且是随机的——竞态发生在响应和剩余上传之间，body 越大越容易触发。WSL 实测：8 字节 body 重置 11/200，200 KB body 重置 115/200，读完 body 后 0/200。
+
+`415` 是请求路径上**唯一一个在读完 body 之前就返回**的响应；其他所有错误都发生在 handler 读过 body 之后。加新的早期返回（鉴权中间件、限流、维护模式）时要遵守同一条约束。回归测试在 `tests/test_early_response.py`，它起一个真的 uvicorn 走真的 socket——`TestClient` 没有 socket，造不出 RST。
+
 ### 0.7 字段命名
 
 JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数据库是 snake_case，转换在序列化层做。

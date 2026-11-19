@@ -1021,8 +1021,9 @@ JOIN users u ON u.id = r.user_id
 WHERE r.problem_id = :problem
   AND EXISTS (
     SELECT 1 FROM versus_records v JOIN records rec ON rec.id = v.record_id
-     WHERE v.match_id IN (SELECT id FROM matches
-                           WHERE problem_id = :problem AND user_id = r.user_id)
+     WHERE (v.player_a = r.user_id OR v.player_b = r.user_id)
+       AND v.match_id IN (SELECT id FROM matches
+                           WHERE problem_id = :problem)
        AND rec.state = 'finished'
        AND v.verdict NOT IN ('a_violation','b_violation'))
 ORDER BY r.value DESC, r.user_id;
@@ -1049,6 +1050,12 @@ SELECT :problem_id, r.user_id, r.value,
  WHERE r.problem_id = :problem_id
    AND EXISTS (有效局条件，同上);
 ```
+
+**「打过」看的是 `versus_records.player_a / player_b`，不是 `matches.user_id`。** 这两者不是一回事：`matches.user_id` 是**发起这一局 match 的人**，而一局里的另一方只是被抽中的对手。一个从没排过队、但被反复抽中打满全场的人，在 `versus_records` 里每一局都有他，在 `matches` 里却一行都没有。
+
+用 `matches.user_id` 过滤会有两个后果：实时榜把他算进去（它读 `versus_records`），冻结快照把他丢掉（它读 `matches`）——于是**题目结束的那一刻榜单会跳变**，而那一刻正是它变成最终结果的时候。实测确认过这个 bug（冻结后只剩发起者）。
+
+所以两个查询必须用同一个条件：`(v.player_a = r.user_id OR v.player_b = r.user_id)`，`matches` 只在子查询里按 `problem_id` 限定，不带 `user_id`。
 
 ---
 

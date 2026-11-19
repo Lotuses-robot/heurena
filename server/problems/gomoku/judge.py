@@ -123,8 +123,12 @@ def play(handles, black, seed):
         r, c = answer
         if not in_board(r, c) or board[r][c] is not None:
             # L22: an illegal move is a rule violation, not just a loss.
+            # The verdict blames the side that just played (`current`) -- the
+            # same mapping the win and forfeit branches use. Getting it
+            # backwards freezes the innocent player and aborts their match
+            # while the cheater carries on, so it is worth reading twice.
             return {
-                "result": "b_violation" if current == "a" else "a_violation",
+                "result": "a_violation" if current == "a" else "b_violation",
                 "reason": f"{current} played {r},{c}",
                 "moves": moves,
             }

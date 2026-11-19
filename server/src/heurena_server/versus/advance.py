@@ -173,6 +173,20 @@ def _next_game_index(cur, match_id: int) -> int:
 
 
 def _freeze_ended_problems(cur, *, now: str) -> None:
+    """Copy the ladder for every problem whose end time has passed.
+
+    Membership is "played an effective game on this problem", read off
+    `versus_records`' two side columns -- the same rule `store.ladder` uses for
+    the live ladder. It must be the same rule: the snapshot is what the
+    standings become at the end (L14), so any disagreement between the two
+    makes the ladder jump at the one moment it is the final answer.
+
+    An earlier version asked "did this user own a match on this problem",
+    which is a different question: a player who never queued but was drawn
+    into someone else's match played every game and was still dropped. Probe E
+    found it against a live server; the test is
+    `test_an_opponent_only_player_is_frozen`.
+    """
     cur.execute(
         "SELECT p.id FROM problems p WHERE p.ends_at < ?"
         " AND NOT EXISTS (SELECT 1 FROM rating_snapshots s WHERE s.problem_id=p.id)",
@@ -190,12 +204,13 @@ def _freeze_ended_problems(cur, *, now: str) -> None:
                AND EXISTS (
                  SELECT 1 FROM versus_records v
                    JOIN records rec ON rec.id = v.record_id
-                  WHERE v.match_id IN (SELECT id FROM matches
-                                        WHERE problem_id = ? AND user_id = r.user_id)
+                  WHERE (v.player_a = r.user_id OR v.player_b = r.user_id)
+                    AND v.match_id IN (SELECT id FROM matches
+                                        WHERE problem_id = r.problem_id)
                     AND rec.state = 'finished'
                     AND {outcomes.effective_game_sql('v.verdict')})
             """,
-            (problem_id, now, problem_id, problem_id),
+            (problem_id, now, problem_id),
         )
 
 

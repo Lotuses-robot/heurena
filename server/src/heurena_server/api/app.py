@@ -145,6 +145,20 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         ) not in _BODYLESS:
             ctype = request.headers.get("content-type", "")
             if not ctype.startswith("application/json"):
+                # Read the body before answering, even though the answer does
+                # not depend on it. uvicorn closes a connection whose receive
+                # buffer still holds unread request bytes, and closing with
+                # unread data sends RST rather than FIN -- which destroys the
+                # response already queued behind it. A client then sees
+                # "connection reset" instead of this 415, and sees it *at
+                # random*: the race is between the response and the rest of
+                # the upload, so it is rare for a small body and common for a
+                # large one. Measured on WSL: 11/200 resets for an 8-byte body,
+                # 115/200 for 200 KB, 0/200 when the body was read.
+                #
+                # This is the only early return in the request path; every
+                # other error is raised after the handler has read the body.
+                await request.body()
                 return JSONResponse(
                     status_code=415,
                     content={"error": {
