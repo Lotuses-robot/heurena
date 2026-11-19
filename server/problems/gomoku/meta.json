@@ -5,7 +5,7 @@
   "judge": "judge.py",
   "startsAt": "2026-11-19T00:00:00Z",
   "endsAt": "2027-06-01T00:00:00Z",
-  "estimatedDurationMs": 30000,
+  "estimatedDurationMs": 35000,
   "totalMemoryMb": 1024,
   "resources": ["template.py", "renju.py"]
 }

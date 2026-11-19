@@ -37,6 +37,11 @@ def main():
         parts = read_line().split()
         if not parts:
             continue
+        if parts[0] == "end":
+            # "end win" / "end lose" / "end draw". The judge kills the process
+            # right after this line, so there is no time to do anything
+            # expensive -- returning is enough.
+            return
         if parts[0] == "move":
             r, c = int(parts[1]), int(parts[2])
             if r >= 0:

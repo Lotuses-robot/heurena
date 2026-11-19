@@ -16,39 +16,34 @@ import sys
 import types
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import judge_loader
+
 #: The fixture judge, not the real problem pack. `problems/gomoku` is the
-#: renju pack now and has its own tests (test_renju.py, test_renju_judge.py);
-#: this file covers the simple judge that e2e and the probes still run.
-JUDGE = os.path.join(os.path.dirname(__file__), "fixtures", "gomoku", "judge.py")
+#: renju pack now and has its own tests (test_renju.py, test_renju_judge.py,
+#: test_renju_limits.py); this file covers the simple judge that e2e and the
+#: probes still run.
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "fixtures", "gomoku", "judge.py")
 
 
 def load_judge():
-    """Import judge.py without running its `main()`.
+    """Exec the fixture judge with `main()` removed.
 
     `main()` reads heurena.json, builds a Sandbox from HEURENA_SOCKET, and
-    calls `box.finish(...)` -- none of which exists here. Importing the module
-    the normal way would run it. Everything `play()` needs is a pure function,
-    so the entry-point call is cut and `rpc_client` is stubbed.
+    calls `box.finish(...)` -- none of which exists here. The `rpc_client`
+    stub is shared with the renju tests (`judge_loader`), because two stubs
+    in one process would leave whichever loaded first in `sys.modules`.
     """
-    if "rpc_client" not in sys.modules:
-        rpc = types.ModuleType("rpc_client")
-
-        class Violation(Exception):
-            def __init__(self, kind):
-                self.kind = kind
-
-        rpc.Sandbox = object
-        rpc.Violation = Violation
-        sys.modules["rpc_client"] = rpc
-
-    with open(JUDGE, encoding="utf-8") as f:
+    judge_loader.rpc_client()
+    with open(FIXTURE, encoding="utf-8") as f:
         source = f.read()
     if source.rstrip().endswith("main()"):
         source = source.rstrip()[: -len("main()")]
 
-    module = types.ModuleType("gomoku_judge")
-    module.__file__ = JUDGE
-    exec(compile(source, JUDGE, "exec"), module.__dict__)
+    module = types.ModuleType("fixture_judge")
+    module.__file__ = FIXTURE
+    exec(compile(source, FIXTURE, "exec"), module.__dict__)
     return module
 
 
