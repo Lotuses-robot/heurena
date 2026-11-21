@@ -58,16 +58,57 @@ def configure(*, handlers: dict, problems_dir: str,
 
 
 def _authenticate(cur, token: str) -> str:
-    """Return the sandbox token if it is whitelisted, else raise 401.
+    """Check the token, returning its hash for the caller to reuse.
 
     The database stores SHA-256 of the token, so the lookup is by hash and the
-    plaintext never has to exist anywhere in the server.
+    plaintext never has to exist anywhere in the server. Returning the digest
+    saves the caller from hashing again when it needs to write to the same row.
     """
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
     cur.execute("SELECT 1 FROM sandboxes WHERE token_hash=?", (digest,))
     if cur.fetchone() is None:
         raise ApiError(401, "unauthorized", "unknown sandbox token")
-    return token
+    return digest
+
+
+#: How long after its last poll a sandbox still counts as connected.
+#:
+#: A sandbox holds each `/work` for up to 30 seconds, so a healthy one touches
+#: its row at least once per hold. Thirty seconds of margin on top covers the
+#: retry gap after a 204 and one missed round trip. Anything waiting longer
+#: than this is not connected, whatever its process table says.
+SANDBOX_ONLINE_WINDOW_SECONDS = 60
+
+
+def sandbox_status(cur, *, now: str) -> list[dict]:
+    """Every whitelisted sandbox and whether it has been seen recently.
+
+    "Online" can only mean "polled recently": a sandbox reaches out to the
+    server and nothing reaches back, so a silent row is the only signal there
+    is. A process that is running but unable to reach the server -- wrong URL,
+    network down, a rejected token -- looks exactly like one that is not
+    running, which is the honest answer for an operator.
+
+    The clock is passed in, not read here, so a test can place it anywhere.
+    """
+    cur.execute(
+        "SELECT label, created_at, last_poll_at FROM sandboxes ORDER BY label"
+    )
+    status = []
+    for label, created_at, last_poll_at in cur.fetchall():
+        since = None
+        if last_poll_at is not None:
+            since = int(
+                (clock.parse(now) - clock.parse(last_poll_at)).total_seconds()
+            )
+        status.append({
+            "label": label,
+            "createdAt": created_at,
+            "lastPollAt": last_poll_at,
+            "secondsSincePoll": since,
+            "online": since is not None and since <= SANDBOX_ONLINE_WINDOW_SECONDS,
+        })
+    return status
 
 
 @dataclass(frozen=True)
@@ -86,7 +127,15 @@ class Dispatch:
 
 def work(cur, *, token: str, now: str, grace_seconds: int) -> Dispatch | None:
     """Claim one evaluation for this sandbox, or None if there is nothing."""
-    _authenticate(cur, token)
+    digest = _authenticate(cur, token)
+
+    # Record the contact before anything else can fail. This is the only
+    # evidence that a sandbox is alive -- it reaches out, nothing reaches back
+    # -- so it must be written even when the claim finds nothing to hand out.
+    cur.execute(
+        "UPDATE sandboxes SET last_poll_at=? WHERE token_hash=?",
+        (now, digest),
+    )
 
     claimed = records.claim(
         cur, token=token, now=now, deadline=_deadline(now, 0, grace_seconds)

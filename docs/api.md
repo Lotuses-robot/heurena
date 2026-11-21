@@ -708,6 +708,47 @@ something that succeeded.
 re-dispatched under a new key, and this answer is for a run nobody is waiting
 for.
 
+### GET `/api/sandbox/status`
+
+**public** · Which sandboxes are connected.
+
+A sandbox reaches out to the server and nothing reaches back, so "online" can
+only mean "polled recently". A sandbox that is running but cannot reach the
+server — wrong URL, network down, a rejected token — looks exactly like one
+that is not running. That is the honest answer.
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "label": "wsl",
+      "createdAt": "2026-11-19T00:00:00Z",
+      "lastPollAt": "2026-11-21T15:56:11Z",
+      "secondsSincePoll": 1,
+      "online": true
+    }
+  ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `label` | The name an operator gave this sandbox when whitelisting it |
+| `lastPollAt` | `null` if it has never polled |
+| `secondsSincePoll` | `null` when `lastPollAt` is |
+| `online` | Polled within the last 60 seconds |
+
+**The window is 60 seconds** on purpose. A sandbox holds each `/work` request
+for up to 30 seconds, so a healthy one touches its row at least once per hold;
+60 seconds covers that plus the retry gap. A longer window would call a dead
+sandbox alive.
+
+This is public because it reveals nothing sensitive — chosen labels and
+timestamps — and because the person debugging "why is nothing being
+evaluated?" may not have a login yet.
+
 ---
 
 ## 7. Static files
@@ -741,6 +782,7 @@ no command-line flag for most of them.
 | `code_max_bytes` | 262144 | Submission size limit. |
 | `password_min_length` | 8 | Minimum password length. |
 | `secure_cookies` | false | Set by `--secure-cookies`. |
+| `SANDBOX_ONLINE_WINDOW_SECONDS` | 60 | How recently a sandbox must have polled to count as online. In `dispatch/api.py`, not `config.py`. |
 
 ### Derived from the problem pack
 

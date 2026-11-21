@@ -431,6 +431,23 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             )
         return {"ok": True}
 
+    @app.get("/api/sandbox/status")
+    async def sandbox_status():
+        """Which sandboxes are connected. **public.**
+
+        Public because it reveals nothing sensitive -- labels an operator
+        chose, and timestamps -- and because the people who need it (someone
+        debugging "why is nothing being evaluated?") may not have a login yet.
+        It is the only operational endpoint, so it is also the one a
+        monitoring script polls.
+
+        A sandbox is "online" if it polled within the last
+        `SANDBOX_ONLINE_WINDOW_SECONDS`; see that constant for why the window
+        is what it is.
+        """
+        with db.transaction(app.state.conn) as cur:
+            return {"items": dispatch_api.sandbox_status(cur, now=clock.now())}
+
     # ── static + SPA fallback ────────────────────────────────────────────────
 
     # A pure ASGI middleware, not an http one: `call_next` hands back a
