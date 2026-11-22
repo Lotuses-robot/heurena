@@ -302,11 +302,15 @@ implementation, a local test harness.
 ```json
 {
   "files": [
-    { "name": "template.py", "content": "#!/usr/bin/env python3\n…" },
-    { "name": "renju.py", "content": "…" }
+    { "name": "renju.py", "sizeBytes": 9655 },
+    { "name": "template.py", "sizeBytes": 2046 }
   ]
 }
 ```
+
+**Names and sizes only — no content.** Fetch a file with the endpoint below.
+The split keeps this response small whatever the pack holds, and lets a client
+list a file it never opens without paying for its bytes.
 
 Only the names listed in the pack's `meta.json`. The judge and the statement
 are **never** included, even though they live in the same directory.
@@ -318,6 +322,34 @@ A problem with no resources returns `{"files": []}`, not `404`.
 |---|---|---|
 | 401 | `unauthenticated` | No session |
 | 404 | `problem_not_found` | No such problem |
+| 500 | `internal_error` | The pack's files became unreadable after startup |
+
+### GET `/api/problems/{id}/resources/{name}`
+
+**login** · One resource file, with its content.
+
+**200**
+
+```json
+{
+  "name": "template.py",
+  "content": "#!/usr/bin/env python3\n\"\"\"A minimal renju player…",
+  "sizeBytes": 2046
+}
+```
+
+`name` must be one of the names from the list above. The name is checked
+against the pack's declared resources, not joined onto a path — so `judge.py`,
+which sits in the same directory, cannot be reached through this endpoint, and
+a traversal attempt is an ordinary `404`.
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthenticated` | No session |
+| 404 | `problem_not_found` | No such problem |
+| 404 | `resource_not_found` | The name is not a declared resource, or the file vanished |
 | 500 | `internal_error` | The pack's files became unreadable after startup |
 
 ---

@@ -119,8 +119,27 @@ def _score(cur, *, record_id, verdict, match_id, player_a, player_b, now) -> Non
 
 
 def _void(cur, *, record_id, verdict, match_id, player_a, player_b, now) -> None:
-    """L24: no rating moves. L22: the violator leaves the pool. L25: his match
-    stops. The opponent's match is not touched -- L26."""
+    """A violation freezes the violator and stops *their* match.
+
+    Two cases, and the difference is who owns the match this game belongs to:
+
+    * **The owner broke the rules** (`player_a`). The game's own match is
+      theirs, so it stops -- that is L25, and there is nothing left to play it
+      with once they leave the pool.
+
+    * **The opponent broke the rules** (`player_b`). The match belongs to
+      someone else, who has done nothing wrong. It keeps running and draws a
+      replacement -- that is L26. A voided game counts toward neither the
+      target nor anything else, so the ten effective games are still ahead of
+      it.
+
+    In both cases the violator's *own* queued or running match stops, if they
+    have one: they have just been taken out of the pool (L22), so a match of
+    theirs can never finish either.
+
+    L24 holds throughout: no rating moves for either side, and the ratings of
+    games already completed in the match are untouched.
+    """
     violator = outcomes.violator_of(verdict, player_a, player_b)
     problem_id = _problem_of(cur, match_id)
 
@@ -129,8 +148,19 @@ def _void(cur, *, record_id, verdict, match_id, player_a, player_b, now) -> None
         " WHERE user_id=? AND problem_id=? AND is_active=1",
         (now, violator, problem_id),
     )
+
+    # The violator's own match always stops. When they are the owner this is
+    # the same row as `match_id`; when they are the opponent it is a different
+    # one, or none at all.
     cur.execute(
         "UPDATE matches SET status='aborted', finished_at=?, end_reason='violation'"
         " WHERE user_id=? AND problem_id=? AND status IN ('queued','running')",
         (now, violator, problem_id),
     )
+
+    if violator == player_a:
+        # The game's own match is the violator's, so the statement above has
+        # already stopped it. Nothing more to do.
+        return
+    # The opponent violated: the owner's match survives. It starts a
+    # replacement on the next tick.

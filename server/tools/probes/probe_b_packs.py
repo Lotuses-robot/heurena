@@ -72,14 +72,35 @@ def run(workdir, port, packs_dir):
         check("no judge.py", "judge.py" not in names, str(names))
         check("no statement.md", "statement.md" not in names, str(names))
         check("no meta.json", "meta.json" not in names, str(names))
-        check("the content is the template",
-              "五子棋" in payload["files"][0]["content"] or
-              "read_line" in payload["files"][0]["content"],
-              payload["files"][0]["content"][:60])
-        check("with a size", payload["files"][0].get("content") is not None)
+        check("the list carries no content",
+              all("content" not in f for f in payload["files"]),
+              str(payload["files"][0]))
+        check("but does carry a size", payload["files"][0].get("sizeBytes", 0) > 0,
+              str(payload["files"][0]))
+
+        print("2b. one file at a time")
+        status, one, _, _ = client.call(
+            "GET", "/api/problems/good/resources/template.py", cookie=cookie)
+        check("fetching a resource is 200", status == 200, str(one))
+        check("with its content",
+              "read_line" in one.get("content", "") or
+              "五子棋" in one.get("content", ""),
+              str(one)[:80])
+
+        status, _, _, _ = client.call(
+            "GET", "/api/problems/good/resources/judge.py", cookie=cookie)
+        check("the judge is not reachable this way", status == 404, str(status))
+
+        status, _, _, _ = client.call(
+            "GET", "/api/problems/good/resources/nope.py", cookie=cookie)
+        check("an unknown name is 404", status == 404, str(status))
 
         status, _, _, _ = client.call("GET", "/api/problems/good/resources")
         check("resources without a cookie is 401", status == 401, str(status))
+
+        status, _, _, _ = client.call(
+            "GET", "/api/problems/good/resources/template.py")
+        check("and single-file without a cookie is 401", status == 401, str(status))
 
         print("3. the problem page never carries the judge")
         status, page, _, _ = client.call("GET", "/api/problems/good", cookie=cookie)

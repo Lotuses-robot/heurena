@@ -203,6 +203,19 @@ def _finish_completed_matches(cur, *, now: str) -> None:
 # ── starting games ───────────────────────────────────────────────────────────
 
 
+#: How many games in a row may fail before the match is given up on.
+#:
+#: A failed evaluation produces no verdict, so it does not count toward
+#: `games_target` -- a match whose every game fails would otherwise create a
+#: replacement once a second, forever. Observed in practice: a player submitted
+#: `.` (a syntax error), the judge crashed on every game, and one match
+#: accumulated 244 failed records before anyone looked.
+#:
+#: Three is enough to rule out a transient sandbox problem and short enough
+#: that a broken submission stops costing the platform work quickly.
+MAX_CONSECUTIVE_FAILURES = 3
+
+
 def _start_games(cur, *, now: str, rng) -> None:
     cur.execute(
         "SELECT m.id, m.user_id, m.problem_id FROM matches m"
@@ -212,8 +225,41 @@ def _start_games(cur, *, now: str, rng) -> None:
         "      WHERE v.match_id=m.id AND r.state IN ('created','dispatched'))"
     )
     for match_id, user_id, problem_id in cur.fetchall():
+        streak = _failure_streak(cur, match_id)
+        if streak >= MAX_CONSECUTIVE_FAILURES:
+            # Stop making new games. The match is left `aborted` with a reason
+            # an operator can read, rather than spinning.
+            cur.execute(
+                "UPDATE matches SET status='aborted', finished_at=?,"
+                " end_reason='repeated_failure'"
+                " WHERE id=? AND status='running'",
+                (now, match_id),
+            )
+            continue
         _start_one(cur, match_id=match_id, user_id=user_id,
                    problem_id=problem_id, now=now, rng=rng)
+
+
+def _failure_streak(cur, match_id: int) -> int:
+    """How many of this match's most recent finished games had no verdict.
+
+    A failed evaluation leaves `outcome` NULL, so "no verdict" is exactly
+    "failed, and nobody won or lost". Counted from the newest backwards, so a
+    match that fails, wins, fails is not in a streak.
+    """
+    cur.execute(
+        "SELECT v.outcome FROM versus_records v"
+        " JOIN records r ON r.id = v.record_id"
+        " WHERE v.match_id = ? AND r.state = 'finished'"
+        " ORDER BY v.record_id DESC",
+        (match_id,),
+    )
+    streak = 0
+    for (outcome,) in cur.fetchall():
+        if outcome is not None:
+            break
+        streak += 1
+    return streak
 
 
 def _start_one(cur, *, match_id, user_id, problem_id, now, rng) -> None:

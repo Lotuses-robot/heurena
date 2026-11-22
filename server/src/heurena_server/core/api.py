@@ -163,18 +163,60 @@ def get_problem(cur, *, problem_id: str, now: str, is_ended=None) -> dict:
 
 
 def get_resources(cur, *, problem_id: str) -> dict:
+    """The resource files' names and sizes. **Not their content.**
+
+    Clicking a file in the UI is what fetches it, from
+    `get_resource` below. Splitting them keeps this response small whatever
+    the pack contains, and means a client lists a file it never opens without
+    paying for its bytes.
+
+    The judge and the statement are not resources even though they sit in the
+    same directory: `meta.json` names what is shared, and that is the list.
+    """
+    pack = _pack_of(cur, problem_id)
+    media = pack.files()
+    return {
+        "files": [
+            {"name": name, "sizeBytes": len(media[name].encode("utf-8"))}
+            for name in pack.resources if name in media
+        ]
+    }
+
+
+def get_resource(cur, *, problem_id: str, name: str) -> dict:
+    """One resource file, with its content.
+
+    **The name is checked against the pack's declared resources**, not joined
+    onto a path. That is what keeps `judge.py` -- which lives in the same
+    directory -- unreachable through this endpoint, and what makes traversal
+    attempts a plain 404 instead of a filesystem question.
+    """
+    pack = _pack_of(cur, problem_id)
+    if name not in pack.resources:
+        raise ApiError(404, "resource_not_found", "没有这个资源文件")
+
+    media = pack.files()
+    if name not in media:
+        # Declared in meta.json but absent on disk. Startup would have
+        # refused this pack; reaching here means the file disappeared after.
+        raise ApiError(404, "resource_not_found", "资源文件不存在")
+
+    content = media[name]
+    return {
+        "name": name,
+        "content": content,
+        "sizeBytes": len(content.encode("utf-8")),
+    }
+
+
+def _pack_of(cur, problem_id: str) -> packs.Pack:
     cur.execute("SELECT 1 FROM problems WHERE id=?", (problem_id,))
     if cur.fetchone() is None:
         raise ApiError(404, "problem_not_found", "题目不存在")
     try:
-        pack = packs.load_pack(f"{_problems_dir}/{problem_id}")
-        media = pack.files()
+        return packs.load_pack(f"{_problems_dir}/{problem_id}")
     except packs.LoadError as exc:
         raise ApiError(500, "internal_error", f"题目文件不可读: {exc}") from exc
-    return {
-        "files": [{"name": name, "content": media[name]} for name in pack.resources
-                  if name in media]
-    }
 
 
 def _status(cur, problem_id: str, starts_at: str, now: str,

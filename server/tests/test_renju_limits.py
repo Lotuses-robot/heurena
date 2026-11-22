@@ -129,6 +129,37 @@ class TestKilledPlayersAreFrozen(unittest.TestCase):
         self.assertEqual(outcome["result"], "a_violation", outcome)
         self.assertEqual(outcome["reason"], "crashed")
 
+    def test_a_died_player_is_a_violation_even_when_the_status_reads_killed(self):
+        """The verdict must not depend on a race in the sandbox.
+
+        When a player dies and the judge kills the other one moments later,
+        unisolate records whichever reason arrived first. Measured: `kill()`
+        0 ms after the child died gives `killed`; 50 ms later gives
+        `nonzero_exit`. Same submission, different verdict -- so `died` has to
+        be enough on its own.
+
+        A player the judge killed because the game was over never reaches this
+        path: by then nobody is waiting for an answer.
+        """
+        a = DeadPlayer("eof", status="killed")
+        b = DeadPlayer("eof", status="killed")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        outcome["players"] = {"a": judge._player_facts(a),
+                              "b": judge._player_facts(b)}
+        judge._refine(outcome)
+        self.assertEqual(outcome["result"], "a_violation", outcome)
+        self.assertEqual(outcome["violator"], "a")
+        self.assertEqual(outcome["reason"], "unresponsive")
+
+    def test_a_died_player_with_no_facts_at_all_is_still_a_violation(self):
+        """`_player_facts` can fail; the verdict must survive that."""
+        a = DeadPlayer("eof")
+        b = DeadPlayer("eof")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        outcome["players"] = {}          # collection failed entirely
+        judge._refine(outcome)
+        self.assertEqual(outcome["result"], "a_violation", outcome)
+
     def test_the_verdict_names_the_side_that_broke(self):
         a = DeadPlayer("eof", status="nonzero_exit")
         b = DeadPlayer("child_gone")

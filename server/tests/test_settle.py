@@ -225,13 +225,17 @@ class TestMatchCompletion(VersusCase):
         self.assertEqual(self.match_status(), "finished")
 
     def test_a_voided_game_does_not_count(self):
-        # L26: play until ten *effective* games. The violation has to be the
-        # opponent's, or the match being counted would be the one that gets
-        # aborted and there would be nothing left to check.
-        #
-        # Bob is frozen by his own violation, so a third opponent is needed or
-        # the pool is empty and the match blocks (the L20 case, tested
-        # separately).
+        """L26: play until ten *effective* games.
+
+        The violation here is the opponent's, so the match (Alice's) keeps
+        running and draws a replacement. A voided game counts toward neither
+        the target nor anything else, so after one win and one void there is
+        still only one effective game.
+
+        Carol is needed because Bob is frozen by his own violation, and without
+        a third player the pool would be empty -- the L20 case, tested
+        separately.
+        """
         carol = self._extra_player("carol")
         self.cur.execute("UPDATE matches SET games_target=2 WHERE id=?", (self.match,))
         self.tick()
@@ -240,16 +244,18 @@ class TestMatchCompletion(VersusCase):
         self.finish_current("b_violation")
         self.tick()
         self.assertEqual(
-            self.match_status(), "running", "only one effective game so far"
-        )
+            self.match_status(), "running", "only one effective game so far")
         self.finish_current("a_win")
         self.tick()
         self.assertEqual(self.match_status(), "finished")
 
     def test_an_emptied_pool_leaves_the_match_running(self):
-        # After Bob is frozen there is nobody left to pair with. The match stays
-        # running and holds the gate; L20 says that is a manual problem, not
-        # something to resolve by ending the match early.
+        """After the opponent is frozen there may be nobody left to draw.
+
+        The match keeps running and holds the gate. L20: that is a management
+        problem, not something to resolve by ending the match early -- the
+        owner has done nothing wrong.
+        """
         self.tick()
         self.finish_current("a_win")
         self.tick()
@@ -316,23 +322,62 @@ class TestViolation(VersusCase):
         self.assertEqual(self.match_status(), "aborted")
 
     def test_the_opponents_match_keeps_running(self):
-        # L26: the opponent keeps drawing. Alice's match is the one being
-        # played here; Bob has one of his own, and it must be untouched.
+        """L26: the opponent draws a replacement and keeps going.
+
+        The game belongs to Alice's match and Alice violated, so *her* match
+        stops. Bob was only drawn in; his own match is none of this.
+        """
         bobs_match = self._match(self.bob)
         self.play("a_violation")
         self.assertEqual(self.match_status(), "aborted")
         self.assertEqual(self.match_status(bobs_match), "running")
 
-    def test_b_violating_aborts_bobs_match_not_the_ongoing_one(self):
-        # The trap this whole rule exists to avoid: the game belongs to Alice's
-        # match, but Bob is the one who broke the rules. Alice's match must not
-        # be touched.
+    def test_the_opponents_rating_is_untouched(self):
+        """L24: a void settles nothing. Both sides keep their rating."""
+        self.play("a_violation")
+        self.assertEqual(self.rating(self.alice), 1500)
+        self.assertEqual(self.rating(self.bob), 1500)
+
+    def test_b_violating_stops_bobs_match_and_leaves_the_game_running(self):
+        """The trap L26 exists for.
+
+        The game belongs to Alice's match, but Bob is the one who broke the
+        rules. Alice has done nothing wrong: her match keeps running (it will
+        draw a replacement). Bob's own match stops, because he has just been
+        removed from the pool.
+        """
         bobs_match = self._match(self.bob)
         self.play("b_violation")
         self.assertEqual(self.match_status(), "running")
         self.assertEqual(self.match_status(bobs_match), "aborted")
         self.assertEqual(self.rating(self.alice), 1500)
         self.assertEqual(self.rating(self.bob), 1500)
+
+    def test_a_queued_match_on_another_problem_is_not_touched(self):
+        """Freezing is per problem (L22); aborting must be too."""
+        self.cur.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " fingerprint,loaded_at)"
+            " VALUES ('other','O','versus','s.md','j.py',?,?,60000,512,'fp',?)",
+            (iso(-86400), iso(86400), NOW))
+        # Carol has no match on gomoku, so the unique index allows this one.
+        self.cur.execute(
+            "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
+            ("carol", "x", NOW))
+        carol = self.cur.lastrowid
+        self.cur.execute(
+            "INSERT INTO submissions (user_id,problem_id,code,submitted_at)"
+            " VALUES (?,?,?,?)", (carol, "other", "code", NOW))
+        self.cur.execute(
+            "INSERT INTO ratings (user_id,problem_id,value,updated_at)"
+            " VALUES (?,?,1500,?)", (carol, "other", NOW))
+        self.cur.execute(
+            "INSERT INTO matches (user_id,problem_id,status,queued_at,games_target)"
+            " VALUES (?,?,'queued',?,10)", (carol, "other", NOW))
+        other = self.cur.lastrowid
+        self.play("a_violation")
+        self.assertEqual(self.match_status(other), "queued")
 
     def test_freezing_is_per_problem(self):
         self.cur.execute(

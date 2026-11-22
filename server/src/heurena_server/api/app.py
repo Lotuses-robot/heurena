@@ -277,6 +277,13 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         with db.transaction(app.state.conn) as cur:
             return core_api.get_resources(cur, problem_id=problem_id)
 
+    @app.get("/api/problems/{problem_id}/resources/{name}")
+    async def problem_resource(problem_id: str, name: str, request: Request):
+        require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return core_api.get_resource(
+                cur, problem_id=problem_id, name=name)
+
     # ── versus: submissions and matches ──────────────────────────────────────
 
     @app.get("/api/problems/{problem_id}/submission")

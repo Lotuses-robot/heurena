@@ -118,6 +118,57 @@ class TestWin(unittest.TestCase):
 
 
 class TestForfeits(unittest.TestCase):
+    def test_a_side_that_crashes_on_startup_loses(self):
+        """A program that does not parse dies before reading a single line.
+
+        The very first `write` raises, because the process exited during
+        import. This used to escape `play` as an uncaught Violation, crash the
+        judge, and be reported as `judge_crashed` -- which the platform cannot
+        settle, so it created a replacement game and looped. Observed: 244
+        failed records in one match, one per second.
+
+        A dead player is a loss for that player, not a judge failure.
+        """
+        class DeadOnWrite:
+            """Started, then gone -- what a syntax error looks like."""
+
+            def __init__(self):
+                self.written = []
+                self.killed = False
+
+            def write(self, text):
+                raise rpc_client.Violation("p", "child_gone")
+
+            def read_line(self, max_bytes=64):
+                return None
+
+            def kill(self):
+                self.killed = True
+
+            def wait(self):
+                return {"status": "nonzero_exit", "exitCode": 1,
+                        "signal": None, "cpuMs": 1.0, "wallMs": 1.0,
+                        "memPeakKb": 100, "reason": "", "stderrTail": ""}
+
+        alive = FakePlayer(*["move 5 5"] * 5)
+        outcome = judge.play({"a": DeadOnWrite(), "b": alive}, "a", "seed")
+
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertEqual(outcome["loser"], "a")
+        self.assertEqual(outcome["reason"], "forfeit:died")
+        self.assertIn("died before the first move", outcome["detail"])
+
+    def test_the_same_when_the_dead_side_is_white(self):
+        class DeadOnWrite(FakePlayer):
+            def write(self, text):
+                raise rpc_client.Violation("p", "child_gone")
+
+        alive = FakePlayer(*["move 5 5"] * 5)
+        # b is black, so white (a) is written second -- and `a` is dead.
+        outcome = judge.play({"a": DeadOnWrite(), "b": alive}, "b", "seed")
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertEqual(outcome["loser"], "a")
+
     def test_a_side_that_closes_its_output_loses(self):
         outcome = played(black="a", a=[], b=["move 5 5"])
         self.assertEqual(outcome["result"], "b_win")

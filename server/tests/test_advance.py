@@ -129,6 +129,65 @@ class TestStartingGames(VersusCase):
         advance.run(self.cur, now=NOW, gate=1)
         self.assertEqual(len(self.records_of(m)), 1)
 
+    def _fail_games(self, match_id, count):
+        """Finish `count` games with no verdict, as a failed evaluation does."""
+        for _ in range(count):
+            advance.run(self.cur, now=NOW, gate=1)
+            record_id = self.records_of(match_id)[-1][0]
+            self.cur.execute(
+                "UPDATE records SET state='finished' WHERE id=?", (record_id,))
+            # No outcome written: that is what `_failed` leaves behind.
+
+    def test_a_match_stops_after_repeated_failures(self):
+        """A game with no verdict does not count toward the target.
+
+        Without a ceiling, a submission that cannot run makes the scheduler
+        create a replacement once a second, forever: the match never reaches
+        ten effective games because none of them produced a result. Observed
+        in practice at 244 records in one match.
+        """
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        self._fail_games(m, 3)
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "aborted")
+        cur = self.cur.execute(
+            "SELECT end_reason FROM matches WHERE id=?", (m,))
+        self.assertEqual(cur.fetchone()[0], "repeated_failure")
+
+    def test_it_stops_creating_records_too(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        self._fail_games(m, 3)
+        for _ in range(5):
+            advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(len(self.records_of(m)), 3,
+                         "no replacement after the ceiling")
+
+    def test_a_win_resets_the_streak(self):
+        """Consecutive, not total. One success means the code can run."""
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        self._fail_games(m, 2)
+        advance.run(self.cur, now=NOW, gate=1)
+        record_id = self.records_of(m)[-1][0]
+        self.cur.execute("UPDATE records SET state='finished' WHERE id=?",
+                         (record_id,))
+        self.cur.execute(
+            "UPDATE versus_records SET outcome=? WHERE record_id=?",
+            ('{"result":"a_win"}', record_id))
+        self._fail_games(m, 2)
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "running",
+                         "two failures after a win is not a streak of four")
+
+    def test_a_fresh_match_is_not_affected(self):
+        alice, bob = self.user("alice"), self.user("bob")
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        self.assertEqual(self.status_of(m), "running")
+        self.assertEqual(len(self.records_of(m)), 1)
+
     def test_only_one_game_in_flight(self):
         alice, bob = self.user("alice"), self.user("bob")
         m = self.match(alice, status="running")
