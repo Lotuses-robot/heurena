@@ -99,30 +99,23 @@ MAX_LINE_BYTES = 64
 #: whole outcome at 1 MB and two players share it.
 STDERR_IN_OUTCOME = 2_000
 
-#: How `Facts.status` reads as a reason, and whether it is a loss or a
-#: platform violation.
+#: How a post-mortem status reads in the outcome's `reason`.
 #:
-#: **A loss** is a game result: the player's code ran and did not win.
-#: **A violation** settles as `a_violation` / `b_violation`, which freezes the
-#: submission and aborts that player's match (L22/L25).
+#: This is a **description**, not a verdict: whether the loss is a violation
+#: is decided by `_refine` from the fact that the player stopped answering,
+#: not from the status. The status only says which way it stopped, which is
+#: what a person reads afterwards.
 #:
-#: The split is "did their program work?":
-#:
-#:   cpu / memory / crash   their program ran but was unfit -- a violation
-#:   wall                   it stopped responding entirely -- a violation
-#:   illegal move, pass     the game went against them -- a loss
-#:
-#: Something that never finishes, or dies, or produces unparseable output is
-#: not a bad player; it is a broken program, and the contest is better off
-#: with it out of the pool until it is fixed.
+#: `killed` and `ok` are absent on purpose. `killed` means the judge ended the
+#: process (it kills both sides when the game is over), and `ok` means it
+#: exited cleanly -- neither describes a death during play.
 DEATHS = {
-    # status            reason            violation?
-    "cpu_exceeded":     ("limit:cpu",     True),
-    "mem_exceeded":     ("limit:memory",  True),
-    "wall_exceeded":    ("limit:wall",    True),
-    "nonzero_exit":     ("crashed",       True),
-    "signaled":         ("crashed",       True),
-    "internal_error":   ("crashed",       True),
+    "cpu_exceeded":   "limit:cpu",
+    "mem_exceeded":   "limit:memory",
+    "wall_exceeded":  "limit:wall",
+    "nonzero_exit":   "crashed",
+    "signaled":       "crashed",
+    "internal_error": "crashed",
 }
 
 #: Protocol failures that `play` detects itself, without needing the facts.
@@ -213,9 +206,6 @@ def play(handles, black, seed):
     history = []            # [[r, c], ...] in play order
     per_side = {side: {"moves": 0} for side in ("a", "b")}
 
-    handles[black].write(f"start black {seed}\n")
-    handles[white].write(f"start white {seed}\n")
-
     last = {"a": (-1, -1), "b": (-1, -1)}
     current = black
 
@@ -241,6 +231,29 @@ def play(handles, black, seed):
         # something gets the chance; `_finish_sides` then ends them.
         _notify(handles, result)
         return collected
+
+    # The opening writes can fail, and that failure means something specific:
+    # a player that died before it read a single line. A program with a syntax
+    # error is exactly this -- the process exits during import, and the write
+    # raises `child_gone`.
+    #
+    # This was a real bug: the writes sat outside the loop, so the Violation
+    # escaped `play` entirely, crashed the judge, and the sandbox reported
+    # `judge_crashed` for every game. The platform then had no verdict to
+    # settle, created a replacement game, and looped -- 244 failed records in
+    # one match before anyone noticed. A dead player is a **loss for that
+    # player**, not a judge failure.
+    for side in (black, white):
+        try:
+            handles[side].write(
+                f"start {'black' if side == black else 'white'} {seed}\n")
+        except Violation as exc:
+            return outcome(
+                f"{_winner(_loser(side))}_win",
+                "forfeit:died",
+                extra={"winner": _loser(side), "loser": side,
+                       "detail": f"{side} died before the first move: "
+                                 f"{exc.kind}"})
 
     while True:
         other = "b" if current == "a" else "a"
@@ -373,23 +386,27 @@ def _finish_sides(handles):
 def _refine(outcome):
     """Turn a defeat into the right *kind* of defeat, now that facts are in.
 
-    `play` reports `forfeit:died` for a process that stopped answering -- it
-    only knows the socket went quiet, because the reason lives in the
-    sandbox's post-mortem. This function reads that post-mortem and decides:
+    `play` reports `forfeit:died` when a player's socket goes quiet, and
+    `forfeit:unreadable` when it prints something the protocol does not allow.
+    Both mean the program could not play the game.
 
-    * **A platform violation** (`a_violation` / `b_violation`) when the
-      program was unfit: out of CPU, out of memory, hung, crashed, or printed
-      something the protocol does not allow. Settling one freezes the
-      submission and aborts that player's match (L22/L25), so they have to
-      submit again before they can play -- which is right for a program that
-      does not work.
+    **A program that cannot play is a violation, and that decision does not
+    depend on the post-mortem.** It used to: the facts were consulted for a
+    status, and only `nonzero_exit` / `cpu_exceeded` / and friends counted.
+    That made the verdict a coin flip, because the judge kills both processes
+    when the game ends -- and if the kill lands before unisolate has reaped the
+    already-dead process, the status reads `killed` instead of `nonzero_exit`.
 
-    * **An ordinary loss** when the program worked and the *game* went
-      against them: an illegal move, a pass on a non-full board, or simply a
-      better opponent.
+    Measured: `kill()` at 0 ms after the child died gives `killed`; at 50 ms
+    it gives `nonzero_exit`. Same submission, different verdict.
 
-    A violation always names one side, and the platform reads that side from
-    the verdict. The outcome keeps `loser` and `reason` for the record.
+    `died` is evidence enough on its own: the judge was waiting for an answer
+    and the process could not give one. It is not raised when the judge
+    itself ends the game, because by then nobody is waiting.
+
+    The facts still go into the outcome -- `deathStatus` and the per-side
+    block -- so a person can see *why* it died. They just do not decide the
+    verdict.
     """
     loser = outcome.get("loser")
     if loser is None:
@@ -397,8 +414,6 @@ def _refine(outcome):
 
     verdict = outcome.get("reason", "")
 
-    # `play` already caught a protocol failure -- the line was unreadable, so
-    # no facts are needed to know the program is broken.
     if verdict == "forfeit:unreadable":
         _blame(outcome, loser, "protocol:unreadable")
         return
@@ -408,18 +423,13 @@ def _refine(outcome):
 
     facts = outcome.get("players", {}).get(loser, {})
     status = facts.get("status")
-    entry = DEATHS.get(status)
-    if entry is None:
-        # "killed" (the judge ended it) or "ok" (it exited cleanly, having
-        # closed its output). Neither says the program is broken, so the loss
-        # `play` reported stands.
-        return
-
-    reason, is_violation = entry
-    outcome["reason"] = reason
-    outcome["deathStatus"] = status
-    if is_violation:
-        _blame(outcome, loser, reason)
+    if status is not None:
+        outcome["deathStatus"] = status
+    # Name the specific cause when the facts have one; `crashed` reads better
+    # than a generic word, and a player debugging their submission deserves
+    # to know it was the CPU limit and not a segfault.
+    reason = DEATHS.get(status, "unresponsive")
+    _blame(outcome, loser, reason)
 
 
 def _blame(outcome, side, reason):
@@ -442,15 +452,21 @@ def main():
     files = {side: open(f"player_{side}.py", encoding="utf-8").read()
              for side in ("a", "b")}
 
-    # A crash while spawning is the sandbox's failure, not a player's: let it
-    # propagate so the evaluation is reported as failed rather than settled
-    # against someone who never got to play.
-    handles = {
-        side: box.spawn(name=side, files={"main.py": files[side]},
-                        command=["python3", "-u", "-I", "main.py"],
-                        limits=LIMITS)
-        for side in ("a", "b")
-    }
+    # Spawning starts the interpreter; it does not run the player's code yet.
+    # So a failure here is the sandbox's -- no free uid, cgroup trouble -- not
+    # the player's, and letting it propagate is right: the evaluation is
+    # reported as failed and retried, rather than settled against someone who
+    # never got to play.
+    #
+    # A player whose code does not even parse gets *past* this point: the
+    # process starts, dies during import, and the first write to it raises.
+    # That case is handled in `play`, and it is a loss for that player.
+    handles = {}
+    for side in ("a", "b"):
+        handles[side] = box.spawn(
+            name=side, files={"main.py": files[side]},
+            command=["python3", "-u", "-I", "main.py"],
+            limits=LIMITS)
 
     outcome = play(handles, black, seed)
 
