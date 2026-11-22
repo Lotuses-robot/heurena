@@ -1014,11 +1014,17 @@ WHERE status = 'queued'
 ### 榜单（进行中 / 已结束）
 
 ```sql
--- 进行中：实时 ratings，只含打过有效局的人
+-- 进行中：实时 ratings，只含打过有效局、且此刻没被冻结的人
 SELECT u.username, r.value
 FROM ratings r
 JOIN users u ON u.id = r.user_id
 WHERE r.problem_id = :problem
+  AND NOT EXISTS (                      -- L46：被冻结的人不在榜上
+    SELECT 1 FROM submissions s
+     WHERE s.user_id = r.user_id
+       AND s.problem_id = r.problem_id
+       AND s.is_active = 1
+       AND s.frozen_at IS NOT NULL)
   AND EXISTS (
     SELECT 1 FROM versus_records v JOIN records rec ON rec.id = v.record_id
      WHERE (v.player_a = r.user_id OR v.player_b = r.user_id)
@@ -1039,7 +1045,7 @@ ORDER BY s.rank;
 
 **只列出至少打过一局有效局的人**（已定）。`EXISTS` 子查询实现这个过滤。
 
-**快照也只含打过的人**——生成快照的 SQL 要带同样的过滤：
+**快照也只含打过、且当时没被冻结的人**——生成快照的 SQL 要带同样的两条过滤：
 
 ```sql
 INSERT INTO rating_snapshots (problem_id, user_id, rating, rank, frozen_at)
@@ -1048,8 +1054,17 @@ SELECT :problem_id, r.user_id, r.value,
        :now
   FROM ratings r
  WHERE r.problem_id = :problem_id
+   AND NOT EXISTS (被冻结条件，同实时榜)
    AND EXISTS (有效局条件，同上);
 ```
+
+两条过滤必须和实时榜逐字一致，原因和下面那段一样：不一致就会在结束那一刻跳变。代码里它们共用一个函数（`versus/rules/membership.py` 的 `not_frozen_sql`），测试 `test_the_frozen_ladder_matches_the_live_ladder` 守着这个等式。
+
+**快照里的冻结是照相，不是视图**（L46）。结束那一刻正被冻结的人不在快照里；之后重新提交、解冻，不会把他补进去；之后有人被冻结，也不会把已在快照里的人拿掉。
+
+**零行快照检测不出来。** 「题目已结束」的判定是「`rating_snapshots` 里有没有这题的行」（L14）。如果结束瞬间所有上榜的人都被冻结，INSERT 写入零行，下一秒后台任务还会重试，题目一直读作 `ongoing`，直到有人重新提交。可见榜单两种情况下都为空，差别只有 `status`。要彻底修得加一个独立标记（新表或 `problems` 新列），而本项目没有迁移机制——记为接受的限制。
+
+**实时榜另有一个接口**（L47）：`GET /api/problems/{id}/ladder/live` 永远返回实时榜，`/ladder` 仍在结束后返回快照。两个接口共用同一套成员规则，只是一个读 `ratings`、一个读 `rating_snapshots`。
 
 **「打过」看的是 `versus_records.player_a / player_b`，不是 `matches.user_id`。** 这两者不是一回事：`matches.user_id` 是**发起这一局 match 的人**，而一局里的另一方只是被抽中的对手。一个从没排过队、但被反复抽中打满全场的人，在 `versus_records` 里每一局都有他，在 `matches` 里却一行都没有。
 

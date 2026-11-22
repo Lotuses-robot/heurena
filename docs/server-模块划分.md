@@ -44,7 +44,7 @@ src/heurena_server/
 │
 ├── versus/
 │   ├── schema.sql        submissions / matches / versus_records / ratings / rating_snapshots
-│   ├── rules/            elo / matchmaking / outcomes（纯函数，已实现，32 测试）
+│   ├── rules/            elo / matchmaking / outcomes / membership（纯函数与 SQL 片段）
 │   ├── advance.py        排队、抽对手、建 record、冻结快照
 │   ├── settle.py         一个有效结果 → 评分、违规、冻结、推进 match
 │   └── api.py            submission / match / ladder / games

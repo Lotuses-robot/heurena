@@ -577,19 +577,32 @@ and can be drawn as an opponent by someone else.
 }
 ```
 
-| Field | Notes |
-|---|---|
-| `status` | `upcoming` always returns an empty list; `ongoing` is the live table; `ended` is the frozen snapshot. |
-| `gamesPlayed` | **Effective** games (finished, not voided). |
-| `me` | `null` when anonymous, or when I am not on the ladder. |
+| Field         | Notes                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------- |
+| `status`      | `upcoming` always returns an empty list; `ongoing` is the live table; `ended` is the frozen snapshot. |
+| `gamesPlayed` | **Effective** games (finished, not voided). Absent on rows from a frozen snapshot (see below).        |
+| `me`          | `null` when anonymous, or when I am not on the ladder.                                                |
 
 **Who appears**: only people who have played at least one effective game on
-this problem. A rating of 1500 means "never played", and showing that as a rank
-would fill the ladder with people who are not playing.
+this problem **and are not frozen right now**. A rating of 1500 means "never
+played", and showing that as a rank would fill the ladder with people who are
+not playing.
+
+**A frozen player is off the ladder** (L46). Frozen means the *active*
+submission carries `frozen_at`; resubmitting creates a fresh active row, which
+puts the player straight back. So the table flickers as players are penalised
+and recover — accepted. Freezing someone who played does not move anyone
+else's rating; their games were already scored.
 
 **When `ended`**, the ratings come from the frozen snapshot, not from the live
 table — the live table keeps moving after the problem is over. The snapshot is
-taken when `endsAt` passes and is authoritative from then on.
+taken when `endsAt` passes and is authoritative from then on. It photographs
+the ladder **as it stood at that instant**: a player frozen at the end is not
+in it, and freezing someone afterwards does not remove them from it.
+
+**A frozen snapshot carries no `gamesPlayed`.** The snapshot table stores
+rating and rank only. A client rendering both states should treat the field as
+optional.
 
 Not paginated. The pool is small by design.
 
@@ -598,6 +611,23 @@ Not paginated. The pool is small by design.
 | Status | `code` | When |
 |---|---|---|
 | 404 | `problem_not_found` | No such problem |
+
+---
+
+### GET `/api/problems/{id}/ladder/live`
+
+**optional** · The same ranking, always recomputed from the live table.
+
+Same response shape, same `status`, same membership rules — the only
+difference is where the rows come from: `ratings` right now, snapshot or not
+(L47). After a problem ends this is "what the standings would be if they were
+computed now".
+
+The intended use is a page that shows both: `/ladder` is the result, this is
+the pulse. Before an end the two answers are identical, so a client can call
+either without branching.
+
+**Errors**: same as `/ladder`.
 
 ### GET `/api/problems/{id}/games`
 
