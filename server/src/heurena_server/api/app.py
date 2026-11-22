@@ -279,10 +279,26 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     @app.get("/api/problems/{problem_id}/resources/{name}")
     async def problem_resource(problem_id: str, name: str, request: Request):
+        """One resource file, as the file itself.
+
+        Raw bytes with a content type from the extension, not a JSON envelope.
+        A client showing a template in an editor, or letting someone download
+        it, then has nothing to unwrap; and a resource that is not valid UTF-8
+        survives, which it would not inside a JSON string.
+
+        The name is validated by `core_api.get_resource` against the pack's
+        declared list, so this cannot read the judge or escape the directory.
+        Every failure is still the usual JSON error envelope.
+        """
         require_user(request)
         with db.transaction(app.state.conn) as cur:
-            return core_api.get_resource(
+            resource = core_api.get_resource(
                 cur, problem_id=problem_id, name=name)
+        return Response(
+            content=resource["content"],
+            media_type=_media_type(name),
+            headers={"Content-Disposition": f'inline; filename="{name}"'},
+        )
 
     # ── versus: submissions and matches ──────────────────────────────────────
 
@@ -537,6 +553,42 @@ class DateHeaderMiddleware:
             await send(message)
 
         await self.app(scope, receive, emit)
+
+
+#: Content types for the file extensions a problem pack is likely to hold.
+#: Deliberately a short explicit table rather than `mimetypes.guess_type`:
+#: that one consults the host's registry and can answer differently on two
+#: machines, which would make the same API behave differently per deployment.
+_RESOURCE_TYPES = {
+    ".py": "text/x-python; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".c": "text/x-c; charset=utf-8",
+    ".cpp": "text/x-c++; charset=utf-8",
+    ".rs": "text/x-rust; charset=utf-8",
+    ".java": "text/x-java; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".h": "text/x-c; charset=utf-8",
+    ".ino": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+}
+
+_DEFAULT_RESOURCE_TYPE = "text/plain; charset=utf-8"
+
+
+def _media_type(name: str) -> str:
+    """What to label a resource file with, from its extension.
+
+    `text/plain` for anything unrecognised, never `application/octet-stream`:
+    every resource in a pack is source or data a person is meant to read, and
+    a browser that gets `text/plain` displays it instead of offering a
+    download.
+    """
+    import os
+
+    return _RESOURCE_TYPES.get(os.path.splitext(name)[1].lower(),
+                               _DEFAULT_RESOURCE_TYPE)
 
 
 def _http_date(moment: str) -> str:

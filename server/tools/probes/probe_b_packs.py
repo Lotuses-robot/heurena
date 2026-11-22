@@ -79,13 +79,18 @@ def run(workdir, port, packs_dir):
               str(payload["files"][0]))
 
         print("2b. one file at a time")
-        status, one, _, _ = client.call(
+        status, one, _, headers = client.call(
             "GET", "/api/problems/good/resources/template.py", cookie=cookie)
-        check("fetching a resource is 200", status == 200, str(one))
-        check("with its content",
-              "read_line" in one.get("content", "") or
-              "五子棋" in one.get("content", ""),
+        check("fetching a resource is 200", status == 200, str(one)[:80])
+        # The response is the file, not a JSON envelope. `client.call` leaves a
+        # non-JSON body as a string, which is what a browser would show too.
+        check("the body is the file itself", isinstance(one, str), type(one))
+        check("with the template's content",
+              "read_line" in (one or "") or "五子棋" in (one or ""),
               str(one)[:80])
+        check("labelled as python",
+              headers["content-type"].startswith("text/x-python"),
+              headers["content-type"])
 
         status, _, _, _ = client.call(
             "GET", "/api/problems/good/resources/judge.py", cookie=cookie)

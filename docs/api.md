@@ -326,24 +326,32 @@ A problem with no resources returns `{"files": []}`, not `404`.
 
 ### GET `/api/problems/{id}/resources/{name}`
 
-**login** · One resource file, with its content.
+**login** · One resource file, **as the file itself**.
 
-**200**
+**200** — the raw bytes, with a content type from the extension:
 
-```json
-{
-  "name": "template.py",
-  "content": "#!/usr/bin/env python3\n\"\"\"A minimal renju player…",
-  "sizeBytes": 2046
-}
+```
+Content-Type: text/x-python; charset=utf-8
+Content-Disposition: inline; filename="template.py"
+
+#!/usr/bin/env python3
+"""A minimal renju player…
 ```
 
-`name` must be one of the names from the list above. The name is checked
-against the pack's declared resources, not joined onto a path — so `judge.py`,
-which sits in the same directory, cannot be reached through this endpoint, and
-a traversal attempt is an ordinary `404`.
+Not a JSON envelope. A client showing a template in an editor, or offering a
+download, has nothing to unwrap; and a resource that is not valid UTF-8
+survives, which it would not inside a JSON string.
 
-**Errors**
+Content types by extension: `.py` → `text/x-python`, `.md` → `text/markdown`,
+`.c` / `.cpp` / `.java` / `.rs` / `.js` → the obvious one, everything else →
+`text/plain`. All carry `charset=utf-8`.
+
+`name` must be one of the names from the list above. It is checked against the
+pack's declared resources, not joined onto a path — so `judge.py`, which sits
+in the same directory, cannot be reached through this endpoint, and a
+traversal attempt is an ordinary `404`.
+
+**Errors** — these are JSON again, with the standard envelope:
 
 | Status | `code` | When |
 |---|---|---|
