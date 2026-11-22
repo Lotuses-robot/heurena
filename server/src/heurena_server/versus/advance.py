@@ -20,7 +20,7 @@ import json
 import secrets
 
 from heurena_server.dispatch import record as records
-from heurena_server.versus.rules import matchmaking, outcomes
+from heurena_server.versus.rules import matchmaking, membership, outcomes
 
 PLAYERS = 2
 
@@ -307,16 +307,22 @@ def _freeze_ended_problems(cur, *, now: str) -> None:
     """Copy the ladder for every problem whose end time has passed.
 
     Membership is "played an effective game on this problem", read off
-    `versus_records`' two side columns -- the same rule `store.ladder` uses for
-    the live ladder. It must be the same rule: the snapshot is what the
-    standings become at the end (L14), so any disagreement between the two
-    makes the ladder jump at the one moment it is the final answer.
+    `versus_records`' two side columns -- the same rule `store.live_ladder`
+    uses. It must be the same rule: the snapshot is what the standings become
+    at the end (L14), so any disagreement between the two makes the ladder
+    jump at the one moment it is the final answer.
 
     An earlier version asked "did this user own a match on this problem",
     which is a different question: a player who never queued but was drawn
     into someone else's match played every game and was still dropped. Probe E
     found it against a live server; the test is
     `test_an_opponent_only_player_is_frozen`.
+
+    **A frozen player is not copied** (L46). The snapshot is a photograph of
+    the moment the problem ended, and at that moment a frozen player is not on
+    the ladder. Whatever happens to them afterwards -- a resubmission that
+    unfreezes, someone else being penalised a minute later -- does not touch
+    it. That asymmetry with the live ladder is the point of freezing.
     """
     cur.execute(
         "SELECT p.id FROM problems p WHERE p.ends_at < ?"
@@ -332,6 +338,7 @@ def _freeze_ended_problems(cur, *, now: str) -> None:
                    ?
               FROM ratings r
              WHERE r.problem_id = ?
+               AND {membership.not_frozen_sql()}
                AND EXISTS (
                  SELECT 1 FROM versus_records v
                    JOIN records rec ON rec.id = v.record_id

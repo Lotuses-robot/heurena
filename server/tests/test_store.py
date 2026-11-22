@@ -228,9 +228,10 @@ class TestLadder(StoreCase):
         self.assertEqual(rows[0]["username"], "a")
         self.assertEqual(rows[0]["rank"], 1)
 
-    def test_a_frozen_player_still_appears(self):
-        # They played; their history stands. Being frozen stops new games,
-        # not the record of the old ones.
+    def test_a_frozen_player_is_not_on_the_ladder(self):
+        # L46. This test used to assert the opposite ("being frozen stops new
+        # games, not the record of the old ones"). The decision changed: a
+        # frozen player is out until they resubmit, so the ladder flickers.
         a, b = self.user("a"), self.user("b")
         self.submitted(a)
         self.submitted(b)
@@ -240,7 +241,58 @@ class TestLadder(StoreCase):
             (NOW, a),
         )
         names = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku")]
-        self.assertIn("a", names)
+        self.assertNotIn("a", names)
+        self.assertIn("b", names)
+
+    def test_a_resubmission_puts_a_frozen_player_back(self):
+        # L22: resubmitting is the way back. The old row keeps `frozen_at`,
+        # so `ever_frozen` stays true -- the ladder must look at the active row.
+        a, b = self.user("a"), self.user("b")
+        self.submitted(a)
+        self.submitted(b)
+        self.game(a, b, verdict="a_win")
+        self.cur.execute(
+            "UPDATE submissions SET frozen_at=? WHERE user_id=? AND is_active=1",
+            (NOW, a),
+        )
+        self.assertNotIn(
+            "a", [r["username"] for r in store.ladder(self.cur, problem_id="gomoku")]
+        )
+        store.submit(self.cur, user_id=a, problem_id="gomoku",
+                     code="new code", now=NOW)
+        self.assertIn(
+            "a", [r["username"] for r in store.ladder(self.cur, problem_id="gomoku")]
+        )
+        active = store.active_submission(self.cur, user_id=a, problem_id="gomoku")
+        self.assertFalse(active["frozen"])
+        self.assertTrue(active["ever_frozen"])
+
+    def test_everyone_frozen_is_an_empty_ladder(self):
+        a, b = self.user("a"), self.user("b")
+        self.submitted(a)
+        self.submitted(b)
+        self.game(a, b, verdict="a_win")
+        self.cur.execute("UPDATE submissions SET frozen_at=?", (NOW,))
+        self.assertEqual(
+            store.ladder(self.cur, problem_id="gomoku"), []
+        )
+
+    def test_the_live_ladder_ignores_a_snapshot(self):
+        # L47: the live endpoint exists so a client can see the recomputed
+        # table after the problem ended. The snapshot does not hide it.
+        a, b = self.user("a"), self.user("b")
+        self.submitted(a)
+        self.submitted(b)
+        self.game(a, b, verdict="a_win")
+        self.cur.execute(
+            "INSERT INTO rating_snapshots (problem_id,user_id,rating,rank,frozen_at)"
+            " VALUES ('gomoku',?,1600,1,?)",
+            (a, NOW),
+        )
+        self.assertEqual([r["username"] for r in store.ladder(
+            self.cur, problem_id="gomoku")], ["a"])
+        live = store.live_ladder(self.cur, problem_id="gomoku")
+        self.assertEqual({r["username"] for r in live}, {"a", "b"})
 
     def test_a_snapshot_replaces_the_live_ladder_once_frozen(self):
         a, b = self.user("a"), self.user("b")

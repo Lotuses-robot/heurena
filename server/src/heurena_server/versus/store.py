@@ -13,7 +13,7 @@ get out of (no active code, or no rating and therefore no pool membership).
 
 from __future__ import annotations
 
-from heurena_server.versus.rules import outcomes
+from heurena_server.versus.rules import membership, outcomes
 
 INITIAL_RATING = 1500
 
@@ -83,31 +83,58 @@ def active_submission(cur, *, user_id: int, problem_id: str) -> dict | None:
 def ladder(cur, *, problem_id: str) -> list[dict]:
     """The ranking for one problem, frozen snapshot first.
 
-    Only players who have played an effective game appear: a rating of 1500
-    means either "never played" or "played badly and lost it all", and showing
-    the first as a rank would fill the ladder with people who are not playing.
-
     If a snapshot exists the problem has ended (L14) and the snapshot is
     authoritative -- the live ratings keep moving after that point, and showing
     them would mean the ladder changes after it was frozen.
+
+    A snapshot with **zero rows** cannot be detected this way: the existence
+    query and `is_ended` both ask `SELECT 1 ... LIMIT 1`, which cannot tell
+    "frozen with nobody on it" from "not frozen yet". If everyone on the
+    ladder was frozen when the end time passed (L46), the freeze writes
+    nothing, the problem keeps reading `ongoing`, and the tick retries every
+    second until somebody resubmits. Accepted: the visible ladder is empty
+    either way, and the alternative is a second marker that needs a schema
+    change this project has no migration for.
     """
     cur.execute(
         "SELECT 1 FROM rating_snapshots WHERE problem_id=? LIMIT 1", (problem_id,)
     )
-    frozen = cur.fetchone() is not None
+    if cur.fetchone() is not None:
+        return _frozen_ladder(cur, problem_id=problem_id)
+    return live_ladder(cur, problem_id=problem_id)
 
-    if frozen:
-        cur.execute(
-            "SELECT u.username, s.rating, s.rank FROM rating_snapshots s"
-            " JOIN users u ON u.id=s.user_id"
-            " WHERE s.problem_id=? ORDER BY s.rank",
-            (problem_id,),
-        )
-        return [
-            {"rank": rank, "username": name, "rating": rating}
-            for name, rating, rank in cur.fetchall()
-        ]
 
+def _frozen_ladder(cur, *, problem_id: str) -> list[dict]:
+    cur.execute(
+        "SELECT u.username, s.rating, s.rank FROM rating_snapshots s"
+        " JOIN users u ON u.id=s.user_id"
+        " WHERE s.problem_id=? ORDER BY s.rank",
+        (problem_id,),
+    )
+    return [
+        {"rank": rank, "username": name, "rating": rating}
+        for name, rating, rank in cur.fetchall()
+    ]
+
+
+def live_ladder(cur, *, problem_id: str) -> list[dict]:
+    """The ranking computed from `ratings` right now, frozen or not.
+
+    Two membership rules, and both are load-bearing:
+
+    * **A player must have finished an effective game.** A rating of 1500
+      means either "never played" or "played badly and lost it all", and
+      showing the first as a rank would fill the ladder with people who are
+      not playing.
+    * **A frozen player is not on it** (L46). The penalty is current state:
+      resubmitting clears it, so the table flickers as players are penalised
+      and recover. That is accepted -- the alternative was a final ladder that
+      disagrees with the live one at the only moment it matters.
+
+    The snapshot insert in `advance._freeze_ended_problems` uses the same two
+    rules (via `membership.not_frozen_sql`); the test
+    `test_the_frozen_ladder_matches_the_live_ladder` exists to keep them equal.
+    """
     cur.execute(
         f"""
         SELECT u.username, r.user_id, r.value,
@@ -120,6 +147,7 @@ def ladder(cur, *, problem_id: str) -> list[dict]:
                    AND {outcomes.effective_game_sql('v.verdict')})
           FROM ratings r JOIN users u ON u.id = r.user_id
          WHERE r.problem_id = ?
+           AND {membership.not_frozen_sql()}
            AND EXISTS (
              SELECT 1 FROM versus_records v
                JOIN records rec ON rec.id = v.record_id

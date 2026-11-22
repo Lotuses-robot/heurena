@@ -131,13 +131,49 @@ def delete_match(cur, *, user_id: int, problem_id: str, now: str) -> None:
 
 
 def ladder(cur, *, problem_id: str, user_id: int | None) -> dict:
+    """The ladder as the problem's phase says it is: snapshot once ended.
+
+    `status` describes the *problem*, not the ladder. `ended` means a frozen
+    snapshot exists, and the rows are that snapshot -- which can be empty if
+    everyone was frozen when the end time passed (L46).
+    """
     _require_problem(cur, problem_id)
-    rows = store.ladder(cur, problem_id=problem_id)
+    return _ladder_payload(
+        cur,
+        problem_id=problem_id,
+        user_id=user_id,
+        rows=store.ladder(cur, problem_id=problem_id),
+    )
+
+
+def live_ladder(cur, *, problem_id: str, user_id: int | None) -> dict:
+    """The ladder recomputed from `ratings`, even after the problem ended.
+
+    Same shape as `ladder`, same `status`. The rows come from the live table
+    regardless of whether a snapshot exists, so after an end this is "what the
+    standings would be if they were computed now" -- including players the
+    snapshot excluded and excluding anyone frozen since (L46).
+    """
+    _require_problem(cur, problem_id)
+    return _ladder_payload(
+        cur,
+        problem_id=problem_id,
+        user_id=user_id,
+        rows=store.live_ladder(cur, problem_id=problem_id),
+    )
+
+
+def _ladder_payload(cur, *, problem_id: str, user_id: int | None,
+                    rows: list[dict]) -> dict:
     status = "ended" if is_ended(cur, problem_id) else _phase(cur, problem_id)
     me = None
     if user_id is not None:
+        # No special case for a frozen or absent player: they are not on the
+        # rows, so `me` stays null. The interface has `mySubmission.frozen` to
+        # explain why.
+        name = _username(cur, user_id)
         for row in rows:
-            if row.get("username") == _username(cur, user_id):
+            if row.get("username") == name:
                 me = {"rank": row["rank"], "rating": row["rating"]}
                 break
     return {"status": status, "items": rows, "me": me}

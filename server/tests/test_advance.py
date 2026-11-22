@@ -372,6 +372,64 @@ class TestSnapshots(VersusCase):
             " JOIN users u ON u.id = s.user_id WHERE s.problem_id='gomoku'")}
         self.assertEqual(frozen, live)
 
+    def test_a_frozen_player_is_not_in_the_snapshot(self):
+        """L46: the snapshot photographs the ladder as it stood at the end.
+
+        A frozen player was not on the ladder then, so they are not in the
+        photograph. Resubmitting afterwards does not put them in it.
+        """
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        self.cur.execute(
+            "UPDATE submissions SET frozen_at=? WHERE user_id=? AND is_active=1",
+            (NOW, alice),
+        )
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        ids = [r[0] for r in self.cur.execute(
+            "SELECT user_id FROM rating_snapshots")]
+        self.assertNotIn(alice, ids, "a frozen player must not be in the freeze")
+        self.assertIn(alice + 1, ids, "the other player still is")
+
+    def test_a_resubmission_after_the_freeze_does_not_change_it(self):
+        """The snapshot is a photograph, not a view (L14 / L46)."""
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        self.cur.execute(
+            "UPDATE submissions SET frozen_at=? WHERE user_id=? AND is_active=1",
+            (NOW, alice),
+        )
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        before = self.cur.execute(
+            "SELECT user_id, rating, rank FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.cur.execute("UPDATE submissions SET is_active=0 WHERE user_id=?", (alice,))
+        self.cur.execute(
+            "INSERT INTO submissions (user_id,problem_id,code,submitted_at,is_active)"
+            " VALUES (?, 'gomoku', 'new', ?, 1)",
+            (alice, NOW),
+        )
+        advance.run(self.cur, now=iso(86400 + 2), gate=1)
+        after = self.cur.execute(
+            "SELECT user_id, rating, rank FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.assertEqual(before, after, "the snapshot must not follow a resubmission")
+
+    def test_everyone_frozen_writes_no_snapshot_and_keeps_retrying(self):
+        """Accepted limitation (L46).
+
+        With nobody eligible there are no rows to write, and existence of rows
+        is what marks the problem ended. So it stays `ongoing` and the tick
+        retries. The visible ladder is empty either way; the only difference
+        is the `status` string.
+        """
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        self.cur.execute("UPDATE submissions SET frozen_at=?", (NOW,))
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        self.assertEqual(
+            self.cur.execute("SELECT COUNT(*) FROM rating_snapshots").fetchone()[0], 0
+        )
+
     def test_equal_ratings_are_ranked_deterministically(self):
         a, b = self.user("alice"), self.user("bob")
         self._finish_a_game(a)

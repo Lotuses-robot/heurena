@@ -16,7 +16,9 @@ set -u
 SERVER_DIR="/d/Fatalis/Projects/Heurena/server"
 DATA_DIR="/c/Users/robot/heurena-data"
 DB="$DATA_DIR/heurena.db"
-PORT=8443
+# 后端让位给本地 Caddy：Caddy 占 8443（穿透指向它），后端退到 8081。
+# 想改回来就设 HEURENA_BACKEND_PORT 覆盖。
+PORT=${HEURENA_BACKEND_PORT:-8081}
 PY="$SERVER_DIR/.venv-win/Scripts/python.exe"
 SERVER_LOG="$DATA_DIR/server.log"
 PIDFILE="$DATA_DIR/server.pid"

@@ -381,6 +381,14 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, problem_id=problem_id, user_id=user_id
             )
 
+    @app.get("/api/problems/{problem_id}/ladder/live")
+    async def ladder_live(problem_id: str, request: Request):
+        user_id = current_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.live_ladder(
+                cur, problem_id=problem_id, user_id=user_id
+            )
+
     @app.get("/api/problems/{problem_id}/games")
     async def games(problem_id: str, request: Request, page: int = 1, limit: int = 20):
         user_id = require_user(request)
