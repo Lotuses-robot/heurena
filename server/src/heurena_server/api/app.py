@@ -251,7 +251,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             problem = core_api.get_problem(
                 cur, problem_id=problem_id, now=now, is_ended=versus_api.is_ended
             )
-            # Composition point: these two are versus knowledge.
+            # Composition point: these three are versus knowledge.
             if user_id is not None:
                 problem["mySubmission"] = versus_api.submission_summary(
                     cur, user_id=user_id, problem_id=problem_id
@@ -259,9 +259,16 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 problem["myMatch"] = versus_api.get_match(
                     cur, user_id=user_id, problem_id=problem_id
                 )["match"]
+                problem["myGames"] = versus_api.recent_games(
+                    cur, user_id=user_id, problem_id=problem_id
+                )
             else:
+                # `null`, not `[]`: the page is public, and an anonymous
+                # visitor must not be told "you have no games" when the truth
+                # is "you are not logged in".
                 problem["mySubmission"] = None
                 problem["myMatch"] = None
+                problem["myGames"] = None
         return problem
 
     @app.get("/api/problems/{problem_id}/resources")

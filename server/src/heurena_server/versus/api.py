@@ -156,6 +156,26 @@ def games(
     )
 
 
+#: How many finished games the problem page carries. Ten is one match: a
+#: player opening the page wants "how is my current run going?", not a history.
+PROBLEM_PAGE_GAMES = 10
+
+
+def recent_games(cur, *, user_id: int, problem_id: str) -> list[dict]:
+    """The last few games, for the problem page.
+
+    Same rows as `/games`, without pagination and without the total: the page
+    shows a short strip, and a count nobody displays is a query nobody needs.
+
+    No `_require_problem` here -- the page route has already fetched the
+    problem by the time this runs, and a missing problem would have failed
+    there.
+    """
+    return store.recent_games(
+        cur, user_id=user_id, problem_id=problem_id, limit=PROBLEM_PAGE_GAMES
+    )
+
+
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 

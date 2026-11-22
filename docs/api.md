@@ -246,7 +246,8 @@ Sorted by `id`.
   "endsAt": "2027-06-01T00:00:00Z",
   "statement": "# 五子棋（连珠）\n\n15×15 棋盘……",
   "mySubmission": null,
-  "myMatch": null
+  "myMatch": null,
+  "myGames": null
 }
 ```
 
@@ -255,6 +256,7 @@ Sorted by `id`.
 | `statement` | The raw Markdown of the pack's statement file. The frontend renders it. |
 | `mySubmission` | `null` when anonymous or not submitted. **Never carries the code.** |
 | `myMatch` | `null` when anonymous or no active match. |
+| `myGames` | The caller's **last 10** finished games on this problem, newest first. `[]` when logged in with no games. `null` when anonymous. |
 
 `mySubmission`, when present:
 
@@ -264,6 +266,21 @@ Sorted by `id`.
 ```
 
 `myMatch` has the same shape as in [§4](#4-matches).
+
+`myGames` is a list of the same row shape as
+[`GET /api/problems/{id}/games`](#get-apiproblemsidgames), without the
+pagination envelope:
+
+```json
+[
+  { "recordId": 10, "finishedAt": "2026-11-22T07:19:35Z", "opponent": "bob",
+    "result": "loss", "ratingBefore": 1548, "ratingAfter": 1528, "delta": -20 }
+]
+```
+
+**Only the caller's own games, always.** The page itself is public; who played
+whom is not. An anonymous visitor gets `null` — not `[]`, which would read as
+"you have no games" rather than "you are not logged in".
 
 **The code is not in this response.** Fetch it from
 `GET /api/problems/{id}/submission` when the editor opens.

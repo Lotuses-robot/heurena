@@ -145,13 +145,36 @@ def ladder(cur, *, problem_id: str) -> list[dict]:
 def my_games(
     cur, *, user_id: int, problem_id: str, page: int = 1, limit: int = 20
 ) -> dict:
-    """Finished games this user was in, newest first.
+    """Finished games this user was in, newest first, paginated.
 
     Each row is decoded from that user's side: `opponent`, `result` and `delta`
     are all "as seen by me". Doing it here means the api never has to work out
     whether the caller was a or b.
     """
-    offset = (page - 1) * limit
+    items = recent_games(cur, user_id=user_id, problem_id=problem_id,
+                         limit=limit, offset=(page - 1) * limit)
+
+    cur.execute(
+        "SELECT COUNT(*) FROM versus_records v JOIN records rec ON rec.id=v.record_id"
+        " WHERE (v.player_a=? OR v.player_b=?)"
+        "   AND v.match_id IN (SELECT id FROM matches WHERE problem_id=?)"
+        "   AND rec.state='finished'",
+        (user_id, user_id, problem_id),
+    )
+    return {"items": items, "page": page, "limit": limit,
+            "total": cur.fetchone()[0]}
+
+
+def recent_games(cur, *, user_id: int, problem_id: str, limit: int,
+                 offset: int = 0) -> list[dict]:
+    """The newest `limit` finished games, decoded from this user's side.
+
+    Shared by `/games` (paginated) and the problem page (a fixed short list),
+    so the two can never disagree about what a game row looks like.
+
+    **Only this user's games.** The problem page is public, and who played whom
+    is the one thing the contract says nobody else may see.
+    """
     cur.execute(
         """
         SELECT v.record_id, rec.finished_at, v.player_a, v.player_b,
@@ -171,17 +194,7 @@ def my_games(
         """,
         (user_id, user_id, user_id, user_id, user_id, problem_id, limit, offset),
     )
-    items = [_decode_game(row, user_id) for row in cur.fetchall()]
-
-    cur.execute(
-        "SELECT COUNT(*) FROM versus_records v JOIN records rec ON rec.id=v.record_id"
-        " WHERE (v.player_a=? OR v.player_b=?)"
-        "   AND v.match_id IN (SELECT id FROM matches WHERE problem_id=?)"
-        "   AND rec.state='finished'",
-        (user_id, user_id, problem_id),
-    )
-    return {"items": items, "page": page, "limit": limit,
-            "total": cur.fetchone()[0]}
+    return [_decode_game(row, user_id) for row in cur.fetchall()]
 
 
 def _decode_game(row, user_id: int) -> dict:
