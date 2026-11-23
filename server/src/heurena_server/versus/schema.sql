@@ -8,28 +8,34 @@
 
 -- One row per submission. The history is kept: when something goes wrong,
 -- "what did he submit at the time" is worth having.
+--
+-- `track` is which contest on the problem this code competes in (L48). One
+-- person has at most one active submission **per track**: AI-track code and
+-- human-track code are separate entries and replacing one leaves the other.
 CREATE TABLE submissions (
   id           INTEGER PRIMARY KEY,
   user_id      INTEGER NOT NULL REFERENCES users(id),
   problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  track        TEXT    NOT NULL DEFAULT 'main',
   code         TEXT    NOT NULL,
   submitted_at TEXT    NOT NULL,
   is_active    INTEGER NOT NULL DEFAULT 1,
   frozen_at    TEXT
 );
 
--- L2: one active submission per person per problem. A partial unique index is
--- what enforces it; the application never has to check.
+-- L2: one active submission per person per problem per track. A partial
+-- unique index is what enforces it; the application never has to check.
 CREATE UNIQUE INDEX submissions_one_active
-  ON submissions(user_id, problem_id) WHERE is_active = 1;
+  ON submissions(user_id, problem_id, track) WHERE is_active = 1;
 
--- One person's rating on one problem (L37: one pool per problem).
+-- One person's rating on one problem in one track (L37, L48).
 CREATE TABLE ratings (
   user_id     INTEGER NOT NULL REFERENCES users(id),
   problem_id  TEXT    NOT NULL REFERENCES problems(id),
+  track       TEXT    NOT NULL DEFAULT 'main',
   value       INTEGER NOT NULL,
   updated_at  TEXT    NOT NULL,
-  PRIMARY KEY (user_id, problem_id)
+  PRIMARY KEY (user_id, problem_id, track)
 );
 
 -- One request to play ten games (L5).
@@ -37,6 +43,7 @@ CREATE TABLE matches (
   id           INTEGER PRIMARY KEY,
   user_id      INTEGER NOT NULL REFERENCES users(id),
   problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  track        TEXT    NOT NULL DEFAULT 'main',
   status       TEXT    NOT NULL,
   queued_at    TEXT    NOT NULL,           -- the FIFO key
   started_at   TEXT,
@@ -46,12 +53,15 @@ CREATE TABLE matches (
   CHECK (status IN ('queued','running','finished','aborted','cancelled'))
 );
 
--- One person may have at most one match queued or running, across all
--- problems (已定). The partial index is the enforcement.
+-- One person may have at most one match queued or running **per track**,
+-- across all problems (L48: two tracks may run at once). The partial index is
+-- the enforcement.
 CREATE UNIQUE INDEX matches_one_active_per_user
-  ON matches(user_id) WHERE status IN ('queued','running');
+  ON matches(user_id, track) WHERE status IN ('queued','running');
 
 CREATE INDEX matches_queue ON matches(status, queued_at, id);
+-- The gate and the pool both ask "how many running on this (problem, track)".
+CREATE INDEX matches_by_track ON matches(problem_id, track, status);
 
 -- The versus half of a game. `records` holds the dispatch state; this holds
 -- what the game was and how it ended.
@@ -87,13 +97,29 @@ CREATE INDEX versus_records_verdict ON versus_records(verdict);
 CREATE INDEX versus_records_by_player_a ON versus_records(player_a, record_id);
 CREATE INDEX versus_records_by_player_b ON versus_records(player_b, record_id);
 
--- The frozen ladder, copied at the moment a problem ends (L14).
--- Its existence is what "the problem has ended" means.
+-- The frozen ladder, copied at the moment a problem track ends (L14, L48).
+-- Its existence is what "this track has ended" means.
+--
+-- The record columns are copied rather than recomputed: they are part of the
+-- standings a player earned at that moment, and the live numbers keep changing
+-- after the freeze (games can still be played, L14). A frozen row that dropped
+-- them would make the final table say less than the live one.
+--
+-- `games_played` is **not** stored: it is wins + losses + draws, and a total
+-- kept beside its parts is a second copy that can disagree with them. The api
+-- adds them up when it builds the payload.
 CREATE TABLE rating_snapshots (
-  problem_id TEXT    NOT NULL REFERENCES problems(id),
-  user_id    INTEGER NOT NULL REFERENCES users(id),
-  rating     INTEGER NOT NULL,
-  rank       INTEGER NOT NULL,
-  frozen_at  TEXT    NOT NULL,
-  PRIMARY KEY (problem_id, user_id)
+  problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  track        TEXT    NOT NULL DEFAULT 'main',
+  rating       INTEGER NOT NULL,
+  rank         INTEGER NOT NULL,
+  wins         INTEGER NOT NULL DEFAULT 0,
+  losses       INTEGER NOT NULL DEFAULT 0,
+  draws        INTEGER NOT NULL DEFAULT 0,
+  forfeits     INTEGER NOT NULL DEFAULT 0,
+  matches_played INTEGER NOT NULL DEFAULT 0,
+  last_game_at TEXT,
+  frozen_at    TEXT    NOT NULL,
+  PRIMARY KEY (problem_id, user_id, track)
 );

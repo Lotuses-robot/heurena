@@ -1,7 +1,7 @@
 """The single-resource endpoint returns the file, not a JSON envelope.
 
 `GET /api/problems/{id}/resources/{name}` answers with the file's bytes and a
-content type chosen from its extension. A client that wants to show a template
+content type chosen from its extension. A client that wants to show a demo
 in an editor, or save it, does not have to unwrap a `{"content": "..."}` object
 first -- and a non-UTF-8 file would not survive being put in a JSON string.
 
@@ -64,19 +64,19 @@ class ResourceFileCase(unittest.TestCase):
 
 class TestTheBodyIsTheFile(ResourceFileCase):
     def test_the_bytes_are_exactly_the_file(self):
-        response = self.get("/api/problems/gomoku/resources/template.py")
+        response = self.get("/api/problems/gomoku/resources/demo.py")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.content, self.expected("template.py"))
+        self.assertEqual(response.content, self.expected("demo.py"))
 
     def test_it_is_not_json(self):
-        response = self.get("/api/problems/gomoku/resources/template.py")
+        response = self.get("/api/problems/gomoku/resources/demo.py")
         self.assertFalse(response.headers["content-type"].startswith(
             "application/json"), response.headers["content-type"])
         self.assertEqual(response.text,
-                         self.expected("template.py").decode("utf-8"))
+                         self.expected("demo.py").decode("utf-8"))
 
     def test_the_content_type_follows_the_extension(self):
-        response = self.get("/api/problems/gomoku/resources/template.py")
+        response = self.get("/api/problems/gomoku/resources/demo.py")
         ctype = response.headers["content-type"]
         self.assertTrue(ctype.startswith("text/x-python") or
                         ctype.startswith("text/plain"), ctype)
@@ -94,7 +94,7 @@ class TestTheListStaysJson(ResourceFileCase):
         self.assertTrue(response.headers["content-type"].startswith(
             "application/json"))
         names = [f["name"] for f in response.json()["files"]]
-        self.assertEqual(names, ["template.py", "renju.py"])
+        self.assertEqual(names, ["demo.py", "renju.py"])
 
 
 class TestRefusals(ResourceFileCase):
@@ -108,7 +108,7 @@ class TestRefusals(ResourceFileCase):
 
     def test_anonymous_is_401(self):
         with TestClient(self.app) as client:
-            response = client.get("/api/problems/gomoku/resources/template.py")
+            response = client.get("/api/problems/gomoku/resources/demo.py")
         self.assertEqual(response.status_code, 401)
 
     def test_the_error_is_still_the_json_envelope(self):

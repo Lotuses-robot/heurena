@@ -43,7 +43,7 @@ class MatchCase(unittest.TestCase):
             "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
             (name, "x", NOW))
         uid = self.cur.lastrowid
-        versus_api.put_submission(self.cur, user_id=uid, problem_id="gomoku",
+        versus_api.put_submission(self.cur, user_id=uid, problem_id="gomoku", track="main",
                                   code="code", now=NOW, max_bytes=1024)
         return uid
 
@@ -58,20 +58,20 @@ class MatchCase(unittest.TestCase):
 class TestPostMatch(MatchCase):
     def test_a_lone_player_queues(self):
         alice = self.user("alice")
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         self.assertEqual(self.status_of(alice), "queued")
 
     def test_an_opponent_already_in_the_pool_means_running_after_a_push(self):
         alice, bob = self.user("alice"), self.user("bob")
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         self.push()
         self.assertEqual(self.status_of(alice), "running")
 
     def test_a_second_match_is_refused(self):
         alice = self.user("alice")
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         with self.assertRaises(ApiError) as caught:
-            versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+            versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         self.assertEqual(caught.exception.code, "match_already_active")
 
     def test_matching_needs_a_submission(self):
@@ -80,42 +80,42 @@ class TestPostMatch(MatchCase):
             (NOW,))
         uid = self.cur.lastrowid
         with self.assertRaises(ApiError) as caught:
-            versus_api.post_match(self.cur, user_id=uid, problem_id="gomoku", now=NOW)
+            versus_api.post_match(self.cur, user_id=uid, problem_id="gomoku", track="main", now=NOW)
         self.assertEqual(caught.exception.code, "no_submission")
 
 
 class TestDeleteMatch(MatchCase):
     def test_a_queued_match_is_cancelled(self):
         alice = self.user("alice")
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
-        versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
+        versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         self.assertEqual(self.status_of(alice), "cancelled")
 
     def test_a_running_match_cannot_be_cancelled(self):
         alice, bob = self.user("alice"), self.user("bob")
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         self.push()
         self.assertEqual(self.status_of(alice), "running")
         with self.assertRaises(ApiError) as caught:
-            versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku",
+            versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku", track="main",
                                     now=NOW)
         self.assertEqual(caught.exception.code, "match_running")
 
     def test_cancelling_twice_is_a_404(self):
         alice = self.user("alice")
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
-        versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
+        versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         with self.assertRaises(ApiError) as caught:
-            versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku",
+            versus_api.delete_match(self.cur, user_id=alice, problem_id="gomoku", track="main",
                                     now=NOW)
         self.assertEqual(caught.exception.code, "no_active_match")
 
     def test_a_cancelled_player_stays_in_the_pool(self):
         """L18: cancelling does not withdraw the code. Others can still draw them."""
         alice, bob = self.user("alice"), self.user("bob")
-        versus_api.post_match(self.cur, user_id=bob, problem_id="gomoku", now=NOW)
-        versus_api.delete_match(self.cur, user_id=bob, problem_id="gomoku", now=NOW)
-        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", now=NOW)
+        versus_api.post_match(self.cur, user_id=bob, problem_id="gomoku", track="main", now=NOW)
+        versus_api.delete_match(self.cur, user_id=bob, problem_id="gomoku", track="main", now=NOW)
+        versus_api.post_match(self.cur, user_id=alice, problem_id="gomoku", track="main", now=NOW)
         self.push()
         self.assertEqual(self.status_of(alice), "running",
                          "bob cancelled his own match but his code still plays")

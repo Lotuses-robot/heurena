@@ -173,12 +173,12 @@ def main() -> int:
     check("one problem listed", len(problems["items"]) == 1)
     _, problem = admin.call("GET", "/api/problems/gomoku", expect=200)
     check("statement present", "五子棋" in problem["statement"])
-    check("not logged in sees no submission", problem["mySubmission"] is None)
+    check("not logged in sees no submissions", problem["myTracks"] is None)
 
     print("4. submit code")
     code_a = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
     _, sub = admin.call(
-        "PUT", "/api/problems/gomoku/submission", {"code": code_a}, expect=200
+        "PUT", "/api/problems/gomoku/tracks/main/submission", {"code": code_a}, expect=200
     )
     check("alice has a submission", sub["id"] > 0)
     check("the response carries a size", sub.get("sizeBytes", 0) > 0, str(sub.keys()))
@@ -186,16 +186,17 @@ def main() -> int:
     # The problem page must not ship the source: it is only needed by the
     # editor, which fetches it from a separate endpoint.
     _, page = admin.call("GET", "/api/problems/gomoku", expect=200)
+    mine = page["myTracks"]["main"]["submission"]
     check("the problem page does not leak code",
-          "code" not in (page["mySubmission"] or {}), str(page["mySubmission"]))
-    check("but does show that I submitted", page["mySubmission"]["id"] == sub["id"])
+          "code" not in (mine or {}), str(mine))
+    check("but does show that I submitted", mine["id"] == sub["id"])
     _, sub_b = bob_client.call(
-        "PUT", "/api/problems/gomoku/submission", {"code": code_a}, expect=200
+        "PUT", "/api/problems/gomoku/tracks/main/submission", {"code": code_a}, expect=200
     )
     check("bob has a submission", sub_b["id"] > 0)
 
     print("5. matchmaking")
-    _, match = admin.call("POST", "/api/problems/gomoku/match", {}, expect=201)
+    _, match = admin.call("POST", "/api/problems/gomoku/tracks/main/match", {}, expect=201)
     # Bob has submitted, so the pool is non-empty and the match starts here
     # rather than waiting for a tick. The 201 reports the state *after* that
     # decision: answering "queued" and flipping to running a moment later
@@ -206,7 +207,7 @@ def main() -> int:
     print("6. a sandbox claims the first game")
     deadline = time.time() + 20
     while time.time() < deadline:
-        _, view = admin.call("GET", "/api/problems/gomoku/match", expect=200)
+        _, view = admin.call("GET", "/api/problems/gomoku/tracks/main/match", expect=200)
         if view["match"] and view["match"]["status"] == "running":
             break
         time.sleep(0.5)
@@ -218,7 +219,7 @@ def main() -> int:
 
     deadline = time.time() + 60
     while time.time() < deadline:
-        _, view = admin.call("GET", "/api/problems/gomoku/match", expect=200)
+        _, view = admin.call("GET", "/api/problems/gomoku/tracks/main/match", expect=200)
         if view["match"] is None:
             break
         time.sleep(0.5)
@@ -248,7 +249,7 @@ def main() -> int:
     check("it parsed as a date", sandbox.parsed_dates > 0)
 
     print("10. the ladder reflects the result")
-    _, ladder = admin.call("GET", "/api/problems/gomoku/ladder", expect=200)
+    _, ladder = admin.call("GET", "/api/problems/gomoku/tracks/main/ladder", expect=200)
     names = [row["username"] for row in ladder["items"]]
     check("alice leads", names[0] == "alice", str(names))
     check("both on the ladder", set(names) == {"alice", "bob"}, str(names))

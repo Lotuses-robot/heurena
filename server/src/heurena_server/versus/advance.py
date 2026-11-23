@@ -33,17 +33,19 @@ def run(cur, *, now: str, gate: int, rng=None) -> None:
     died between two statements, a result that never arrived -- is corrected
     within a second. When the events are doing their job this does nothing.
 
-    `gate` is how many matches may run **per problem** (v1: 1). A queued
-    match only becomes running if its problem has a free slot *and* an
-    opponent exists -- the second condition is what stops a lone player from
-    holding a slot while waiting for someone to submit. Different problems do
-    not compete for each other's slots, so they run in parallel.
+    `gate` is how many matches may run **per problem per track** (v1: 1). A
+    queued match only becomes running if its own track has a free slot *and*
+    an opponent exists -- the second condition is what stops a lone player from
+    holding a slot while waiting for someone to submit. Different problems and
+    different tracks do not compete for each other's slots, so they run in
+    parallel (L48: the AI track and the human track of one problem are two
+    contests, not one).
     """
     rng = rng or _rng()
     _promote(cur, now=now, gate=gate, rng=rng)
     _finish_completed_matches(cur, now=now)
     _start_games(cur, now=now, rng=rng)
-    _freeze_ended_problems(cur, now=now)
+    _freeze_ended_tracks(cur, now=now)
 
 
 def on_result(cur, *, record_id: int, now: str, gate: int, rng=None) -> None:
@@ -96,9 +98,9 @@ def push_queue(cur, *, now: str, gate: int, rng=None) -> None:
     different reason. Both calls are idempotent, so running them again from
     the tick changes nothing.
 
-    The gate is per problem, so one busy or lonely problem cannot hold up
-    another: `_promote` walks the whole queue and starts whatever can start.
-    A match that cannot (alone on its problem, or its problem's slot is
+    The gate is per (problem, track), so one busy or lonely track cannot hold
+    up another: `_promote` walks the whole queue and starts whatever can
+    start. A match that cannot (alone on its track, or its track's slot is
     taken) is skipped, and the matches behind it are still considered.
     """
     rng = rng or _rng()
@@ -119,37 +121,40 @@ def _rng():
 def _promote(cur, *, now: str, gate: int, rng) -> None:
     """Start every queued match that can start, oldest first.
 
-    **The gate is per problem.** Two matches running on the same problem would
-    both settle ratings against a snapshot taken before either result landed,
-    so a player's score would move by an amount neither Elo calculation
-    accounted for. Separate problems share no pool and no rating, so they run
-    in parallel -- one slot each by default.
+    **The gate is per (problem, track).** Two matches running on the same track
+    would both settle ratings against a snapshot taken before either result
+    landed, so a player's score would move by an amount neither Elo calculation
+    accounted for. Separate tracks share no pool and no rating, so they run in
+    parallel -- one slot each by default (L48). The same argument applies to
+    separate problems, which v1 already ran in parallel.
 
     It therefore loops instead of taking one row. A head that cannot start
-    (alone on its problem, or its problem's slot is full) says nothing about
-    the next row, which may be on a different problem entirely. Stopping at
-    the first row would make a busy problem block every other one.
+    (alone on its track, or its track's slot is full) says nothing about the
+    next row, which may be on a different problem or track entirely. Stopping
+    at the first row would make a busy track block every other one.
 
     The order is still `queued_at, id`, so within the matches that *can*
     start, the oldest goes first.
     """
     cur.execute(
-        "SELECT id, user_id, problem_id FROM matches"
+        "SELECT id, user_id, problem_id, track FROM matches"
         " WHERE status='queued' ORDER BY queued_at, id"
     )
-    for match_id, user_id, problem_id in cur.fetchall():
-        if _running_count(cur, problem_id) >= gate:
+    for match_id, user_id, problem_id, track in cur.fetchall():
+        if _running_count(cur, problem_id, track) >= gate:
             continue
 
-        candidates = _pool(cur, problem_id=problem_id, exclude=user_id)
+        candidates = _pool(cur, problem_id=problem_id, track=track,
+                           exclude=user_id)
         if not candidates:
-            # Alone on this problem. Stay queued; it costs nothing, because a
+            # Alone on this track. Stay queued; it costs nothing, because a
             # queued match holds no slot.
             continue
         # Draw once here so a pool that exists but is unreachable is not
         # promoted and then immediately stuck with no game to create.
         if matchmaking.pick_opponent(
-                _rating(cur, user_id, problem_id), candidates, rng) is None:
+                _rating(cur, user_id, problem_id, track), candidates,
+                rng) is None:
             continue
 
         cur.execute(
@@ -159,10 +164,11 @@ def _promote(cur, *, now: str, gate: int, rng) -> None:
         )
 
 
-def _running_count(cur, problem_id: str) -> int:
+def _running_count(cur, problem_id: str, track: str) -> int:
     cur.execute(
-        "SELECT COUNT(*) FROM matches WHERE status='running' AND problem_id=?",
-        (problem_id,),
+        "SELECT COUNT(*) FROM matches"
+        " WHERE status='running' AND problem_id=? AND track=?",
+        (problem_id, track),
     )
     return cur.fetchone()[0]
 
@@ -218,13 +224,13 @@ MAX_CONSECUTIVE_FAILURES = 3
 
 def _start_games(cur, *, now: str, rng) -> None:
     cur.execute(
-        "SELECT m.id, m.user_id, m.problem_id FROM matches m"
+        "SELECT m.id, m.user_id, m.problem_id, m.track FROM matches m"
         " WHERE m.status='running'"
         "   AND NOT EXISTS ("
         "     SELECT 1 FROM versus_records v JOIN records r ON r.id=v.record_id"
         "      WHERE v.match_id=m.id AND r.state IN ('created','dispatched'))"
     )
-    for match_id, user_id, problem_id in cur.fetchall():
+    for match_id, user_id, problem_id, track in cur.fetchall():
         streak = _failure_streak(cur, match_id)
         if streak >= MAX_CONSECUTIVE_FAILURES:
             # Stop making new games. The match is left `aborted` with a reason
@@ -237,7 +243,7 @@ def _start_games(cur, *, now: str, rng) -> None:
             )
             continue
         _start_one(cur, match_id=match_id, user_id=user_id,
-                   problem_id=problem_id, now=now, rng=rng)
+                   problem_id=problem_id, track=track, now=now, rng=rng)
 
 
 def _failure_streak(cur, match_id: int) -> int:
@@ -262,10 +268,10 @@ def _failure_streak(cur, match_id: int) -> int:
     return streak
 
 
-def _start_one(cur, *, match_id, user_id, problem_id, now, rng) -> None:
-    candidates = _pool(cur, problem_id=problem_id, exclude=user_id)
+def _start_one(cur, *, match_id, user_id, problem_id, track, now, rng) -> None:
+    candidates = _pool(cur, problem_id=problem_id, track=track, exclude=user_id)
     opponent = matchmaking.pick_opponent(
-        _rating(cur, user_id, problem_id), candidates, rng
+        _rating(cur, user_id, problem_id, track), candidates, rng
     )
     if opponent is None:
         # Opponents vanished mid-match. The match stays running and holds the
@@ -273,8 +279,8 @@ def _start_one(cur, *, match_id, user_id, problem_id, now, rng) -> None:
         # over by ending the match early.
         return
 
-    code_a = _active_code(cur, user_id, problem_id)
-    code_b = _active_code(cur, opponent.user_id, problem_id)
+    code_a = _active_code(cur, user_id, problem_id, track)
+    code_b = _active_code(cur, opponent.user_id, problem_id, track)
     game_index = _next_game_index(cur, match_id)
 
     record_id = records.create(
@@ -303,14 +309,15 @@ def _next_game_index(cur, match_id: int) -> int:
 # ── snapshots ────────────────────────────────────────────────────────────────
 
 
-def _freeze_ended_problems(cur, *, now: str) -> None:
-    """Copy the ladder for every problem whose end time has passed.
+def _freeze_ended_tracks(cur, *, now: str) -> None:
+    """Copy the ladder for every track whose problem end time has passed.
 
-    Membership is "played an effective game on this problem", read off
-    `versus_records`' two side columns -- the same rule `store.live_ladder`
-    uses. It must be the same rule: the snapshot is what the standings become
-    at the end (L14), so any disagreement between the two makes the ladder
-    jump at the one moment it is the final answer.
+    Membership is "played an effective game on this problem in this track",
+    read off `versus_records`' two side columns joined through the match --
+    the same rule `store.live_ladder` uses. It must be the same rule: the
+    snapshot is what the standings become at the end (L14), so any
+    disagreement between the two makes the ladder jump at the one moment it is
+    the final answer.
 
     An earlier version asked "did this user own a match on this problem",
     which is a different question: a player who never queued but was drawn
@@ -318,51 +325,87 @@ def _freeze_ended_problems(cur, *, now: str) -> None:
     found it against a live server; the test is
     `test_an_opponent_only_player_is_frozen`.
 
-    **A frozen player is not copied** (L46). The snapshot is a photograph of
-    the moment the problem ended, and at that moment a frozen player is not on
-    the ladder. Whatever happens to them afterwards -- a resubmission that
-    unfreezes, someone else being penalised a minute later -- does not touch
-    it. That asymmetry with the live ladder is the point of freezing.
+    **A frozen player is not copied** (L46), per track (L48): being frozen on
+    the human track does not remove your AI-track row, and vice versa. The
+    snapshot is a photograph of the moment the problem ended; whatever happens
+    afterwards does not touch it. That asymmetry with the live ladder is the
+    point of freezing.
+
+    **Tracks are frozen independently.** The loop walks `(problem, track)`
+    pairs, not problems, so one track stuck without a snapshot (everyone
+    frozen -- L46's accepted limitation) does not stop another track from
+    freezing.
     """
     cur.execute(
-        "SELECT p.id FROM problems p WHERE p.ends_at < ?"
-        " AND NOT EXISTS (SELECT 1 FROM rating_snapshots s WHERE s.problem_id=p.id)",
+        "SELECT p.id, p.tracks FROM problems p WHERE p.ends_at < ?",
         (now,),
     )
-    for (problem_id,) in cur.fetchall():
-        cur.execute(
-            f"""
-            INSERT INTO rating_snapshots (problem_id, user_id, rating, rank, frozen_at)
-            SELECT ?, r.user_id, r.value,
-                   ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
-                   ?
-              FROM ratings r
-             WHERE r.problem_id = ?
-               AND {membership.not_frozen_sql()}
-               AND EXISTS (
-                 SELECT 1 FROM versus_records v
-                   JOIN records rec ON rec.id = v.record_id
-                  WHERE (v.player_a = r.user_id OR v.player_b = r.user_id)
-                    AND v.match_id IN (SELECT id FROM matches
-                                        WHERE problem_id = r.problem_id)
-                    AND rec.state = 'finished'
-                    AND {outcomes.effective_game_sql('v.verdict')})
-            """,
-            (problem_id, now, problem_id),
-        )
+    for problem_id, tracks_json in cur.fetchall():
+        for track in _track_ids(tracks_json):
+            cur.execute(
+                "SELECT 1 FROM rating_snapshots"
+                " WHERE problem_id=? AND track=? LIMIT 1",
+                (problem_id, track),
+            )
+            if cur.fetchone() is not None:
+                continue
+            cur.execute(
+                f"""
+                INSERT INTO rating_snapshots
+                    (problem_id, user_id, track, rating, rank,
+                     wins, losses, draws, forfeits, matches_played,
+                     last_game_at, frozen_at)
+                SELECT ?, r.user_id, r.track, r.value,
+                       ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
+                       {membership.wins_sql()},
+                       {membership.losses_sql()},
+                       {membership.draws_sql()},
+                       {membership.forfeits_sql()},
+                       {membership.matches_played_sql()},
+                       {membership.last_game_sql()},
+                       ?
+                  FROM ratings r
+                 WHERE r.problem_id = ? AND r.track = ?
+                   AND {membership.not_frozen_sql()}
+                   AND {membership.has_effective_game_sql()}
+                """,
+                (problem_id, now, problem_id, track),
+            )
+
+
+def _track_ids(tracks_json: str) -> list[str]:
+    """The track ids a problem declared, tolerating a hand-edited value.
+
+    `problems.tracks` is written by the loader from a validated pack, so this
+    should never see anything odd. L31 permits editing the database directly,
+    though, and a malformed value must not take the whole tick down with it --
+    the scheduler step that failed would then never freeze anything again.
+    """
+    try:
+        value = json.loads(tracks_json)
+        return [item["id"] for item in value if isinstance(item.get("id"), str)]
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return ["main"]
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 
-def _pool(cur, *, problem_id: str, exclude: int) -> list[matchmaking.Candidate]:
-    """Active, unfrozen submissions other than `exclude`, with their ratings."""
+def _pool(cur, *, problem_id: str, track: str,
+          exclude: int) -> list[matchmaking.Candidate]:
+    """Active, unfrozen submissions on this track, other than `exclude`.
+
+    L37's pool is per problem *and* per track (L48): a player who only
+    submitted for the human track is not an AI-track opponent.
+    """
     cur.execute(
         "SELECT s.user_id, r.value, s.submitted_at FROM submissions s"
         " JOIN ratings r ON r.user_id=s.user_id AND r.problem_id=s.problem_id"
-        " WHERE s.problem_id=? AND s.is_active=1 AND s.frozen_at IS NULL"
+        "                 AND r.track=s.track"
+        " WHERE s.problem_id=? AND s.track=? AND s.is_active=1"
+        "   AND s.frozen_at IS NULL"
         "   AND s.user_id<>? ORDER BY s.submitted_at, s.user_id",
-        (problem_id, exclude),
+        (problem_id, track, exclude),
     )
     return [
         matchmaking.Candidate(user_id=uid, rating=rating, submitted_at=at)
@@ -370,24 +413,27 @@ def _pool(cur, *, problem_id: str, exclude: int) -> list[matchmaking.Candidate]:
     ]
 
 
-def _rating(cur, user_id: int, problem_id: str) -> int:
+def _rating(cur, user_id: int, problem_id: str, track: str) -> int:
     cur.execute(
-        "SELECT value FROM ratings WHERE user_id=? AND problem_id=?",
-        (user_id, problem_id),
+        "SELECT value FROM ratings"
+        " WHERE user_id=? AND problem_id=? AND track=?",
+        (user_id, problem_id, track),
     )
     row = cur.fetchone()
     # Every submission creates a rating row, so a missing one means the account
     # has no active submission -- a bug upstream, not a normal empty case.
     if row is None:
-        raise KeyError(f"no rating for user {user_id} on {problem_id}")
+        raise KeyError(
+            f"no rating for user {user_id} on {problem_id}/{track}"
+        )
     return row[0]
 
 
-def _active_code(cur, user_id: int, problem_id: str) -> str:
+def _active_code(cur, user_id: int, problem_id: str, track: str) -> str:
     cur.execute(
         "SELECT code FROM submissions"
-        " WHERE user_id=? AND problem_id=? AND is_active=1",
-        (user_id, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
+        (user_id, problem_id, track),
     )
     row = cur.fetchone()
     if row is None:

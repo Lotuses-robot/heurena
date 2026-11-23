@@ -53,11 +53,11 @@
 | | `sandboxes` | 一台判题机 |
 | `dispatch` | `records` | 一次派发 |
 | | `refusals` | 一台判题机拒收过一次评测 |
-| `versus` | `submissions` | 一次提交；一人一题只有一条激活 |
+| `versus` | `submissions` | 一次提交；一人一题一赛道只有一条激活 |
 | | `matches` | 一次「我要打 10 局」的申请 |
 | | `versus_records` | 一局的对局数据 |
-| | `ratings` | 一个人在一道题上的 rating |
-| | `rating_snapshots` | 题目结束那一刻的榜单副本 |
+| | `ratings` | 一个人在一道题的一条赛道上的 rating |
+| | `rating_snapshots` | 每条赛道结束那一刻的榜单副本 |
 
 **`records.files` 存代码内容，不存 id。** 理由见 `server-模块划分.md` §四：这样 `/api/sandbox/work` 不需要读 `versus` 的表，也没有回调。
 
@@ -160,6 +160,9 @@ CREATE TABLE problems (
   ends_at               TEXT NOT NULL,       -- L15 写下就不能改
   estimated_duration_ms INTEGER NOT NULL,    -- E11
   total_memory_mb       INTEGER NOT NULL,    -- E11a，原样传给判题机
+  tracks                TEXT NOT NULL DEFAULT
+                          '[{"id":"main","name":"默认"}]',
+                                             -- L48；JSON 数组，写入后不修改
   fingerprint           TEXT NOT NULL,       -- 全目录文件的汇总 SHA-256
   loaded_at             TEXT NOT NULL,
   CHECK (kind IN ('versus'))                 -- 加新类型时这里要一起改
@@ -169,20 +172,26 @@ CREATE TABLE submissions (
   id           INTEGER PRIMARY KEY,
   user_id      INTEGER NOT NULL REFERENCES users(id),
   problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  track        TEXT    NOT NULL DEFAULT 'main',  -- L48
   code         TEXT    NOT NULL,             -- 单个 .py 文件，≤ 256 KB
   submitted_at TEXT    NOT NULL,
   is_active    INTEGER NOT NULL DEFAULT 1,
-  frozen_at    TEXT                          -- L22；重新提交即解冻
+  frozen_at    TEXT                          -- L22；重新提交即解冻（只解这条赛道）
 );
 
 CREATE TABLE ratings (
   user_id     INTEGER NOT NULL REFERENCES users(id),
   problem_id  TEXT    NOT NULL REFERENCES problems(id),
+  track       TEXT    NOT NULL DEFAULT 'main',   -- L48
   value       INTEGER NOT NULL DEFAULT 1500, -- L6
   updated_at  TEXT    NOT NULL,
-  PRIMARY KEY (user_id, problem_id)
+  PRIMARY KEY (user_id, problem_id, track)
 );
 ```
+
+**`tracks` 是这道题的赛道列表。** 每条赛道是一个独立竞赛（L48）：自己的提交、rating、候选池、匹配和榜单，共用题面、judge 和起止时间。题包不写 `tracks` 就只有一条 `main`，行为与 v1 完全一致。
+
+**赛道是「题 + 赛道」这个键的一部分。** 下面五张表里，凡是原来「每题唯一」的东西都变成「每题每赛道唯一」：`submissions` 的激活提交、`ratings` 的一行、`matches` 的进行中 match、`rating_snapshots` 的一行。`versus_records` 和 `records` **不加列**——一局属于哪个赛道由它的 `match_id` 决定，执行层不需要知道赛道存在。
 
 **`problems` 是磁盘目录的镜像。** 启动时扫描目录、校验、算指纹、写进这张表。指纹变了**允许加载，记警告日志**——只有 `endsAt` 变了才拒绝（L15）。加载规则见 `docs/server-题包格式.md` §三。
 
@@ -206,7 +215,7 @@ CREATE TABLE ratings (
 
 **`submissions` 的历史保留**（L2「旧提交保留但不参战」）：新提交是一条新行，旧行改 `is_active=0`。删除用不到，因为历史有价值——出问题时能查「他当时交的是什么」。
 
-**`ratings` 的粒度是「人 × 题」**（L37 每题一个池、L14 每题一个快照）。
+**`ratings` 的粒度是「人 × 题 × 赛道」**：L37 定的池子和 L14 定的快照，在 L48 之后都按赛道各算各的。
 
 **`ratings` 行在提交时创建，不是在对局时。** 这是必须的，否则会死锁：
 
@@ -216,7 +225,7 @@ CREATE TABLE ratings (
 2. 他不在任何人的候选池里 → 没人能抽到他
 3. 他永远打不了第一局 → `ratings` 行永远不会被创建
 
-所以 `PUT /api/problems/{id}/submission` 成功时，同一个事务里：
+所以 `PUT /api/problems/{id}/tracks/{track}/submission` 成功时，同一个事务里：
 
 ```sql
 INSERT INTO ratings (user_id, problem_id, value, updated_at)
@@ -228,7 +237,7 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 
 **被解冻的人也在池子里。** 冻结是 `submissions.frozen_at`，不是 `ratings` 的状态；重新提交产生新行，评分不变。
 
-**`ratings` 没有 `games_played`。** 它可以从 `versus_records` 数出来：
+**`ratings` 没有 `games_played`。** 它可以从 `versus_records` 数出来（快照表则是唯一例外，见下）：
 
 ```sql
 SELECT COUNT(*) FROM versus_records v
@@ -253,6 +262,7 @@ CREATE TABLE matches (
   id           INTEGER PRIMARY KEY,
   user_id      INTEGER NOT NULL REFERENCES users(id),
   problem_id   TEXT    NOT NULL REFERENCES problems(id),
+  track        TEXT    NOT NULL DEFAULT 'main',   -- L48
   status       TEXT    NOT NULL,             -- 见下
   queued_at    TEXT    NOT NULL,             -- FIFO 的唯一依据
   started_at   TEXT,
@@ -438,34 +448,50 @@ CREATE TABLE refusals (
 );
 
 CREATE TABLE rating_snapshots (
-  problem_id TEXT    NOT NULL REFERENCES problems(id),
-  user_id    INTEGER NOT NULL REFERENCES users(id),
-  rating     INTEGER NOT NULL,
-  rank       INTEGER NOT NULL,
-  frozen_at  TEXT    NOT NULL,
-  PRIMARY KEY (problem_id, user_id)
+  problem_id     TEXT    NOT NULL REFERENCES problems(id),
+  user_id        INTEGER NOT NULL REFERENCES users(id),
+  track          TEXT    NOT NULL DEFAULT 'main',  -- L48
+  rating         INTEGER NOT NULL,
+  rank           INTEGER NOT NULL,
+  wins           INTEGER NOT NULL DEFAULT 0,       -- 冻结那一刻的战绩，不重算
+  losses         INTEGER NOT NULL DEFAULT 0,
+  draws          INTEGER NOT NULL DEFAULT 0,
+  forfeits       INTEGER NOT NULL DEFAULT 0,
+  matches_played INTEGER NOT NULL DEFAULT 0,
+  last_game_at   TEXT,
+  frozen_at      TEXT    NOT NULL,
+  PRIMARY KEY (problem_id, user_id, track)
 );
 ```
 
+**为什么只有这一张表存了算得出来的数。** `matches.games_completed` 和 `ratings.games_played` 都被删掉了（见 §七），因为可以从 `versus_records` 数出来。快照是例外：它要的是**那一刻**的数，而 L14 允许结束后继续打——重算出来的数和当时看到的不一样。快照的职责就是不变，所以它必须自带这份数据。
+
+**`games_played` 不存，因为它是 `wins + losses + draws`。** 总数和分量并列存，就是同一件事存两份——任何一边写错都会漂移，而漂移在最终榜上最难发现。接口层相加得出 `gamesPlayed`。
+
+**`forfeits` 单独一列，不从 `wins/losses` 推。** 作废局（L24）对双方都不算胜不算负，所以「我输了几局」和「我被判罚了几局」是两个问题。
+
 **`refusals` 是 Server 侧唯一必须的冷却机制。** 收到 `insufficient_memory` 后，一段时间内不再把这个评测派给这台机器（对接报告 §2.6）。Sandbox 分不清「这个任务」和「另一个同样大的任务」，所以它没法自己解决。
 
-**`rating_snapshots` 的存在就是「这题已结束」的标志**（L14）。题目结束时间到了，后台任务把当时的 `ratings` 复制进来；之后 `ratings` 继续更新，快照不动。
+**`rating_snapshots` 的存在就是「这条赛道已结束」的标志**（L14，L48）。结束时间到了，后台任务把当时每条赛道的 `ratings` 各复制一份进来；之后 `ratings` 继续更新，快照不动。一条赛道可以有快照而另一条没有——它们各自独立冻结。
 
 ---
 
 ## 三、索引
 
 ```sql
--- 一个人同时只能有一个排队中或评测中的申请
+-- 一个人在一条赛道上同时只能有一个排队中或评测中的申请（L48）
 CREATE UNIQUE INDEX matches_one_active_per_user
-  ON matches(user_id) WHERE status IN ('queued','running');
+  ON matches(user_id, track) WHERE status IN ('queued','running');
 
 -- FIFO 队列的取出顺序
 CREATE INDEX matches_queue ON matches(status, queued_at, id);
 
--- 一人一题只有一条激活的提交（L2）
+-- 闸门和候选池都问「这个 (题, 赛道) 上在跑几局」
+CREATE INDEX matches_by_track ON matches(problem_id, track, status);
+
+-- 一人一题一赛道只有一条激活的提交（L2，L48）
 CREATE UNIQUE INDEX submissions_one_active
-  ON submissions(user_id, problem_id) WHERE is_active = 1;
+  ON submissions(user_id, problem_id, track) WHERE is_active = 1;
 
 -- 待派发的评测
 CREATE INDEX records_dispatchable
@@ -497,8 +523,8 @@ CREATE INDEX sessions_expiry  ON sessions(expires_at);
 
 | 约束 | 保证的事 |
 |---|---|
-| `matches_one_active_per_user` | 「一个人同时只能有一个自己的申请」。数据库直接拒绝，不靠应用检查 |
-| `submissions_one_active` | 「一人一份出战代码」（L2） |
+| `matches_one_active_per_user` | 「一个人在同一条赛道上同时只能有一个自己的申请」。数据库直接拒绝，不靠应用检查 |
+| `submissions_one_active` | 「一人在一条赛道上只有一份出战代码」（L2，L48） |
 | `records_key` | 派发时换新 key；重复就是 bug，立即暴露 |
 | `versus_records.record_id` 主键 | 一局最多一条对战记录 |
 | `records` / `versus_records` 的 CHECK 们 | `state` 只有三个值；`outcome` 必须合法 JSON；`verdict` 只有五个值 |
@@ -747,8 +773,8 @@ BEGIN IMMEDIATE;
 
   UPDATE versus_records SET outcome=:outcome WHERE record_id=:record_id;
 
-  -- 2. 检查这个 record 所属的 match 状态
-  SELECT status FROM matches WHERE id = :match_id;
+  -- 2. 检查这个 record 所属的 match 状态（同时取它的 problem_id 和 track）
+  SELECT status, problem_id, track FROM matches WHERE id = :match_id;
   -- 如果是 aborted / cancelled：这一局不该更新 rating
   --   → COMMIT，回 200（结果留着供诊断，但不影响任何人的分数）
   -- 注意：只查这一局所属的那个 match，不是查双方的 match
@@ -757,11 +783,11 @@ BEGIN IMMEDIATE;
   --    K=32，初始 1500（L6）
   --    winner 得 K*(1-expected)，loser 得 -(同样多)
 
-  -- 4. 写回双方 rating
+  -- 4. 写回双方 rating（按赛道，L48）
   UPDATE ratings SET value = :a_new, updated_at = :now
-   WHERE user_id = :a AND problem_id = :problem;
+   WHERE user_id = :a AND problem_id = :problem AND track = :track;
   UPDATE ratings SET value = :b_new, updated_at = :now
-   WHERE user_id = :b AND problem_id = :problem;
+   WHERE user_id = :b AND problem_id = :problem AND track = :track;
 
   -- 5. 把「当时的分」写进 versus_records（不可推导，必须当场记）
   UPDATE versus_records SET
@@ -802,13 +828,13 @@ COMMIT;
 
   -- 4'. 冻结违规方的激活提交（L22，只影响这道题）
   UPDATE submissions SET frozen_at = :now
-   WHERE user_id = :violator AND problem_id = :problem AND is_active = 1;
+   WHERE user_id = :violator AND problem_id = :problem
+     AND track = :track AND is_active = 1;       -- 只冻这条赛道（L48）
 
   -- 5'. 中止违规方自己的 match（L25）
   --     注意：不是「这一局所属的 match」，是「违规方的 match」
   UPDATE matches SET status='aborted', finished_at=:now, end_reason='violation'
-   WHERE user_id = :violator
-     AND problem_id = :problem
+   WHERE user_id = :violator AND problem_id = :problem AND track = :track
      AND status IN ('queued','running');
 ```
 
@@ -843,7 +869,7 @@ L26：对手继续，这一局不算数，继续抽，直到打满 10 局**有�
 
 **记录上留什么**：`verdict='a_violation'` 或 `'b_violation'`，`rating_*` 全为 NULL。界面显示「代码不符合题目规范」并指明是哪一方（已定）。
 
-**冻结只影响那一道题**（已定）。其他题的提交和 rating 不受影响。
+**冻结只影响那一道题的那一条赛道**（已定，L48）。其他题、以及同一道题的另一条赛道，提交和 rating 都不受影响。
 
 ### 4.7 拒收
 
@@ -913,53 +939,53 @@ UPDATE matches SET status='cancelled', finished_at=:now
 
 ## 五、查询示例
 
-### 我的对局记录（题目页右侧，L17）
+### 对局记录（L17、L52）
 
-一次 join：
+一条 SQL。**`/tracks/{track}/games`** 是一条赛道的对局流（中性行，L54）；`?by=<user_id>` 只加一个 `(v.player_a=:by OR v.player_b=:by)` 的过滤。题目页不再带对局数据（L53），所以只有这一种形状。
 
 ```sql
-SELECT
-  r.id,
-  r.finished_at,
-  CASE WHEN v.player_a = :me THEN v.player_b ELSE v.player_a END AS opponent_id,
-  CASE
-    WHEN v.verdict = 'draw'                              THEN 'draw'
-    WHEN v.verdict = 'a_violation' AND v.player_a = :me  THEN 'void_self'
-    WHEN v.verdict = 'a_violation' AND v.player_b = :me  THEN 'void_opponent'
-    WHEN v.verdict = 'b_violation' AND v.player_b = :me  THEN 'void_self'
-    WHEN v.verdict = 'b_violation' AND v.player_a = :me  THEN 'void_opponent'
-    WHEN v.verdict = 'a_win' AND v.player_a = :me        THEN 'win'
-    WHEN v.verdict = 'b_win' AND v.player_b = :me        THEN 'win'
-    ELSE 'loss'
-  END AS result,
-  CASE WHEN v.player_a = :me THEN v.rating_a_before ELSE v.rating_b_before END,
-  CASE WHEN v.player_a = :me THEN v.rating_a_after  ELSE v.rating_b_after  END
-FROM records r
-JOIN versus_records v ON v.record_id = r.id
-WHERE (v.player_a = :me OR v.player_b = :me)
-  AND v.match_id IN (SELECT id FROM matches
-                      WHERE problem_id = :problem AND user_id = :me)
-  AND r.state = 'finished'
-ORDER BY r.id DESC;
+SELECT v.record_id, rec.finished_at, v.verdict, m.track,
+       ua.username, ub.username,
+       v.rating_a_before, v.rating_a_after,
+       v.rating_b_before, v.rating_b_after
+  FROM versus_records v
+  JOIN records rec ON rec.id = v.record_id
+  JOIN matches m ON m.id = v.match_id
+  JOIN users ua ON ua.id = v.player_a
+  JOIN users ub ON ub.id = v.player_b
+ WHERE m.problem_id = :problem
+   AND m.track = :track          -- L54：赛道是查询的一部分，不是可选过滤
+   AND rec.state = 'finished'
+   -- 带 by 时追加：AND (v.player_a = :by OR v.player_b = :by)
+ ORDER BY v.record_id DESC
+ LIMIT :limit OFFSET :offset;
 ```
 
-**「我是哪边」「我赢没赢」全部现场推导。** 改判定规则时只改这一处，不会出现「表里写着 loss 但界面显示赢了」。
+**行是中性的**：双方都点名（`playerA` / `playerB`），`verdict` 原样返回，四个 rating 字段成对给出。前端要判断「谁赢了」就自己结合 `playerA` 和 `verdict`——不在服务端翻译，因为翻译方向取决于它想给谁看。
 
-**查询里没有颜色。** 平台不知道这一局谁是什么颜色——那是 Judge 用 `seed` 决定的事（§4.2）。记录列表里显示的是「对手、胜负、分数变化」，这正是 L17 要求的四项（主动/被动 · 对手 · 胜负 · delta）中的后三项。
+**一个坑：不能用 `matches.user_id` 过滤。** `matches.user_id` 是**发起这个 match 的人**，一局里的另一方只是被抽中的对手。一个从没排过队、但被反复抽中打满全场的人，在 `versus_records` 里每局都有他，在 `matches` 里却一行都没有。用 `user_id` 过滤会让他的记录消失——冻结快照已经踩过这个坑（见 §榜单）。
+
+**查询里没有颜色。** 平台不知道这一局谁执黑——那是 Judge 用 `seed` 决定的事（§4.2）。
 
 ### 候选池（L37）
 
 ```sql
 SELECT s.user_id, r.value, s.submitted_at
 FROM submissions s
-JOIN ratings r ON r.user_id = s.user_id AND r.problem_id = s.problem_id
+JOIN ratings r ON r.user_id = s.user_id
+              AND r.problem_id = s.problem_id
+              AND r.track = s.track          -- L48：这个赛道自己的分
 WHERE s.problem_id = :problem
+  AND s.track = :track
   AND s.is_active = 1
   AND s.frozen_at IS NULL
-  AND s.user_id <> :me;
+  AND s.user_id <> :me
+ORDER BY s.submitted_at, s.user_id;
 ```
 
-「在池子里」= 有激活的提交且没被冻结。**和这个人是否正在打自己的 session 无关**——取消匹配不撤回代码。
+「在池子里」= **这条赛道上**有激活的提交且没被冻结。提交本身带 `track`，所以 AI 赛道的代码和人类赛道的代码是两个独立的池子成员。
+
+**和这个人是否正在打自己的 match 无关**——取消匹配不撤回代码。
 
 ### 抽对手（L9/L10）
 
@@ -984,21 +1010,24 @@ WHERE s.problem_id = :problem
 ```sql
 SELECT s.id, s.code, s.submitted_at, s.is_active, s.frozen_at
 FROM submissions s
-WHERE s.user_id = :me AND s.problem_id = :problem AND s.is_active = 1;
+WHERE s.user_id = :me AND s.problem_id = :problem
+  AND s.track = :track AND s.is_active = 1;
 ```
 
-`frozen_at IS NOT NULL` 表示被冻结（L22）。**重新提交会产生新行，新行不带 `frozen_at`**，所以「重新提交才能恢复」是数据模型自带的，不需要额外逻辑。
+每条赛道一行（唯一索引 `(user_id, problem_id, track) WHERE is_active=1`，L48），所以 `track` 是查询的一部分，不是可选的过滤。
+
+`frozen_at IS NOT NULL` 表示**这条赛道上**被冻结（L22）。**重新提交会产生新行，新行不带 `frozen_at`**，所以「重新提交才能恢复」是数据模型自带的，不需要额外逻辑。提交 AI 赛道不会解冻人类赛道那份。
 
 ### 我在这道题的匹配状态
 
 ```sql
-SELECT id, status, queued_at, started_at
+SELECT id, track, status, queued_at, started_at
 FROM matches
-WHERE user_id = :me AND problem_id = :problem
+WHERE user_id = :me AND track = :track
   AND status IN ('queued','running');
 ```
 
-唯一索引保证最多一行。
+唯一索引 `(user_id, track) WHERE status IN ('queued','running')` 保证每条赛道最多一行（L48）。**查的是赛道，不是题目**：同一个人在 AI 赛道的 match 和人类赛道的 match 互不影响，所以 `GET /problems/other/tracks/ai/match` 会返回同一个 match。
 
 ### 排队位次
 
@@ -1009,7 +1038,7 @@ WHERE status = 'queued'
   AND (queued_at, id) < (:my_queued_at, :my_id);
 ```
 
-「我前面还有几个人」= 比我早申请的排队中 match 数量。注意**跨题目**：队列是全局的（L42），不是每题一个。
+「我前面还有几个人」= 比我早申请的排队中 match 数量。**跨题目、跨赛道**——队列是一个，不是每题一个（L42）。但**这个数目前没有任何接口返回**：`GET /match` 只给状态和局数，排队位次是留给以后某个界面的查询，不是契约的一部分。写在这里是因为它对理解排序有用（L20 的「卡住」要靠它排查），不是承诺。
 
 ### 榜单（进行中 / 已结束）
 
@@ -1035,9 +1064,10 @@ WHERE r.problem_id = :problem
 ORDER BY r.value DESC, r.user_id;
 
 -- 已结束：冻结快照（快照里只有打过的人）
-SELECT u.username, s.rating, s.rank
+SELECT u.username, s.rating, s.rank, s.wins, s.losses, s.draws,
+       s.forfeits, s.matches_played, s.last_game_at
 FROM rating_snapshots s JOIN users u ON u.id = s.user_id
-WHERE s.problem_id = :problem
+WHERE s.problem_id = :problem AND s.track = :track
 ORDER BY s.rank;
 ```
 
@@ -1048,23 +1078,29 @@ ORDER BY s.rank;
 **快照也只含打过、且当时没被冻结的人**——生成快照的 SQL 要带同样的两条过滤：
 
 ```sql
-INSERT INTO rating_snapshots (problem_id, user_id, rating, rank, frozen_at)
-SELECT :problem_id, r.user_id, r.value,
+INSERT INTO rating_snapshots
+    (problem_id, user_id, track, rating, rank,
+     wins, losses, draws, forfeits, matches_played, last_game_at, frozen_at)
+SELECT :problem_id, r.user_id, r.track, r.value,
        ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
+       {wins_sql()}, {losses_sql()}, {draws_sql()},
+       {forfeits_sql()}, {matches_played_sql()}, {last_game_sql()},
        :now
   FROM ratings r
- WHERE r.problem_id = :problem_id
+ WHERE r.problem_id = :problem_id AND r.track = :track
    AND NOT EXISTS (被冻结条件，同实时榜)
    AND EXISTS (有效局条件，同上);
 ```
 
-两条过滤必须和实时榜逐字一致，原因和下面那段一样：不一致就会在结束那一刻跳变。代码里它们共用一个函数（`versus/rules/membership.py` 的 `not_frozen_sql`），测试 `test_the_frozen_ladder_matches_the_live_ladder` 守着这个等式。
+六段统计表达式全部来自 `versus/rules/membership.py`，和实时榜用的是**同一份代码**——不是抄一份相同的 SQL。
+
+两条过滤必须和实时榜逐字一致，原因和下面那段一样：不一致就会在结束那一刻跳变。代码里全部共用一个模块（`versus/rules/membership.py` 的 `not_frozen_sql`、`has_effective_game_sql` 和六个统计表达式），测试 `test_the_frozen_ladder_matches_the_live_one_row_for_row` 守着这个等式——逐行比、逐字段比，不只是比成员。
 
 **快照里的冻结是照相，不是视图**（L46）。结束那一刻正被冻结的人不在快照里；之后重新提交、解冻，不会把他补进去；之后有人被冻结，也不会把已在快照里的人拿掉。
 
-**零行快照检测不出来。** 「题目已结束」的判定是「`rating_snapshots` 里有没有这题的行」（L14）。如果结束瞬间所有上榜的人都被冻结，INSERT 写入零行，下一秒后台任务还会重试，题目一直读作 `ongoing`，直到有人重新提交。可见榜单两种情况下都为空，差别只有 `status`。要彻底修得加一个独立标记（新表或 `problems` 新列），而本项目没有迁移机制——记为接受的限制。
+**零行快照检测不出来。** 「题目已结束」的判定是「`rating_snapshots` 里有没有这题的行」（L14）。如果结束瞬间所有上榜的人都被冻结，INSERT 写入零行，下一秒后台任务还会重试，题目一直读作 `ongoing`，直到有人重新提交。可见榜单两种情况下都为空，差别只有 `status`。要彻底修得加一个独立标记（新表或 `problems` 新列），那需要一次 schema 迁移——记为接受的限制。轨道之间独立，一条赛道卡在 `ongoing` 不影响另一条。
 
-**实时榜另有一个接口**（L47）：`GET /api/problems/{id}/ladder/live` 永远返回实时榜，`/ladder` 仍在结束后返回快照。两个接口共用同一套成员规则，只是一个读 `ratings`、一个读 `rating_snapshots`。
+**实时榜另有一个接口**（L47）：`GET /api/problems/{id}/tracks/{track}/ladder/live` 永远返回实时榜，`/ladder` 仍在结束后返回快照。两个接口共用同一套成员规则，只是一个读 `ratings`、一个读 `rating_snapshots`。
 
 **「打过」看的是 `versus_records.player_a / player_b`，不是 `matches.user_id`。** 这两者不是一回事：`matches.user_id` 是**发起这一局 match 的人**，而一局里的另一方只是被抽中的对手。一个从没排过队、但被反复抽中打满全场的人，在 `versus_records` 里每一局都有他，在 `matches` 里却一行都没有。
 
@@ -1080,7 +1116,7 @@ SELECT :problem_id, r.user_id, r.value,
 
 | # | 不变量 | 靠什么保证 |
 |---|---|---|
-| I1 | 一个人同时最多一个 `queued` 或 `running` 的 match | 唯一索引 `matches_one_active_per_user` |
+| I1 | 一个人在同一条赛道上同时最多一个 `queued` 或 `running` 的 match（两条赛道可以各一个） | 唯一索引 `matches_one_active_per_user` |
 | I2 | 一个人在一道题上最多一条 `is_active=1` 的提交 | 唯一索引 `submissions_one_active` |
 | I3 | 一个 key 在库里最多出现一次 | 唯一索引 `records_key` |
 | I4 | `records.state='finished'` 的**对战**记录，`versus_records.verdict` 非空 | **应用层**（跨表，CHECK 做不到）+ 测试 |
@@ -1091,7 +1127,7 @@ SELECT :problem_id, r.user_id, r.value,
 | I8a | **未结束的记录**（`state` 为 created / dispatched）：`rating_*` 全为 NULL | 定义（还没结算） |
 | I9 | 一局用的代码是**建局时**写进 `records.files` 的，重派不换 | 结构上保证：重派只更新 `records` 的派发字段 |
 | I10 | `matches.status` 只可能按 §4.1 的箭头变化 | 应用层 |
-| I11 | 冻结只影响那道题 | 应用层（`WHERE problem_id=?`） |
+| I11 | 冻结只影响那道题的那条赛道 | 应用层（`WHERE problem_id=? AND track=?`） |
 | I12 | rating 更新是**零和**的：`Δa + Δb = 0` | Elo 公式 + 测试 |
 | I13 | `verdict` 不可能和 `outcome.result` 不一致 | 生成列，物理上同源 |
 | I14 | 每个 `finished` 的 `records` 行，如果是 `versus` 题，一定有一条 `versus_records` | **应用层**（建局时同一事务写入）+ 测试 |
@@ -1118,7 +1154,7 @@ SELECT :problem_id, r.user_id, r.value,
 | `record_outcomes` 表 | 评测数据直接放 `versus_records.outcome` 一列。拆表唯一的理由是性能，而这里没有性能问题 |
 | `records.refuses` 字段 | 从 `refusals` 表数出来，而且那里还有时间戳，信息更全 |
 | `matches.games_completed` | 从 `versus_records` 数出来 |
-| `ratings.games_played` | 同上 |
+| `ratings.games_played` | 同上（= `wins + losses + draws`）。**`rating_snapshots` 的那几列是例外**：快照是最终结果的完整副本，战绩必须一起冻，见 §`rating_snapshots` |
 | `versus_records.verdict` 的独立写入 | 改成生成列，从 `outcome` 自动派生 |
 | `players` 之类的中间表 | 一局只有两个人，`player_a` / `player_b` 两个外键足够 |
 | **`records.player_a/b`、`match_id`、`outcome`、`verdict`、`rating_*`** | **2026-11-19 拆到 `versus_records`。它们只在对战题里有意义，不该出现在所有题型共用的派发表里** |
@@ -1140,7 +1176,7 @@ SELECT :problem_id, r.user_id, r.value,
 
 ## 八、规模估算
 
-按 ≤20 人（U1）、每题一个池：
+按 ≤20 人（U1）、每题每赛道一个池：
 
 | 表 | 一年后的量级 |
 |---|---|
@@ -1166,6 +1202,6 @@ SELECT :problem_id, r.user_id, r.value,
 | 2 | `outcome` 超过某个大小是否报警 | 出现第一道大判决书的题时 |
 | 3 | 备份方式 | 上线前 |
 | 4 | 多语言提交（E1 只允许 Python） | 出现第二道题时 |
-| 5 | 榜单是否只包含「有激活提交的人」 | 接口层讨论时 |
+| 5 | ~~榜单是否只包含「有激活提交的人」~~ → **已定**：至少打过一局有效局，且当前未被冻结（L46）；「有激活提交」是候选池的规则，不是榜单的 | 已解决 |
 | 6 | 冻结后是否需要「申诉 / 解冻」的运维动作 | 第一次真正发生违规时 |
-| 7 | 结束快照的触发时机（1 Hz 的检查，还是精确到 `ends_at`） | 实现时 |
+| 7 | ~~结束快照的触发时机~~ → **已定**：每秒检查一次（`tick_seconds`），不是精确调度 | 已解决 |

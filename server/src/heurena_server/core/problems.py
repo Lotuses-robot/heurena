@@ -3,16 +3,19 @@
 Split from `packs.py` (which is pure filesystem work) because this needs a
 cursor. Loading is permissive about a pack it cannot read -- one bad problem
 must not keep the platform from starting -- but refuses to load a pack whose
-`endsAt` has moved, because L15 says that time is written once.
+`endsAt` has moved, because L15 says that time is written once. The same rule
+covers `tracks` (L48): a track that has matches cannot be deleted, so a change
+to the list is refused rather than applied.
 
 The fingerprint is allowed to change: editing a statement or fixing a judge is
 normal, and the old ratings stand (B4a accepts that a versus problem's ladder
 mixes rules across such an edit). A changed fingerprint is logged; a changed
-`endsAt` is refused.
+`endsAt` or `tracks` is refused.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 
@@ -51,7 +54,7 @@ def load_all(cur, *, root: str, now: str) -> list[str]:
             continue
         try:
             _upsert(cur, pack, now)
-        except _EndsAtChanged as exc:
+        except _ImmutableChanged as exc:
             log.error("problem %s refused: %s", name, exc)
             continue
         loaded.append(pack.id)
@@ -59,35 +62,53 @@ def load_all(cur, *, root: str, now: str) -> list[str]:
     return loaded
 
 
-class _EndsAtChanged(Exception):
-    pass
+class _ImmutableChanged(Exception):
+    """A field that is written once was edited on disk."""
 
 
 def _upsert(cur, pack: packs.Pack, now: str) -> None:
-    cur.execute("SELECT fingerprint, ends_at FROM problems WHERE id=?", (pack.id,))
+    cur.execute("SELECT fingerprint, ends_at, tracks FROM problems WHERE id=?",
+                (pack.id,))
     row = cur.fetchone()
+
+    tracks_json = json.dumps(list(pack.tracks), ensure_ascii=False)
 
     if row is None:
         cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
             " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
-            " fingerprint,loaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " tracks,fingerprint,loaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pack.id, pack.title, pack.kind, pack.statement_path,
                 pack.judge_path, pack.starts_at, pack.ends_at,
                 pack.estimated_duration_ms, pack.total_memory_mb,
-                pack.fingerprint, now,
+                tracks_json, pack.fingerprint, now,
             ),
         )
         log.info("problem %s loaded", pack.id)
         return
 
-    old_fingerprint, old_ends_at = row
+    old_fingerprint, old_ends_at, old_tracks = row
     if old_ends_at != pack.ends_at:
-        raise _EndsAtChanged(
+        raise _ImmutableChanged(
             f"endsAt changed from {old_ends_at} to {pack.ends_at}; "
             "L15 says the end time is written once"
         )
+
+    # Track ids, not the whole objects: renaming a track is harmless and is the
+    # kind of edit that happens while writing a statement. Adding or removing
+    # one is not -- existing matches and ratings name a track, and a comment
+    # change would silently orphan them.
+    if json.loads(old_tracks) != list(pack.tracks):
+        old_ids = [t.get("id") for t in json.loads(old_tracks)]
+        new_ids = [t["id"] for t in pack.tracks]
+        if old_ids != new_ids:
+            raise _ImmutableChanged(
+                f"tracks changed from {old_ids} to {new_ids}; "
+                "L48 says the track list is written once"
+            )
+        log.info("problem %s: a track was renamed or its rule edited; "
+                 "ids are unchanged, so this is allowed", pack.id)
 
     if old_fingerprint != pack.fingerprint:
         log.warning(
@@ -99,10 +120,10 @@ def _upsert(cur, pack: packs.Pack, now: str) -> None:
     cur.execute(
         "UPDATE problems SET title=?,kind=?,statement_path=?,judge_path=?,"
         " starts_at=?,estimated_duration_ms=?,total_memory_mb=?,"
-        " fingerprint=?,loaded_at=? WHERE id=?",
+        " tracks=?,fingerprint=?,loaded_at=? WHERE id=?",
         (
             pack.title, pack.kind, pack.statement_path, pack.judge_path,
             pack.starts_at, pack.estimated_duration_ms, pack.total_memory_mb,
-            pack.fingerprint, now, pack.id,
+            tracks_json, pack.fingerprint, now, pack.id,
         ),
     )

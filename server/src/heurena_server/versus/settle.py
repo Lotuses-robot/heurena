@@ -79,36 +79,41 @@ def _encode(outcome: dict) -> str:
     return json.dumps(outcome, ensure_ascii=False)
 
 
-def _ratings(cur, problem_id: str, player_a: int, player_b: int) -> tuple[int, int]:
+def _ratings(cur, problem_id: str, track: str,
+             player_a: int, player_b: int) -> tuple[int, int]:
     def value(user_id):
         cur.execute(
-            "SELECT value FROM ratings WHERE user_id=? AND problem_id=?",
-            (user_id, problem_id),
+            "SELECT value FROM ratings"
+            " WHERE user_id=? AND problem_id=? AND track=?",
+            (user_id, problem_id, track),
         )
         row = cur.fetchone()
         if row is None:
             # Every submission creates one, so a missing row means the account
             # got into a game without submitting. Loud is right.
-            raise KeyError(f"no rating for user {user_id} on {problem_id}")
+            raise KeyError(
+                f"no rating for user {user_id} on {problem_id}/{track}")
         return row[0]
 
     return value(player_a), value(player_b)
 
 
-def _problem_of(cur, match_id: int) -> str:
-    cur.execute("SELECT problem_id FROM matches WHERE id=?", (match_id,))
-    return cur.fetchone()[0]
+def _track_of(cur, match_id: int) -> tuple[str, str]:
+    """The match's problem and track -- what every write here is scoped to."""
+    cur.execute("SELECT problem_id, track FROM matches WHERE id=?", (match_id,))
+    return cur.fetchone()
 
 
 def _score(cur, *, record_id, verdict, match_id, player_a, player_b, now) -> None:
-    problem_id = _problem_of(cur, match_id)
-    a_before, b_before = _ratings(cur, problem_id, player_a, player_b)
+    problem_id, track = _track_of(cur, match_id)
+    a_before, b_before = _ratings(cur, problem_id, track, player_a, player_b)
     a_after, b_after = elo.new_ratings(a_before, b_before, verdict)
 
     for user_id, value in ((player_a, a_after), (player_b, b_after)):
         cur.execute(
-            "UPDATE ratings SET value=?, updated_at=? WHERE user_id=? AND problem_id=?",
-            (value, now, user_id, problem_id),
+            "UPDATE ratings SET value=?, updated_at=?"
+            " WHERE user_id=? AND problem_id=? AND track=?",
+            (value, now, user_id, problem_id, track),
         )
 
     cur.execute(
@@ -139,14 +144,18 @@ def _void(cur, *, record_id, verdict, match_id, player_a, player_b, now) -> None
 
     L24 holds throughout: no rating moves for either side, and the ratings of
     games already completed in the match are untouched.
+
+    **Everything here is per track** (L48). The freeze, the rating lookup and
+    the abort each name the match's track, so a violation on the human track
+    leaves the AI-track entry and any AI-track match alone.
     """
     violator = outcomes.violator_of(verdict, player_a, player_b)
-    problem_id = _problem_of(cur, match_id)
+    problem_id, track = _track_of(cur, match_id)
 
     cur.execute(
         "UPDATE submissions SET frozen_at=?"
-        " WHERE user_id=? AND problem_id=? AND is_active=1",
-        (now, violator, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
+        (now, violator, problem_id, track),
     )
 
     # The violator's own match always stops. When they are the owner this is
@@ -154,8 +163,9 @@ def _void(cur, *, record_id, verdict, match_id, player_a, player_b, now) -> None
     # one, or none at all.
     cur.execute(
         "UPDATE matches SET status='aborted', finished_at=?, end_reason='violation'"
-        " WHERE user_id=? AND problem_id=? AND status IN ('queued','running')",
-        (now, violator, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=?"
+        "   AND status IN ('queued','running')",
+        (now, violator, problem_id, track),
     )
 
     if violator == player_a:

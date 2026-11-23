@@ -1,0 +1,274 @@
+"""Upgrading a v1 database to v2 (tracks), and the two paths agreeing.
+
+The property that matters is not "the migration runs". It is that a database
+that was upgraded and one that was created fresh are **the same database**:
+same columns, same primary keys, same indices, same meaning for every old row.
+A server started on an upgraded database and a server started on a fresh one
+must answer identically, or the upgrade is a fork.
+
+`v1.sql` is the real v1 schema, frozen from git before the change. It is never
+edited; the point is to migrate the structure that actually shipped.
+"""
+
+import sqlite3
+import unittest
+from pathlib import Path
+
+from heurena_server import migrations
+from heurena_server.core.db import create_schema
+from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
+from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
+
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+V1 = Path(migrations.__file__).parent / "v1.sql"
+NOW = "2026-11-19T10:00:00Z"
+
+
+def open_memory() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def build_v1(conn) -> None:
+    conn.executescript(V1.read_text(encoding="utf-8"))
+    conn.execute("PRAGMA user_version=1")
+
+
+def build_v2(conn) -> None:
+    create_schema(conn, ALL_SCHEMAS)
+
+
+def shape(conn) -> dict:
+    """Every table's columns, primary keys, and indices.
+
+    Columns are keyed by name, not position: `ALTER TABLE ADD COLUMN` appends,
+    so an upgraded table lists `track` last while a fresh one has it where the
+    schema file puts it. SQLite has no positional INSERT here and no
+    `SELECT *` over these tables (checked), so position carries no meaning --
+    but the name, type, nullability and default must match exactly.
+    """
+    tables = {}
+    for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " AND name NOT LIKE 'sqlite_%' ORDER BY name"):
+        columns = {
+            row[1]: (row[2].upper(), row[3], row[4], row[5])
+            for row in conn.execute(f"PRAGMA table_info({name})")
+        }
+        indices = sorted(
+            (row[1], row[2])
+            for row in conn.execute(f"PRAGMA index_list({name})")
+            if not row[1].startswith("sqlite_autoindex")
+        )
+        tables[name] = (columns, indices)
+    return tables
+
+
+class UpgradeCase(unittest.TestCase):
+    def setUp(self):
+        self.conn = open_memory()
+        build_v1(self.conn)
+        self.seed()
+
+    def tearDown(self):
+        self.conn.close()
+
+    def seed(self):
+        c = self.conn
+        c.execute("INSERT INTO users (id,username,password_hash,created_at)"
+                  " VALUES (1,'alice','x',?)", (NOW,))
+        c.execute("INSERT INTO users (id,username,password_hash,created_at)"
+                  " VALUES (2,'bob','x',?)", (NOW,))
+        c.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " fingerprint,loaded_at) VALUES ('gomoku','G','versus','s.md',"
+            " 'judge.py','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',"
+            " 60000,512,'fp',?)", (NOW,))
+        c.execute("INSERT INTO submissions (id,user_id,problem_id,code,"
+                  "submitted_at) VALUES (10,1,'gomoku','old','2026-02-01T00:00:00Z')")
+        c.execute("INSERT INTO submissions (id,user_id,problem_id,code,"
+                  "submitted_at,is_active,frozen_at)"
+                  " VALUES (11,1,'gomoku','newer',?,0,?)",
+                  ("2026-02-02T00:00:00Z", "2026-02-03T00:00:00Z"))
+        c.execute("INSERT INTO ratings (user_id,problem_id,value,updated_at)"
+                  " VALUES (1,'gomoku',1620,?)", (NOW,))
+        c.execute("INSERT INTO ratings (user_id,problem_id,value,updated_at)"
+                  " VALUES (2,'gomoku',1380,?)", (NOW,))
+        c.execute(
+            "INSERT INTO matches (id,user_id,problem_id,status,queued_at,"
+            " games_target) VALUES (20,1,'gomoku','finished',?,10)", (NOW,))
+        c.execute(
+            "INSERT INTO records (id,problem_id,seed,files,players,state,created_at)"
+            " VALUES (30,'gomoku','s','{}',2,'finished',?)", (NOW,))
+        c.execute(
+            "INSERT INTO versus_records (record_id,match_id,game_index,player_a,"
+            " player_b,outcome) VALUES (30,20,1,1,2,'{\"result\":\"a_win\"}')")
+        c.execute(
+            "INSERT INTO rating_snapshots (problem_id,user_id,rating,rank,frozen_at)"
+            " VALUES ('gomoku',1,1620,1,?)", (NOW,))
+        c.execute(
+            "INSERT INTO rating_snapshots (problem_id,user_id,rating,rank,frozen_at)"
+            " VALUES ('gomoku',2,1380,2,?)", (NOW,))
+
+
+class TestNothingIsLost(UpgradeCase):
+    def test_the_version_advances(self):
+        self.assertEqual(migrations.run(self.conn),
+                         migrations.latest_version())
+        self.assertEqual(
+            self.conn.execute("PRAGMA user_version").fetchone()[0],
+            migrations.latest_version())
+
+    def test_a_v1_snapshot_gains_the_record_columns_as_zero(self):
+        """v1 snapshots never recorded a record, so zeros are the honest value.
+
+        Recomputing would be a lie: games can be played after a freeze (L14),
+        so counting now gives a different number from the one the frozen table
+        showed at the time. Zero and a NULL `last_game_at` read as "not
+        recorded".
+        """
+        migrations.run(self.conn)
+        rows = self.conn.execute(
+            "SELECT user_id, wins, losses, draws, forfeits, matches_played,"
+            " last_game_at FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.assertEqual(rows, [
+            (1, 0, 0, 0, 0, 0, None),
+            (2, 0, 0, 0, 0, 0, None),
+        ])
+
+    def test_every_row_survives_and_lands_in_main(self):
+        migrations.run(self.conn)
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM ratings").fetchone()[0], 2)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT value FROM ratings WHERE user_id=1").fetchone()[0], 1620)
+        tracks = {row[0] for row in self.conn.execute("SELECT track FROM ratings")}
+        self.assertEqual(tracks, {"main"})
+
+    def test_submission_history_and_freeze_flags_survive(self):
+        migrations.run(self.conn)
+        rows = self.conn.execute(
+            "SELECT id, is_active, frozen_at, track FROM submissions ORDER BY id"
+        ).fetchall()
+        self.assertEqual(rows, [
+            (10, 1, None, "main"),
+            (11, 0, "2026-02-03T00:00:00Z", "main"),
+        ])
+
+    def test_the_snapshot_survives(self):
+        migrations.run(self.conn)
+        rows = self.conn.execute(
+            "SELECT user_id, rating, rank, track FROM rating_snapshots ORDER BY rank"
+        ).fetchall()
+        self.assertEqual(rows, [(1, 1620, 1, "main"), (2, 1380, 2, "main")])
+
+    def test_games_still_join_to_their_match(self):
+        migrations.run(self.conn)
+        (verdict,) = self.conn.execute(
+            "SELECT v.verdict FROM versus_records v JOIN matches m ON m.id=v.match_id"
+            " WHERE m.track='main'").fetchone()
+        self.assertEqual(verdict, "a_win")
+
+    def test_problems_get_the_default_track_list(self):
+        migrations.run(self.conn)
+        import json
+        (raw,) = self.conn.execute(
+            "SELECT tracks FROM problems WHERE id='gomoku'").fetchone()
+        self.assertEqual(json.loads(raw), [{"id": "main", "name": "默认"}])
+
+    def test_no_dangling_references(self):
+        migrations.run(self.conn)
+        self.assertEqual(
+            self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+
+class TestTheTwoPathsAgree(unittest.TestCase):
+    """An upgraded database and a fresh one must be indistinguishable."""
+
+    def _shape(self, build, migrate):
+        conn = open_memory()
+        try:
+            build(conn)
+            if migrate:
+                migrations.run(conn)
+            return shape(conn)
+        finally:
+            conn.close()
+
+    def test_same_tables_columns_and_indices(self):
+        upgraded = self._shape(build_v1, migrate=True)
+        fresh = self._shape(build_v2, migrate=False)
+        self.assertEqual(upgraded, fresh)
+
+    def test_fresh_databases_are_born_at_the_latest_version(self):
+        conn = open_memory()
+        try:
+            build_v2(conn)
+            self.assertEqual(
+                conn.execute("PRAGMA user_version").fetchone()[0],
+                migrations.latest_version())
+        finally:
+            conn.close()
+
+    def test_migrating_twice_is_a_no_op(self):
+        conn = open_memory()
+        try:
+            build_v1(conn)
+            migrations.run(conn)
+            before = shape(conn)
+            self.assertEqual(migrations.run(conn), migrations.latest_version())
+            self.assertEqual(shape(conn), before)
+        finally:
+            conn.close()
+
+    def test_a_version_zero_database_is_left_to_create_schema(self):
+        conn = open_memory()
+        try:
+            self.assertEqual(migrations.run(conn), 0)
+        finally:
+            conn.close()
+
+
+class TestTheNewUniqueness(UpgradeCase):
+    """The partial indices now include the track, which is the whole point."""
+
+    def test_one_active_submission_per_track(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO submissions (user_id,problem_id,track,code,submitted_at)"
+            " VALUES (1,'gomoku','human','hand written',?)", (NOW,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO submissions (user_id,problem_id,track,code,submitted_at)"
+                " VALUES (1,'gomoku','human','second',?)", (NOW,))
+
+    def test_one_active_match_per_track_but_two_tracks_at_once(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO matches (user_id,problem_id,track,status,queued_at,"
+            " games_target) VALUES (1,'gomoku','ai','queued',?,10)", (NOW,))
+        self.conn.execute(
+            "INSERT INTO matches (user_id,problem_id,track,status,queued_at,"
+            " games_target) VALUES (1,'gomoku','human','queued',?,10)", (NOW,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO matches (user_id,problem_id,track,status,queued_at,"
+                " games_target) VALUES (1,'gomoku','ai','running',?,10)", (NOW,))
+
+    def test_a_rating_exists_per_track(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO ratings (user_id,problem_id,track,value,updated_at)"
+            " VALUES (1,'gomoku','human',1500,?)", (NOW,))
+        rows = self.conn.execute(
+            "SELECT track FROM ratings WHERE user_id=1 ORDER BY track").fetchall()
+        self.assertEqual(rows, [("human",), ("main",)])
+
+
+if __name__ == "__main__":
+    unittest.main()

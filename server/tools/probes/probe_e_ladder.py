@@ -1,7 +1,7 @@
 """Direction E: the ladder, live and frozen.
 
 The suspicion under test: `store.ladder`'s live query decides membership from
-`versus_records.player_a/b`, while `advance._freeze_ended_problems` decides it
+`versus_records.player_a/b`, while `advance._freeze_ended_tracks` decides it
 from `matches.user_id IN (...)`. Those are different questions.
 
   * live   -- "did I play an effective game on this problem"

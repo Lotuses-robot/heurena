@@ -6,6 +6,7 @@ resources. None of these touch `records` or any versus table.
 
 from __future__ import annotations
 
+import json
 import re
 
 from heurena_server.core import accounts, clock, packs
@@ -109,57 +110,111 @@ def me(cur, *, token: str | None, now: str) -> dict:
 # ── problems ─────────────────────────────────────────────────────────────────
 
 
-def list_problems(cur, *, now: str, is_ended=None) -> dict:
-    """Every problem with its phase.
+def list_problems(cur, *, now: str, tracks_of=None) -> dict:
+    """Every problem with its phase and the tracks it declares.
 
-    `is_ended` is the problem type's predicate -- see `_status`. The api layer
-    passes versus's; core has no opinion on what "ended" means.
+    `tracks_of` is the problem type's predicate for "has this track ended" --
+    see `_status`. Tracks themselves carry no status: a track is a declaration
+    (id, name, rule), and the one track-level fact that exists -- whether its
+    ladder is still live -- is answered by that track's ladder endpoint. A
+    second copy here would be the same fact maintained twice.
     """
     cur.execute(
-        "SELECT id, title, starts_at, ends_at FROM problems ORDER BY id"
+        "SELECT id, title, kind, starts_at, ends_at, tracks"
+        " FROM problems ORDER BY id"
     )
     items = []
-    for problem_id, title, starts_at, ends_at in cur.fetchall():
+    for (problem_id, title, kind, starts_at, ends_at,
+         tracks_json) in cur.fetchall():
+        statuses = _ended_by_track(cur, problem_id, tracks_json, tracks_of)
         items.append(
             {
                 "id": problem_id,
+                "kind": kind,
                 "title": title,
-                "status": _status(cur, problem_id, starts_at, now, is_ended),
+                "status": _summarise(statuses, starts_at, now),
                 "startsAt": starts_at,
                 "endsAt": ends_at,
+                "tracks": _declared_tracks(tracks_json),
             }
         )
     return {"items": items}
 
 
-def get_problem(cur, *, problem_id: str, now: str, is_ended=None) -> dict:
-    """The problem itself. The caller adds `mySubmission` / `myMatch`.
+def get_problem(cur, *, problem_id: str, now: str, tracks_of=None) -> dict:
+    """The problem itself. The caller adds the per-track "mine" fields.
 
-    Those two are versus knowledge, so they are composed in api/app.py rather
-    than here -- core must not import versus (docs/server-模块划分.md §五).
+    Those are versus knowledge, so they are composed in api/app.py rather than
+    here -- core must not import versus (docs/server-模块划分.md §五).
     """
     cur.execute(
-        "SELECT title, statement_path, starts_at, ends_at FROM problems WHERE id=?",
+        "SELECT title, kind, statement_path, starts_at, ends_at, tracks"
+        " FROM problems WHERE id=?",
         (problem_id,),
     )
     row = cur.fetchone()
     if row is None:
         raise ApiError(404, "problem_not_found", "题目不存在")
-    title, statement_path, starts_at, ends_at = row
+    title, kind, statement_path, starts_at, ends_at, tracks_json = row
 
     try:
         media = packs.load_pack(f"{_problems_dir}/{problem_id}").files()
     except packs.LoadError as exc:
         raise ApiError(500, "internal_error", f"题目文件不可读: {exc}") from exc
 
+    statuses = _ended_by_track(cur, problem_id, tracks_json, tracks_of)
     return {
         "id": problem_id,
+        "kind": kind,
         "title": title,
-        "status": _status(cur, problem_id, starts_at, now, is_ended),
+        "status": _summarise(statuses, starts_at, now),
         "startsAt": starts_at,
         "endsAt": ends_at,
+        "tracks": _declared_tracks(tracks_json),
         "statement": media.get(statement_path, ""),
     }
+
+
+def _declared_tracks(tracks_json: str) -> list[dict]:
+    """The track list stored on the problem, as the pack declared it.
+
+    Falls back to the default track rather than raising: this value is written
+    by the loader from a validated pack, but L31 permits editing the database
+    directly, and one malformed row must not make the whole problem list 500.
+    """
+    try:
+        value = json.loads(tracks_json)
+        tracks = [
+            {**item, "id": item["id"]}
+            for item in value
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
+        return tracks or [dict(packs.DEFAULT_TRACKS[0])]
+    except (TypeError, ValueError, KeyError):
+        return [dict(packs.DEFAULT_TRACKS[0])]
+
+
+def _ended_by_track(cur, problem_id: str, tracks_json: str,
+                    tracks_of=None) -> list[bool]:
+    """Whether each declared track has a frozen ladder.
+
+    Not exposed: this exists only so `_summarise` can answer for the problem as
+    a whole. A caller wanting a track's phase asks that track's ladder, which
+    is the one place the answer is maintained.
+    """
+    return [
+        bool(tracks_of(cur, problem_id, track["id"])) if tracks_of else False
+        for track in _declared_tracks(tracks_json)
+    ]
+
+
+def _summarise(ended: list[bool], starts_at: str, now: str) -> str:
+    """All tracks ended -> ended; nothing started -> upcoming; else ongoing."""
+    if ended and all(ended):
+        return "ended"
+    if now < starts_at:
+        return "upcoming"
+    return "ongoing"
 
 
 def get_resources(cur, *, problem_id: str) -> dict:
@@ -181,6 +236,26 @@ def get_resources(cur, *, problem_id: str) -> dict:
             for name in pack.resources if name in media
         ]
     }
+
+
+def get_view(cur, *, problem_id: str) -> dict:
+    """The pack's renderer, as source text.
+
+    Separate from `get_resource` on purpose. A resource is a file the pack
+    offers to *people* -- a template, a rule module. The view is a file the
+    *frontend* loads and runs, and it is declared on its own in `meta.json`
+    (L57), so it is fetched from its own path.
+
+    A pack without one is not an error the caller caused: it just has no
+    renderer, and the frontend falls back to showing the raw `data`.
+    """
+    pack = _pack_of(cur, problem_id)
+    if pack.view is None:
+        raise ApiError(404, "no_view", "这道题没有提供渲染脚本")
+    media = pack.files()
+    if pack.view not in media:
+        raise ApiError(404, "no_view", "渲染脚本不存在")
+    return {"name": pack.view, "content": media[pack.view]}
 
 
 def get_resource(cur, *, problem_id: str, name: str) -> dict:
@@ -219,15 +294,3 @@ def _pack_of(cur, problem_id: str) -> packs.Pack:
         raise ApiError(500, "internal_error", f"题目文件不可读: {exc}") from exc
 
 
-def _status(cur, problem_id: str, starts_at: str, now: str,
-            is_ended=None) -> str:
-    """`upcoming` / `ongoing` / `ended`.
-
-    "ended" is the problem type's answer -- for versus it means a frozen ladder
-    exists, which core cannot see. The caller passes `is_ended`; without one the
-    problem is never reported as ended, which is the correct fallback for a type
-    that has no end state of its own.
-    """
-    if is_ended is not None and is_ended(cur, problem_id):
-        return "ended"
-    return "upcoming" if now < starts_at else "ongoing"

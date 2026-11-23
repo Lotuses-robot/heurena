@@ -117,7 +117,7 @@ def run(workdir, port, packs_dir):
         print("4. a missing problem")
         for path in ("/api/problems/ghost",
                      "/api/problems/ghost/resources",
-                     "/api/problems/ghost/ladder",
+                     "/api/problems/ghost/tracks/main/ladder",
                      "/api/problems/ghost/games"):
             status, payload, _, _ = client.call("GET", path, cookie=cookie)
             check(f"{path} is 404", status == 404, f"{status} {payload}")

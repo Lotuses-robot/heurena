@@ -147,6 +147,32 @@ class TestOverline(unittest.TestCase):
     def test_black_loses_with_six_in_a_row(self):
         self.assertEqual(evaluate(self.BLACK_ROWS, renju.BLACK), "overline")
 
+    def test_black_loses_with_six_in_every_direction(self):
+        """Regression: the overline check used to run on the horizontal only.
+
+        `foul` called `_line(board, r, c, 0, 1)` once -- which is the
+        horizontal -- so a vertical or diagonal six was never seen. That made
+        a black six-in-a-row *not* a foul in three of the four directions,
+        while four-four and three-three were checked in all of them.
+
+        A test that only used the horizontal rows passed throughout; these
+        four boards are the ones that would have failed.
+        """
+        # Build the four shapes directly rather than as text: the point is
+        # the direction, and a hand-drawn diagonal is easy to get wrong.
+        for dr, dc, label in ((0, 1, "horizontal"), (1, 0, "vertical"),
+                              (1, 1, "diagonal"), (1, -1, "anti-diagonal")):
+            board = renju.new_board(9)
+            r0, c0 = 4, 4
+            for step in range(-3, 2):
+                rr, cc = r0 + dr * step, c0 + dc * step
+                if 0 <= rr < 9 and 0 <= cc < 9:
+                    board[rr][cc] = renju.BLACK
+            board[r0 + dr * 2][c0 + dc * 2] = renju.BLACK
+            self.assertEqual(
+                renju.foul(board, r0 + dr * 2, c0 + dc * 2), "overline",
+                f"black six along the {label} must be a foul")
+
     def test_white_wins_with_six_in_a_row(self):
         # The asymmetry that makes this renju and not gomoku. The board has to
         # be white's own stones -- evaluating a black board as white asks a

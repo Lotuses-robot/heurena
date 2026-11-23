@@ -24,22 +24,22 @@
 | 我是谁 | `GET /api/auth/me`（未登录回 `{"user": null}`） |
 | 题目列表 | `GET /api/problems` |
 | 题面 | `GET /api/problems/{id}` |
-| 榜单 | `GET /api/problems/{id}/ladder`、`GET /api/problems/{id}/ladder/live` |
+| 榜单 | `GET /api/problems/{id}/tracks/{track}/ladder`、`…/ladder/live` |
 
 **未登录看不到**（401）：
 
 | 什么 | 端点 |
 |---|---|
 | 资源包 | `GET /api/problems/{id}/resources` |
-| 我的提交 | `GET` / `PUT /api/problems/{id}/submission` |
-| 我的对局记录 | `GET /api/problems/{id}/games` |
-| 我的匹配 | `GET` / `POST` / `DELETE /api/problems/{id}/match` |
+| 我的提交 | `GET` / `PUT /api/problems/{id}/tracks/{track}/submission` |
+| 对局记录 | `GET /api/problems/{id}/tracks/{track}/games`（一条赛道的，或 `?by=<用户名>` 只看某人的） |
+| 我的匹配 | `GET` / `POST` / `DELETE /api/problems/{id}/tracks/{track}/match` |
 
 **为什么题面和榜单公开**：把链接发给社团结识的人时，他先能看看玩什么、谁在打。资源包不公开，因为它是给参与者用的（示范框架 + 交互测试）。
 
 **榜单公开意味着用户名公开。** 未登录的人能看到所有参与者叫什么。20 人的小圈子里这没问题，但要知道这是「公开信息」，不是「登录后才知道」。
 
-**对局记录只有当事人能看。** 即使题目已结束，别人也看不到你和谁打过、谁赢谁输。`GET /api/problems/{id}/games` 始终只返回自己的记录。
+**对局记录要登录才能看**（L52）。`GET /api/problems/{id}/tracks/{track}/games` 返回**一条赛道的对局流**；带 `?by=<用户名>` 只保留那个人参与的。**未登录一律 401**，不管带不带 `by`。赛道在路径里而不是查询参数（L54）——一局属于一条赛道。题目页**不带任何对局数据**（L53）——要看自己的，就带 `by=<自己>&limit=10`。
 
 **前端要能渲染两种状态**。题目页在未登录时也必须能显示：题面、榜单；提交框、匹配按钮、对局记录区域显示「登录后可用」。
 
@@ -93,7 +93,7 @@
 页码分页：
 
 ```
-GET /api/problems/{id}/games?page=2&limit=20
+GET /api/problems/{id}/tracks/{track}/games?page=2&limit=20
 ```
 
 响应：
@@ -125,7 +125,7 @@ HTTP/1.1 401 Unauthorized
 
 **`GET /api/auth/me` 是例外**：未登录时返回 `200` + `{"user": null}`，不报错。前端用它判断要不要显示登录页，避免把「首次探测」和「真的未登录」混为一谈。
 
-**`GET /api/problems/{id}`、`GET /api/problems/{id}/ladder`、`GET /api/problems/{id}/ladder/live` 也特殊**：未登录时正常返回数据，只是「我的」那部分字段为 `null`。见各端点说明。
+**`GET /api/problems/{id}` 和两个榜单接口也特殊**：未登录时正常返回数据，只是「我的」那部分字段为 `null`。见各端点说明。
 
 前端拦截器：除这两个例外，任何 401 → 跳登录页。
 
@@ -259,10 +259,15 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
   "items": [
     {
       "id": "gomoku",
+      "kind": "versus",
       "title": "五子棋",
       "status": "ongoing",
       "startsAt": "2026-11-20T00:00:00Z",
-      "endsAt": "2026-12-20T00:00:00Z"
+      "endsAt": "2026-12-20T00:00:00Z",
+      "tracks": [
+        { "id": "ai",    "name": "AI 赛道" },
+        { "id": "human", "name": "人类赛道" }
+      ]
     }
   ]
 }
@@ -273,58 +278,75 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 | 值 | 什么时候 | 题面/榜/资源 | 提交 | 匹配 |
 |---|---|---|---|---|
 | `upcoming` | 现在还没到 `startsAt` | ✅ 都能看 | ❌ 409 `problem_not_started` | ❌ 409 `problem_not_started` |
-| `ongoing` | 在开始和结束之间，且还没有结束快照 | ✅ | ✅ | ✅ |
-| `ended` | 已经有结束快照 | ✅ | ✅（L14：结束后照常可玩） | ✅ |
+| `ongoing` | 已经开始，但不是每条赛道都有结束快照 | ✅ | ✅ | ✅ |
+| `ended` | 每条赛道都有结束快照 | ✅ | ✅（L14：结束后照常可玩） | ✅ |
 
 **`upcoming` 不是「隐藏」，是「锁定」。** 用户能提前读题、提前拿到资源包写代码，到时间就能提交。这符合 P4「让试出一道题好不好玩变便宜」。
 
 **判断顺序**（从后往前）：
 
-1. 有结束快照 → `ended`
+1. **每条赛道都有快照** → `ended`
 2. `now < startsAt` → `upcoming`
 3. 否则 → `ongoing`
+
+**「每条赛道」**：一道题可以有两条赛道，AI 赛道冻了而人类赛道还在打，题目整体读作 `ongoing`（L48）。只有全部结束才算结束。
 
 **注意 `ended` 优先于 `upcoming`**：如果一道题结束时间早于开始时间（配置错误），它会一直显示 `ended`。
 
 **`ended` 不看 `endsAt`**：结束时间到了但后台任务还没跑快照的那几秒里，题目仍然是 `ongoing`。这和「榜单显示哪一份」是同一个判断。
 
-**不分页。** 题目数量是个位数。
+**`tracks` 里没有 `status`。** 赛道是一份声明（`id` / `name` / `rule`），不是阶段。某条赛道还开着没有，问它自己的榜单——`GET …/tracks/{track}/ladder` 的 `status` 就是三个值，正是为赛道准备的。
 
-**`status` 怎么算**：三个条件按 §二 的优先级判断（快照 → 开始时间 → 进行中）。
+**不分页。** 题目数量是个位数。
 
 ### GET `/api/problems/{id}`
 
-题目页需要的全部内容。
+题目本身：题面、赛道声明、起止时间、状态。
 
-**公开**：未登录也能拿到。未登录时 `mySubmission` 和 `myMatch` 都是 `null`。
+**公开，而且对每个人返回同一份。** 这个端点**根本不读 session**——登录与否，响应逐字节相同（L53）。
 
 **成功** `200`
 
 ```json
 {
   "id": "gomoku",
+  "kind": "versus",
   "title": "五子棋",
   "status": "ongoing",
   "startsAt": "2026-11-20T00:00:00Z",
   "endsAt": "2026-12-20T00:00:00Z",
-  "statement": "# 五子棋\n\n两人轮流落子……",
-  "mySubmission": {
-    "id": 41,
-    "submittedAt": "2026-11-21T10:00:00Z",
-    "sizeBytes": 2048,
-    "frozen": false
-  },
-  "myMatch": null
+  "tracks": [
+    { "id": "ai",    "name": "AI 赛道",
+      "rule": "不限制写法。" },
+    { "id": "human", "name": "人类赛道",
+      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成。" }
+  ],
+  "statement": "# 五子棋
+
+两人轮流落子……"
 }
 ```
 
 | 字段 | 说明 |
 |---|---|
+| `kind` | 题目类型。现在只有 `versus`。前端按它决定渲染哪套界面；由题包声明，写入后不变 |
+| `tracks` | 每条声明过的赛道：`id`、`name`、可选的 `rule`（题包里的规则文字）。**没有 `status`**——那条赛道还开着没有，问它的榜单 |
 | `statement` | **Markdown 原文**，前端渲染 |
-| `mySubmission` | 我当前激活的提交摘要；没交过或**未登录**是 `null` |
-| `myMatch` | 我的匹配状态；没有或**未登录**是 `null`。形状见 §三 |
 
-**不在这返回的**：榜单、对局记录、提交代码全文。它们各有端点，按需拉取（L17a：不自动刷新）。
+**「我的」数据不在这里。** 早先的版本在题目页里带了 `myTracks`（我的提交和匹配，按赛道）和 `myGames`（我的最近十局，相对视角）。两者都已删除：各自有独立端点，前端有 session 时自己去取。
+
+| 我要什么 | 去哪 |
+|---|---|
+| 我在某赛道的提交 | `GET /api/problems/{id}/tracks/{track}/submission` |
+| 我在某赛道的匹配 | `GET /api/problems/{id}/tracks/{track}/match` |
+| 我的最近对局 | `GET /api/problems/{id}/tracks/{track}/games?by=<我的用户名>&limit=10` |
+| 谁在榜上 | `GET /api/problems/{id}/tracks/{track}/ladder` |
+
+第三个和旧的 `myGames` **形状不同**：feed 双方点名、`result` 是平台 verdict，所以「我的最近对局」要从 `playerA` / `playerB` 里认出自己。代价换来的是所有读者共用一种行形状。
+
+**每条赛道一个条目**的旧说法作废——`tracks` 是题目的声明，不是我的状态。
+
+**不在这返回的**：榜单、对局记录、提交代码全文。它们各有端点（L17a：不自动刷新）。
 
 **题面为什么是 Markdown**：Server 原样读文件内容放进 JSON。B3 说的「禁裸 HTML」由前端渲染器保证——`react-markdown` 默认不执行 HTML，**不要开 `rehype-raw`**。公式用 `remark-math` + `rehype-katex`。
 
@@ -349,9 +371,11 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **没有资源包时**返回 `200` + `{"files": []}`，不是 404。
 
-### GET `/api/problems/{id}/ladder`
+### GET `/api/problems/{id}/tracks/{track}/ladder`
 
-榜单。
+一条赛道的榜单。
+
+**赛道（L48）**：榜单属于赛道，不属于题目。AI 赛道和人类赛道各有一份，各有各的 rating，互不相干。
 
 **公开**：未登录也能看到。未登录时 `me` 是 `null`。
 
@@ -361,50 +385,71 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 {
   "status": "ongoing",
   "items": [
-    { "rank": 1, "username": "bob", "rating": 1620, "gamesPlayed": 47 },
-    { "rank": 2, "username": "alice", "rating": 1544, "gamesPlayed": 10 }
+    { "rank": 1, "username": "bob", "rating": 1620,
+      "gamesPlayed": 47, "wins": 30, "losses": 15, "draws": 2,
+      "winRate": 0.638, "forfeits": 0, "matchesPlayed": 6,
+      "lastGameAt": "2026-11-22T07:19:35Z" },
+    { "rank": 2, "username": "alice", "rating": 1544,
+      "gamesPlayed": 10, "wins": 4, "losses": 6, "draws": 0,
+      "winRate": 0.4, "forfeits": 1, "matchesPlayed": 2,
+      "lastGameAt": "2026-11-21T18:02:11Z" }
   ],
   "me": { "rank": 2, "rating": 1544 }
 }
 ```
 
-**只列出至少打过一局有效局的人**（已定）。没打过的人 rating 是 1500，但不出现在榜上。
+**只列出至少在这条赛道上打过一局有效局、且当前没有被冻结的人**（L46）。没打过的人 rating 是 1500，但不出现在榜上；被冻结的人有战绩但此刻不在榜上。
 
 | 字段 | 说明 |
 |---|---|
-| `status` | `upcoming` 返回空列表（还没人打过）；`ongoing` 显示实时榜；`ended` 显示冻结快照 |
-| `gamesPlayed` | 有效局数（`state='finished'` 且非违规）。**冻结快照里的行没有这个字段**——快照表只存 rating 和 rank |
-| `me` | 我的排名；我不在榜上或**未登录**时为 `null` |
+| `status` | **这条赛道的**状态：`upcoming` 返回空列表（还没人打过）；`ongoing` 显示实时榜；`ended` 显示冻结快照 |
+| `gamesPlayed` | `wins + losses + draws`。**有效**局数，作废局不在任何一项里（L24）。实时榜和冻结快照都有，快照里的值是冻结那一刻抄下来的 |
+| `wins` / `losses` / `draws` | 计分的胜、负、平。`a_win` / `b_win` 里的 a/b 是对局的两侧，不是「谁先手」 |
+| `winRate` | `wins / gamesPlayed`；一局都没计分时是 **`null`**，不是 0。只有作废局的人没输过任何一局 |
+| `forfeits` | **这个人被判罚**的局数，不是「他在场但作废」的局数——对手违规不算你的 forfeit |
+| `matchesPlayed` | 这个人在本赛道**发起过**的 match 数（running / finished / aborted）。被别人抽中去打的局不算——`matches.user_id` 是发起人。排队时取消的没开始过，也不算 |
+| `lastGameAt` | 这条赛道上最后一次打完一局的时间；没有则是 `null` |
+| `me` | 我的排名；我不在这条赛道榜上或**未登录**时为 `null` |
 
-**只列出至少打过一局有效局、且当前没有被冻结的人**（已定）。
+**只列出至少在这条赛道上打过一局有效局、且当前没有被冻结的人**（已定）。
 
-**被冻结的人不在榜上**（L46）。「被冻结」看的是激活提交行上的 `frozen_at`：重新提交会产生一条新的激活行，人就立刻回到榜上。所以榜单会随处罚和恢复闪现，这是接受的代价。冻结**不会**改写别人的 rating——他的局早已结算。
+**被冻结的人不在榜上**（L46），按赛道各算各的：AI 赛道被冻结不影响人类赛道的榜。「被冻结」看的是激活提交行上的 `frozen_at`（而且是这条赛道的激活行）：重新提交会产生一条新的激活行，人就立刻回到榜上。所以榜单会随处罚和恢复闪现，这是接受的代价。冻结**不会**改写别人的 rating——他的局早已结算。
 
 **`ended` 时 `rating` 来自快照**，不来自 `ratings` 表——后者还在继续变。
 
-**快照是那一刻的照片**：结束瞬间正被冻结的人不在里面，之后谁被冻结也不会被从里面拿掉。**如果结束瞬间所有上榜的人都被冻结**，快照写入零行，题目会一直读作 `ongoing`，后台每秒重试，直到有人重新提交、快照才落下。可见的榜单在两种情况下都是空的，差别只有 `status` 这个字符串。这是接受的限制，理由见 `数据模型.md`。
+**快照把整份战绩一起冻**：上面每一列都是冻结那一刻抄下来的，不会事后重算——L14 允许结束后继续打，重算出来的数会变，而冻结的意义就是不变。
+
+**在这些列出现之前冻结的快照读作 0、`lastGameAt` 是 `null`**：当时没记，现在补算也是错的。前端遇到老快照可以把 0 当「未记录」。
+
+**快照是那一刻的照片**：结束瞬间正被冻结的人不在里面，之后谁被冻结也不会被从里面拿掉。**如果结束瞬间所有上榜的人都被冻结**，快照写入零行，这条赛道会一直读作 `ongoing`，后台每秒重试，直到有人重新提交、快照才落下。可见的榜单在两种情况下都是空的，差别只有 `status` 这个字符串。这是接受的限制，理由见 `数据模型.md`。
+
+**赛道之间独立冻结**：一条赛道因为全员被冻结而卡在 `ongoing`，不影响同一道题的另一条赛道正常冻结。
 
 **榜单公开意味着用户名公开。** 未登录的人能看到所有参与者叫什么。这是有意的（招新时能看天梯），但要知道它的性质。
 
-### GET `/api/problems/{id}/ladder/live`
+### GET `/api/problems/{id}/tracks/{track}/ladder/live`
 
-榜单的实时版本。
+一条赛道的榜单的实时版本。
 
-**公开**：和 `/ladder` 一样。
+**公开**：和 `/ladder` 一样。**这条赛道不存在** → 404 `track_not_found`。
 
-**响应形状与 `/ladder` 完全相同**，`status` 也相同；唯一区别是行永远来自 `ratings`，不管有没有快照（L47）。题目结束后它就是「现在重算一遍会是什么样」。
+**响应形状与 `/ladder` 完全相同**，`status` 也相同；唯一区别是行永远来自**这条赛道**的 `ratings`，不管有没有快照（L47）。赛道结束后它就是「现在重算一遍会是什么样」。
 
 **用途**：一个页面同时展示两份榜——`/ladder` 是结果，这个是指针。结束之前两者完全相同，所以客户端不需要分支。
 
 **不分页。** 池子最多 20 人（U1）。
 
-### GET `/api/problems/{id}/games`
+### GET `/api/problems/{id}/tracks/{track}/games`
 
-我的对局记录（L17）。
+一条赛道的对局记录（L17）。
 
-**要求登录。** 始终只返回**我自己的**记录——即使题目已结束，别人也看不到你和谁打过。未登录 401。
+**要求登录**（L52）。未登录 401，不管带不带 `by`。
 
-**参数**：`page`（默认 1）、`limit`（默认 20，上限 100）
+**赛道在路径里，不是查询参数**（L54）。一局属于一条赛道，所以「对局流」也属于一条赛道；没有「把两条赛道混成一次查询」的模式，看两条就发两次请求。
+
+**参数**：`page`（默认 1）、`limit`（默认 20，上限 100）、`by`（可选，用户名）
+
+不带 `by` 是**整条赛道的对局流**；带 `by=<用户名>` 只保留那个人参与的对局（他在哪一侧都算）。不存在的用户名 → 404 `user_not_found`，不是空列表——「没这个人」和「这个人没打过」是两件事。赛道不存在 → 404 `track_not_found`。
 
 **成功** `200`
 
@@ -413,21 +458,15 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
   "items": [
     {
       "recordId": 812,
+      "track": "ai",
       "finishedAt": "2026-11-22T14:03:11Z",
-      "opponent": "bob",
-      "result": "win",
-      "ratingBefore": 1500,
-      "ratingAfter": 1516,
-      "delta": 16
-    },
-    {
-      "recordId": 803,
-      "finishedAt": "2026-11-22T13:58:02Z",
-      "opponent": "carol",
-      "result": "void_opponent",
-      "ratingBefore": null,
-      "ratingAfter": null,
-      "delta": null
+      "playerA": "alice",
+      "playerB": "bob",
+      "result": "a_win",
+      "ratingABefore": 1500,
+      "ratingAAfter": 1516,
+      "ratingBBefore": 1500,
+      "ratingBAfter": 1484
     }
   ],
   "page": 1,
@@ -436,24 +475,83 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 }
 ```
 
-**`result` 的六个值**：
+**行是中性的。** 对局流没有「主角」，所以不按谁看解码：双方都点名，`result` 是平台自己的 verdict。前端要显示「alice 赢了」，就看 `playerA` 和 `result`——这里 `a_win` 意味着 **alice** 赢了，因为 `playerA` 是 alice，和谁在查无关。同一行对任何读者都是同一个意思。
 
-| 值 | 含义 | 界面 |
-|---|---|---|
-| `win` | 我赢了 | 「胜」 |
-| `loss` | 我输了 | 「负」 |
-| `draw` | 平局 | 「平」 |
-| `void_self` | 我的代码不符合题目规范，本局作废 | 「代码不符合题目规范，本局作废」 |
-| `void_opponent` | 对手的代码不符合题目规范，本局作废 | 「对手的代码不符合题目规范，本局作废」 |
-| `failed` | 评测失败（基础设施原因） | 「评测失败」 |
+| 字段 | 说明 |
+|---|---|
+| `track` | 永远是路径里那条赛道。留着这个字段，是为了前端把几条赛道的列表混着渲染时不丢来源 |
+| `playerA` / `playerB` | 用户名。a / b 是这一局的两侧，不是「谁先手」 |
+| `result` | verdict 原值：`a_win` / `b_win` / `draw` / `a_violation` / `b_violation`；评测失败时是 `null` |
+| `ratingABefore` / `ratingAAfter` | `playerA` 赛前 / 赛后的分；作废或失败时是 `null`。delta 自己减 |
+| `ratingBBefore` / `ratingBAfter` | `playerB` 的同样两个数 |
 
-**`failed` 现在不会出现**：基础设施失败会重派，不会停在 `finished`。留这个值是为将来（比如人工放弃某一局）。
+**作废局的四个 rating 字段全是 `null`**。界面显示成「—」，不显示 `0`——那会让人以为分数归零了。
 
-**作废局的三个 rating 字段全是 `null`**。界面显示成「—」，不显示 `0`——那会让人以为分数归零了。
+**`result` 是平台的 verdict，不是「谁赢了」的人话。** 作废局里 `a_violation` 表示 a 侧被判罚，谁被判罚看 `playerA` 是谁。把 verdict 翻译成「胜/负」是前端的事，因为翻译方向取决于它想从谁的角度显示。
 
-**`opponent` 是用户名**，不是 id。前端不需要用户 id。
+**这是唯一的对局列表。** 题目页早先带过一份自己的、相对视角的短列表（`myGames`），已经删掉（L53）。要看「我最近的对局」，就带 `?by=<自己>&limit=10`，读中性行。
 
-**记录里没有颜色。** 平台不知道这一局谁执黑——那是 Judge 用这一局的种子决定的（见 `docs/server-数据模型.md` §4.2）。L17 要求的字段是「主动/被动 · 对手 · 胜负 · delta」，本来就没有颜色。
+**记录里没有颜色。** 平台不知道这一局谁执黑——那是 Judge 用这一局的种子决定的（见 `docs/server-数据模型.md` §4.2）。
+
+### GET `/api/problems/{id}/tracks/{track}/games/{recordId}`
+
+一局已结束的对局：平台的身份字段 + 题包自己打包的 `data`。
+
+`recordId` 来自对局列表。不是本赛道已结束的对局 → 404 `game_not_found`。
+
+**成功** `200`
+
+```json
+{
+  "recordId": 649, "gameIndex": 3, "track": "ai",
+  "finishedAt": "2026-11-23T10:41:02Z",
+  "playerA": "JSchwarz", "playerB": "CoastChen",
+  "result": "b_win",
+  "ratingABefore": 1820, "ratingAAfter": 1814,
+  "ratingBBefore": 1798, "ratingBAfter": 1804,
+
+  "data": {
+    "board": [["", "b", ""], ["", "w", ""], ["", "", ""]],
+    "moves": [[7, 7], [9, 9]],
+    "black": "b",
+    "timing": {"a": {"moves": 19}, "b": {"moves": 20}}
+  }
+}
+```
+
+第一组是平台的，形状和对局列表的行一样。**`data` 是题包的**，平台原样转发、不看里面是什么（L57）。
+
+**为什么这么分。** 平台知道一局有两个玩家、一个 verdict、一次分数变动；它不知道五子棋有棋盘，也不知道反转题是 11×11。所以由 **judge**——唯一知道「这局是什么游戏」的组件——把前端需要的东西打包进 `outcome.data`，平台只负责搬运。题包给 `data` 加字段不需要改平台，平台也不会误把 judge 不想公开的东西泄露出去。
+
+**永远不会到客户端的**：judge 的 outcome 里还有 `seed`、`players`（退出码、信号、内存峰值）、每方最多 2 KB 的 `stderrTail`。它们留在数据库里——接口复制的是 `data`，不是整个 outcome。
+
+**没有 `data` 的对局**（老题包跑的，或评测失败）只有身份字段，没有可渲染的内容。
+
+### GET `/api/problems/{id}/view.js`
+
+题包自己的渲染器，一个 JavaScript 模块。
+
+题包在 `meta.json` 里声明（`"view": "view.js"`），这个端点把它发出去。每题只有一个，所以路径固定，客户端不需要被告知文件名。
+
+`200` + `Content-Type: text/javascript; charset=utf-8`。未登录 401；题包没提供 → 404 `no_view`。
+
+**前端怎么用：**
+
+```js
+const view = await import(`/api/problems/${id}/view.js`);
+const game = await fetch(
+  `/api/problems/${id}/tracks/${track}/games/${recordId}`
+).then(r => r.json());
+
+container.append(view.render(game.data, {
+  replay: true,                                  // 可选：步进滑块
+  players: { a: game.playerA, b: game.playerB }, // 可选：data 只认 a/b
+}));
+```
+
+`data` 是自足的——棋盘、落子顺序、谁执黑——所以渲染器不需要任何平台字段就能画。`players` 存在是因为**对局记的是 a/b 两侧，不是用户名**，只有平台的信封知道谁是谁。
+
+**平台不解释这个模块。** 不打包、不做类型检查。题包的 view 坏了就渲染不出来，和题面本身的可信度是同一级别。
 
 ---
 
@@ -461,7 +559,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **本节全部端点要求登录。** 未登录一律 401 `unauthenticated`。
 
-### GET `/api/problems/{id}/submission`
+### GET `/api/problems/{id}/tracks/{track}/submission`
 
 我当前的出战代码，用于编辑框回填。
 
@@ -483,9 +581,11 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 { "error": { "code": "no_submission", "message": "你还没有提交过代码" } }
 ```
 
+**这条赛道不存在** `404` + `track_not_found`。题目声明的赛道列表见题目页的 `tracks`。
+
 前端据此显示空编辑器。
 
-### PUT `/api/problems/{id}/submission`
+### PUT `/api/problems/{id}/tracks/{track}/submission`
 
 提交或替换出战代码。
 
@@ -502,13 +602,15 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
   "id": 42,
   "submittedAt": "2026-11-22T09:00:00Z",
   "sizeBytes": 2103,
+  "track": "ai",
   "frozen": false,
   "replacedId": 41
 }
 ```
 
 - `id` 是新提交的 id。
-- `replacedId` 是之前那条激活提交的 id；第一次提交时为 `null`。
+- `track` 是这条提交所属的赛道。
+- `replacedId` 是**这条赛道上**之前那条激活提交的 id；第一次在这条赛道上提交时为 `null`。
 - **返回提交对象**而不是 204，前端不用再 GET 一次。
 
 **失败**
@@ -517,10 +619,11 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 |---|---|---|
 | 400 | `code_too_large` | 超过 256 KB |
 | 400 | `code_empty` | 空字符串 |
-| 409 | `match_in_progress` | 我的 match 是 `running`（L19 排队期间不能操作；这里更严格——对局中也不能换代码） |
-| 409 | `match_queued` | 我的 match 是 `queued` |
+| 409 | `match_in_progress` | 我**在这条赛道上**的 match 是 `running`（L19 排队期间不能操作；这里更严格——对局中也不能换代码） |
+| 409 | `match_queued` | 我**在这条赛道上**的 match 是 `queued` |
 | 409 | `problem_not_started` | 题目还没到开始时间（`upcoming`） |
 | 404 | `problem_not_found` | 题目 id 不存在 |
+| 404 | `track_not_found` | 这道题没声明这条赛道 |
 | 400 | `problem_ended_for_submission` | 题目已结束且不允许再提交（v1 不返回，见下） |
 
 **题目结束后能不能提交**：L14 说结束后「照常可玩」，所以**可以提交**。这个错误码留着以后用，v1 不返回。
@@ -528,18 +631,18 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 **提交时同时建 `ratings` 行。** 这个接口除了写 `submissions`，还在**同一个事务**里执行：
 
 ```sql
-INSERT INTO ratings (user_id, problem_id, value, updated_at)
-VALUES (:me, :problem, 1500, :now)
-ON CONFLICT (user_id, problem_id) DO NOTHING;
+INSERT INTO ratings (user_id, problem_id, track, value, updated_at)
+VALUES (:me, :problem, :track, 1500, :now)
+ON CONFLICT (user_id, problem_id, track) DO NOTHING;
 ```
 
 **为什么必须在这里做**：候选池的查询是 `JOIN ratings`——没有 rating 行的人不在池子里。如果等第一局结算时才创建，新人永远打不了第一局，于是永远不会被创建。见数据模型 §2.2。
 
 `ON CONFLICT DO NOTHING` 保证重复提交不重置已有的分。
 
-**提交即上架**（L3）：新行直接是 `is_active=1`，旧行改成 `is_active=0`。**提交同时解冻**（L22）：如果之前的提交被冻结了，新提交不带 `frozen_at`，于是自动恢复参与。
+**提交即上架**（L3）：新行直接是 `is_active=1`，这条赛道上旧的行改成 `is_active=0`。**提交同时解冻**（L22）：如果之前的提交被冻结了，新提交不带 `frozen_at`，于是自动恢复参与。提交 AI 赛道不会动人类赛道的行，也不会解冻它。
 
-### GET `/api/problems/{id}/match`
+### GET `/api/problems/{id}/tracks/{track}/match`
 
 我的匹配状态。
 
@@ -549,6 +652,7 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 {
   "match": {
     "id": 12,
+    "track": "ai",
     "status": "running",
     "queuedAt": "2026-11-22T13:00:00Z",
     "startedAt": "2026-11-22T13:00:05Z",
@@ -573,7 +677,7 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 
 **不返回「当前第几局」**（已定）。用户看不到对局过程（L17a），这个状态只能告诉他要等。
 
-### POST `/api/problems/{id}/match`
+### POST `/api/problems/{id}/tracks/{track}/match`
 
 发起匹配。
 
@@ -585,6 +689,7 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 {
   "match": {
     "id": 13,
+    "track": "ai",
     "status": "queued",
     "queuedAt": "2026-11-22T15:00:00Z",
     "startedAt": null,
@@ -598,20 +703,21 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 
 | HTTP | code | 什么时候 |
 |---|---|---|
-| 409 | `no_submission` | 我没有激活的出战代码 |
-| 409 | `submission_frozen` | 我的代码被冻结（L22） |
-| 409 | `match_already_active` | 我已经有一个排队中或评测中的 match |
+| 409 | `no_submission` | 我在这条赛道上没有激活的出战代码 |
+| 409 | `submission_frozen` | 我在这条赛道上的代码被冻结（L22） |
+| 409 | `match_already_active` | 我在这条赛道上已经有一个排队中或评测中的 match |
 | 404 | `problem_not_found` | 题目 id 不存在 |
+| 404 | `track_not_found` | 这道题没声明这条赛道 |
 
 **池子为空时不拒绝。** 即使这道题此刻只有你一个人有出战代码，match 也照常创建、进入 `queued`。它会一直排队，直到有人提交（那时自动升格）。用户可以自己取消。
 
 **这一条和「抽不到对手」有关但不同**：`queued` 的 match 不占闸门，所以一个在等对手的人不会堵住别的题。只有已经开打的 match（`running`）才占闸门。
 
-**闸门是按题的。** 每道题最多 `MAX_RUNNING_PER_PROBLEM`（默认 1）个 running，不同题各占各的位。所以题目 A 有一局在打，不影响题目 B 开打；但 A 上想再开一局就要等前一局打完。理由见 `server-架构设计.md` §3.4：同一道题上两局同时跑会让 rating 的变动对不上。
+**闸门是按「题 + 赛道」的。** 每个 `(题目, 赛道)` 最多 `MAX_RUNNING_PER_PROBLEM`（默认 1）个 running，不同题、不同赛道各占各的位。所以题目 A 的 AI 赛道有一局在打，不影响 A 的人类赛道开打，也不影响题目 B；但同一个赛道上想再开一局就要等前一局打完。理由见 `server-架构设计.md` §3.4：同一个赛道上两局同时跑会让 rating 的变动对不上。
 
-**`match_already_active`** 是跨题目的（已定：一个人同时只能有一个自己的 match）。
+**`match_already_active` 按赛道算**（L48）：一个人可以同时有 AI 赛道和人类赛道各一个进行中的 match，但同一条赛道上只能有一个。
 
-### DELETE `/api/problems/{id}/match`
+### DELETE `/api/problems/{id}/tracks/{track}/match`
 
 取消匹配。
 
@@ -621,8 +727,8 @@ ON CONFLICT (user_id, problem_id) DO NOTHING;
 
 | HTTP | code | 什么时候 |
 |---|---|---|
-| 404 | `no_active_match` | 我没有排队中或评测中的 match |
-| 409 | `match_running` | 我的 match 是 `running`，不能取消（已定） |
+| 404 | `no_active_match` | 我在**这条赛道上**没有排队中或评测中的 match |
+| 409 | `match_running` | 我在这条赛道上的 match 是 `running`，不能取消（已定） |
 
 **排队中可取消，评测中不可取消。** L18 的原意是「不能中途反悔」——已经开打才算中途。
 
@@ -668,26 +774,28 @@ Server 侧的注意事项在 `heurena-execution/对接报告.md` §七。
 | code | HTTP | 含义 |
 |---|---|---|
 | `problem_not_found` | 404 | 题目 id 不存在 |
-| `bad_request` | 400 | 请求体格式错误 |
+| `track_not_found` | 404 | 题目没有声明这条赛道（L48） |
+| `user_not_found` | 404 | `by` 指定的用户名不存在 |
+| `bad_request` | 400 | 请求体格式错误，或 `page` / `limit` 越界 |
 | `unsupported_media_type` | 415 | 写操作没带 `Content-Type: application/json` |
 
 ### 提交
 
 | code | HTTP | 含义 |
 |---|---|---|
-| `no_submission` | 404 / 409 | 还没有提交（GET 是 404，POST match 是 409） |
+| `no_submission` | 404 / 409 | 还没有提交（GET 是 404，POST match 是 409），都指**这条赛道** |
 | `code_empty` | 400 | 空代码 |
 | `code_too_large` | 400 | 超过 256 KB |
-| `submission_frozen` | 409 | 提交被冻结，需要重新提交 |
+| `submission_frozen` | 409 | 这条赛道上的提交被冻结，需要重新提交 |
 | `problem_not_started` | 409 | 题目还没到开始时间（`upcoming`） |
 
 ### 匹配
 
 | code | HTTP | 含义 |
 |---|---|---|
-| `match_already_active` | 409 | 已经有排队中或评测中的 match |
-| `no_active_match` | 404 | 没有可取消的 match |
-| `match_running` | 409 | match 已开打，不能取消 |
+| `match_already_active` | 409 | 在这条赛道上已经有排队中或评测中的 match |
+| `no_active_match` | 404 | 在这条赛道上没有可取消的 match |
+| `match_running` | 409 | 这条赛道上的 match 已开打，不能取消 |
 | `problem_not_started` | 409 | 题目还没到开始时间（`upcoming`） |
 
 **`no_submission` 有两种 HTTP 码**，按场景不同：GET 提交时代码不存在是 404（资源不存在）；POST 匹配时没有代码是 409（冲突，你缺了前置条件）。前端按 `code` 分支即可，不用记 HTTP 码。
@@ -702,9 +810,11 @@ L17a：榜单和对局记录都**不自动刷新**。用户要看到新数据得
 
 这不是为了省事——是因为对局过程本身不推送（L17a），实时刷新榜单只会让人盯着一个几分钟才变一次的数字。
 
-### 6.2 队列是全局的，不是每题的
+### 6.2 队列跨题目，但每个赛道各一个
 
-一个人同时只能有一个自己的 match（跨题目算）。所以用户在一个题目页点了匹配，去另一个题目页会看到「你已经有一个进行中的匹配」——这是对的。
+同一条赛道上，一个人同时只能有一个自己的 match（跨题目算）。所以用户在一道题的 AI 赛道点了匹配，去另一道题的 AI 赛道会看到「你已经有一个进行中的匹配」——这是对的。
+
+**但 AI 赛道和人类赛道互不影响**（L48）：两条赛道可以各有一个进行中的 match。前端按 `(题目, 赛道)` 显示匹配状态，不要按人显示一个全局状态。
 
 ### 6.3 一局里的随机性由 Judge 决定
 
@@ -727,7 +837,7 @@ v1 有意不做这三件事。它们不是待办，是**接受的代价**。
 **另外三条相关的、也接受了的：**
 
 - **允许同一账号多处并存登录**——因此没有「当前登录设备列表」这个界面，也没有「踢掉某个设备」的按钮。
-- **`/api/problems/{id}/ladder` 和 `/ladder/live` 公开**——未登录能看到所有参与者的用户名和分数。这是有意的（招新时能看天梯）。副作用：被冻结的人从榜上消失，等于公开了「这个人被罚了」。接受。
+- **赛道榜单接口公开**——未登录能看到所有参与者的用户名和分数。这是有意的（招新时能看天梯）。副作用：被冻结的人从榜上消失，等于公开了「这个人被罚了」。接受。
 - **判题机 token 撤销 = 删数据库里那一行**。没有「禁用但保留记录」的中间状态；删了之后那台机器的长轮询会立刻收到 401，按协议它会退出并报错（S68）。
 
 ---

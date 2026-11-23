@@ -32,8 +32,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judge_loader
 
-PACK = judge_loader.PACK
-judge = judge_loader.load_judge("renju_judge_limits")
+PACK = judge_loader.pack_dir("gomoku")
+judge = judge_loader.load_judge(name="renju_judge_limits")
 rpc_client = judge_loader.rpc_client()
 
 

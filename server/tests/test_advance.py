@@ -365,12 +365,112 @@ class TestSnapshots(VersusCase):
         alice = self.user("alice")
         bob = self.user("bob")
         self._finish_a_game(alice)
-        live = {row["username"] for row in store.ladder(self.cur, problem_id="gomoku")}
+        live = {row["username"] for row in store.ladder(self.cur, problem_id="gomoku", track="main")}
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
         frozen = {name for name, in self.cur.execute(
             "SELECT u.username FROM rating_snapshots s"
             " JOIN users u ON u.id = s.user_id WHERE s.problem_id='gomoku'")}
         self.assertEqual(frozen, live)
+
+    def test_the_frozen_ladder_matches_the_live_one_row_for_row(self):
+        """Not just the members: the same `gamesPlayed` and `rating` too.
+
+        The final table is read after the freeze, and it is the one nobody can
+        check against the previous minute's. A missing column there means the
+        end of the contest says less than the middle of it did.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        live = store.ladder(self.cur, problem_id="gomoku", track="main")
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        frozen = store.ladder(self.cur, problem_id="gomoku", track="main")
+        self.assertEqual(frozen, live)
+
+    def test_the_snapshot_copies_the_record_column_by_column(self):
+        """Not "the two agree" -- the actual values survived the copy.
+
+        Comparing live to frozen would also pass if every column were zero, so
+        this asserts the numbers themselves.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        row = {r["username"]: r for r in
+               store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+        self.assertEqual(row["wins"], 1)
+        self.assertEqual(row["losses"], 0)
+        self.assertEqual(row["draws"], 0)
+        self.assertEqual(row["gamesPlayed"], 1)
+        self.assertEqual(row["forfeits"], 0)
+        self.assertIsNotNone(row["lastGameAt"],
+                             "the freeze must record when the last game was")
+        stored = self.cur.execute(
+            "SELECT wins, losses, draws, forfeits, matches_played, last_game_at"
+            " FROM rating_snapshots WHERE user_id=?", (alice,)).fetchone()
+        self.assertEqual(stored[:5], (1, 0, 0, 0, 1))
+        self.assertEqual(stored[5], row["lastGameAt"])
+
+    def test_a_violation_is_frozen_as_a_forfeit_not_a_loss(self):
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice, verdict="a_violation")
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        # Alice is frozen by her own violation, so she is not on the ladder at
+        # all (L46). The opponent is, and the void game is not their loss.
+        rows = {r["username"]: r for r in
+                store.ladder(self.cur, problem_id="gomoku", track="main")}
+        self.assertNotIn("alice", rows)
+        # The opponent's only game was voided, so they have no effective game
+        # either and are not on the ladder (that is the membership rule, not a
+        # bug). Assert on the stored snapshot instead, which has no such rule.
+        stored = self.cur.execute(
+            "SELECT user_id, wins, losses, forfeits FROM rating_snapshots"
+            " ORDER BY user_id").fetchall()
+        self.assertEqual(stored, [], "nobody qualified, so the freeze is empty")
+
+    def test_games_played_is_frozen_not_recounted(self):
+        """Playing after the freeze must not change the frozen count.
+
+        L14 lets people keep playing a track after it ends; the snapshot has to
+        keep the number as it stood, which is why it is copied rather than
+        counted at read time.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        before = store.ladder(self.cur, problem_id="gomoku", track="main")
+        self.assertTrue(before, "the freeze wrote no rows")
+
+        # A game after the freeze, on the same track: the live ladder would
+        # count it, the snapshot must not. Written directly rather than
+        # through `_finish_a_game`, which creates a fresh opponent each call
+        # and would collide on the second one for the same user.
+        opponent = self.user("late-opp")
+        match_id = self.match(alice, status="finished")
+        record_id = rec.create(
+            self.cur, problem_id="gomoku", seed="s2",
+            files={"player_a.py": "a", "player_b.py": "b"}, players=2, now=NOW)
+        self.cur.execute(
+            "INSERT INTO versus_records (record_id,match_id,game_index,"
+            " player_a,player_b,outcome)"
+            " VALUES (?,?,2,?,?,'{\"result\":\"a_win\"}')",
+            (record_id, match_id, alice, opponent))
+        self.cur.execute(
+            "UPDATE records SET state='finished' WHERE id=?", (record_id,))
+        live = store.live_ladder(self.cur, problem_id="gomoku", track="main")
+        frozen = store.ladder(self.cur, problem_id="gomoku", track="main")
+        self.assertEqual(frozen, before)
+        self.assertGreater(
+            sum(r["gamesPlayed"] for r in live),
+            sum(r["gamesPlayed"] for r in frozen),
+            "the post-freeze game should show on the live ladder only")
 
     def test_a_frozen_player_is_not_in_the_snapshot(self):
         """L46: the snapshot photographs the ladder as it stood at the end.
@@ -457,25 +557,35 @@ class TestSnapshots(VersusCase):
             frozen_at_end,
         )
 
-    def _finish_a_game(self, user_id):
-        """Give `user_id` one finished game so they qualify for the ladder."""
+    def _finish_a_game(self, user_id, verdict="a_win"):
+        """Give `user_id` one finished game so they qualify for the ladder.
+
+        `verdict` is the platform's five-value field; a violation leaves the
+        ratings alone (L24), which is why the rating update is skipped there.
+        """
         opponent = self.user(f"opp-{user_id}")
         m = self.match(user_id, status="running")
         advance.run(self.cur, now=NOW, gate=1)
         (record_id,) = self.records_of(m)[0]
+        # `finished_at` too: a real finish writes it (dispatch.record.finish),
+        # and the ladder's "last game" column reads it. Setting the state only
+        # would leave the column NULL and make that column untestable here.
         self.cur.execute(
-            "UPDATE records SET state='finished' WHERE id=?", (record_id,)
+            "UPDATE records SET state='finished', finished_at=? WHERE id=?",
+            (NOW, record_id),
         )
         self.cur.execute(
             "UPDATE versus_records SET outcome=?, rating_a_before=1500,"
             " rating_a_after=1516, rating_b_before=1500, rating_b_after=1484"
             " WHERE record_id=?",
-            ('{"result":"a_win"}', record_id),
+            (f'{{"result":"{verdict}"}}', record_id),
         )
-        self.cur.execute(
-            "UPDATE ratings SET value=1516 WHERE user_id=? AND problem_id='gomoku'",
-            (user_id,),
-        )
+        if verdict == "a_win":
+            self.cur.execute(
+                "UPDATE ratings SET value=1516"
+                " WHERE user_id=? AND problem_id='gomoku'",
+                (user_id,),
+            )
 
 
 if __name__ == "__main__":

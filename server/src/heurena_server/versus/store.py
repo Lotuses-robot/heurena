@@ -5,7 +5,7 @@ without making further decisions -- in particular "did I win" is answered here,
 not left to the caller, because getting the a/b mapping wrong at a call site is
 how an opponent's win shows up as a loss.
 
-`ladder` and `my_games` are pure reads. `submit` is the only write, and it is a
+`ladder` and `games_of` are pure reads. `submit` is the only write, and it is a
 single transaction: deactivate the old row, insert the new one, make sure the
 rating exists. Dropping any of the three leaves a player in a state they cannot
 get out of (no active code, or no rating and therefore no pool membership).
@@ -13,7 +13,9 @@ get out of (no active code, or no rating and therefore no pool membership).
 
 from __future__ import annotations
 
-from heurena_server.versus.rules import membership, outcomes
+import json
+
+from heurena_server.versus.rules import membership
 
 INITIAL_RATING = 1500
 
@@ -21,43 +23,54 @@ INITIAL_RATING = 1500
 # ── submissions ──────────────────────────────────────────────────────────────
 
 
-def submit(cur, *, user_id: int, problem_id: str, code: str, now: str) -> int:
-    """Make `code` the active submission. Returns the new submission's id.
+def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
+           now: str) -> int:
+    """Make `code` the active submission for this track. Returns its id.
 
-    Also ensures a rating row exists. A player with a submission but no rating
-    is invisible to the pool query, which is a deadlock: they can never play,
-    so the rating row would never be created.
+    Also ensures a rating row exists for the track. A player with a submission
+    but no rating is invisible to the pool query, which is a deadlock: they can
+    never play, so the rating row would never be created.
+
+    **Per track** (L48): the deactivation and the insert both carry `track`, so
+    submitting AI code does not disturb the human-track entry, and a freeze on
+    one is not cleared by submitting the other.
     """
     cur.execute(
         "UPDATE submissions SET is_active=0"
-        " WHERE user_id=? AND problem_id=? AND is_active=1",
-        (user_id, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
+        (user_id, problem_id, track),
     )
     cur.execute(
-        "INSERT INTO submissions (user_id,problem_id,code,submitted_at,is_active)"
-        " VALUES (?,?,?,?,1)",
-        (user_id, problem_id, code, now),
+        "INSERT INTO submissions"
+        " (user_id,problem_id,track,code,submitted_at,is_active)"
+        " VALUES (?,?,?,?,?,1)",
+        (user_id, problem_id, track, code, now),
     )
     submission_id = cur.lastrowid
     cur.execute(
-        "INSERT INTO ratings (user_id,problem_id,value,updated_at)"
-        " VALUES (?,?,?,?) ON CONFLICT (user_id,problem_id) DO NOTHING",
-        (user_id, problem_id, INITIAL_RATING, now),
+        "INSERT INTO ratings (user_id,problem_id,track,value,updated_at)"
+        " VALUES (?,?,?,?,?) ON CONFLICT (user_id,problem_id,track) DO NOTHING",
+        (user_id, problem_id, track, INITIAL_RATING, now),
     )
     return submission_id
 
 
-def active_submission(cur, *, user_id: int, problem_id: str) -> dict | None:
-    """The current submission, with both freeze flags the api needs.
+def active_submission(cur, *, user_id: int, problem_id: str,
+                      track: str) -> dict | None:
+    """The current submission for this track, with both freeze flags.
 
     `frozen` is about the active row; `ever_frozen` survives a resubmission and
     is what the interface shows as "this player has been penalised". The active
     flag alone would lose that history at the moment they come back.
+
+    Both are scoped to the track (L48): being frozen on the human track does
+    not mark the AI-track entry, and the AI track's resubmission does not clear
+    a human-track freeze.
     """
     cur.execute(
         "SELECT id, code, submitted_at, frozen_at FROM submissions"
-        " WHERE user_id=? AND problem_id=? AND is_active=1",
-        (user_id, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
+        (user_id, problem_id, track),
     )
     row = cur.fetchone()
     if row is None:
@@ -65,13 +78,14 @@ def active_submission(cur, *, user_id: int, problem_id: str) -> dict | None:
     submission_id, code, submitted_at, frozen_at = row
     cur.execute(
         "SELECT COUNT(*) FROM submissions"
-        " WHERE user_id=? AND problem_id=? AND frozen_at IS NOT NULL",
-        (user_id, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=? AND frozen_at IS NOT NULL",
+        (user_id, problem_id, track),
     )
     return {
         "id": submission_id,
         "code": code,
         "submitted_at": submitted_at,
+        "track": track,
         "frozen": frozen_at is not None,
         "ever_frozen": cur.fetchone()[0] > 0,
     }
@@ -80,10 +94,10 @@ def active_submission(cur, *, user_id: int, problem_id: str) -> dict | None:
 # ── ladder ───────────────────────────────────────────────────────────────────
 
 
-def ladder(cur, *, problem_id: str) -> list[dict]:
-    """The ranking for one problem, frozen snapshot first.
+def ladder(cur, *, problem_id: str, track: str) -> list[dict]:
+    """The ranking for one track, frozen snapshot first.
 
-    If a snapshot exists the problem has ended (L14) and the snapshot is
+    If a snapshot exists the track has ended (L14) and the snapshot is
     authoritative -- the live ratings keep moving after that point, and showing
     them would mean the ladder changes after it was frozen.
 
@@ -91,164 +105,271 @@ def ladder(cur, *, problem_id: str) -> list[dict]:
     query and `is_ended` both ask `SELECT 1 ... LIMIT 1`, which cannot tell
     "frozen with nobody on it" from "not frozen yet". If everyone on the
     ladder was frozen when the end time passed (L46), the freeze writes
-    nothing, the problem keeps reading `ongoing`, and the tick retries every
+    nothing, the track keeps reading `ongoing`, and the tick retries every
     second until somebody resubmits. Accepted: the visible ladder is empty
     either way, and the alternative is a second marker that needs a schema
     change this project has no migration for.
     """
     cur.execute(
-        "SELECT 1 FROM rating_snapshots WHERE problem_id=? LIMIT 1", (problem_id,)
+        "SELECT 1 FROM rating_snapshots WHERE problem_id=? AND track=? LIMIT 1",
+        (problem_id, track),
     )
     if cur.fetchone() is not None:
-        return _frozen_ladder(cur, problem_id=problem_id)
-    return live_ladder(cur, problem_id=problem_id)
+        return _frozen_ladder(cur, problem_id=problem_id, track=track)
+    return live_ladder(cur, problem_id=problem_id, track=track)
 
 
-def _frozen_ladder(cur, *, problem_id: str) -> list[dict]:
+def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
+    """The snapshot, row for row as it was frozen.
+
+    Every column here was copied at the freeze rather than counted now, so this
+    row says the same thing the live ladder said at the end -- including the
+    record, which the final standings need as much as the rating does.
+    """
     cur.execute(
-        "SELECT u.username, s.rating, s.rank FROM rating_snapshots s"
-        " JOIN users u ON u.id=s.user_id"
-        " WHERE s.problem_id=? ORDER BY s.rank",
-        (problem_id,),
+        "SELECT u.username, s.rating, s.rank, s.wins, s.losses, s.draws,"
+        "       s.forfeits, s.matches_played, s.last_game_at"
+        "  FROM rating_snapshots s"
+        "  JOIN users u ON u.id=s.user_id"
+        " WHERE s.problem_id=? AND s.track=? ORDER BY s.rank",
+        (problem_id, track),
     )
     return [
-        {"rank": rank, "username": name, "rating": rating}
-        for name, rating, rank in cur.fetchall()
+        _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
+                    matches, last_game)
+        for (name, rating, rank, wins, losses, draws, forfeits, matches,
+             last_game) in cur.fetchall()
     ]
 
 
-def live_ladder(cur, *, problem_id: str) -> list[dict]:
-    """The ranking computed from `ratings` right now, frozen or not.
+def live_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
+    """The ranking for one track, computed from `ratings` right now.
 
     Two membership rules, and both are load-bearing:
 
-    * **A player must have finished an effective game.** A rating of 1500
-      means either "never played" or "played badly and lost it all", and
-      showing the first as a rank would fill the ladder with people who are
-      not playing.
-    * **A frozen player is not on it** (L46). The penalty is current state:
-      resubmitting clears it, so the table flickers as players are penalised
-      and recover. That is accepted -- the alternative was a final ladder that
-      disagrees with the live one at the only moment it matters.
+    * **A player must have finished an effective game on this track.** A
+      rating of 1500 means either "never played" or "played badly and lost it
+      all", and showing the first as a rank would fill the ladder with people
+      who are not playing.
+    * **A frozen player is not on it** (L46), per track (L48). The penalty is
+      current state: resubmitting clears it, so the table flickers as players
+      are penalised and recover. That is accepted -- the alternative was a
+      final ladder that disagrees with the live one at the only moment it
+      matters.
 
-    The snapshot insert in `advance._freeze_ended_problems` uses the same two
-    rules (via `membership.not_frozen_sql`); the test
-    `test_the_frozen_ladder_matches_the_live_ladder` exists to keep them equal.
+    The snapshot insert in `advance._freeze_ended_tracks` uses the same
+    expressions (via `membership`); the test
+    `test_the_frozen_ladder_matches_the_live_one_row_for_row` exists to keep
+    them equal. Every count is scoped to this track, so a player's AI and
+    human rows can carry different records.
     """
     cur.execute(
         f"""
         SELECT u.username, r.user_id, r.value,
-               (SELECT COUNT(*) FROM versus_records v
-                  JOIN records rec ON rec.id = v.record_id
-                 WHERE (v.player_a = r.user_id OR v.player_b = r.user_id)
-                   AND v.match_id IN (SELECT id FROM matches
-                                       WHERE problem_id = r.problem_id)
-                   AND rec.state = 'finished'
-                   AND {outcomes.effective_game_sql('v.verdict')})
+               {membership.wins_sql()},
+               {membership.losses_sql()},
+               {membership.draws_sql()},
+               {membership.forfeits_sql()},
+               {membership.matches_played_sql()},
+               {membership.last_game_sql()}
           FROM ratings r JOIN users u ON u.id = r.user_id
-         WHERE r.problem_id = ?
+         WHERE r.problem_id = ? AND r.track = ?
            AND {membership.not_frozen_sql()}
-           AND EXISTS (
-             SELECT 1 FROM versus_records v
-               JOIN records rec ON rec.id = v.record_id
-              WHERE (v.player_a = r.user_id OR v.player_b = r.user_id)
-                AND v.match_id IN (SELECT id FROM matches
-                                    WHERE problem_id = r.problem_id)
-                AND rec.state = 'finished'
-                AND {outcomes.effective_game_sql('v.verdict')})
+           AND {membership.has_effective_game_sql()}
          ORDER BY r.value DESC, r.user_id
         """,
-        (problem_id,),
+        (problem_id, track),
     )
     # rank ties are broken by user_id so the order is stable across requests.
+    # Row layout: name, user_id (the tiebreak, not returned), rating, then the
+    # six membership counts in the order the SELECT lists them.
     return [
-        {"rank": index + 1, "username": name, "rating": value, "gamesPlayed": played}
-        for index, (name, _uid, value, played) in enumerate(cur.fetchall())
+        _ladder_row(index + 1, name, value, wins, losses, draws, forfeits,
+                    matches, last_game)
+        for index, (name, _uid, value, wins, losses, draws, forfeits, matches,
+                    last_game) in enumerate(cur.fetchall())
     ]
+
+
+def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
+                matches, last_game) -> dict:
+    """One ladder row, decoded once for both the live table and the snapshot.
+
+    `gamesPlayed` is summed here rather than stored: it is the three counted
+    results and nothing else, so a voided game is in none of them (L24) and the
+    total is exactly "games that counted". `winRate` is `null` rather than 0
+    when no game counted, so a player with only voided games is not shown as a
+    loser.
+    """
+    played = wins + losses + draws
+    return {
+        "rank": rank,
+        "username": name,
+        "rating": rating,
+        "gamesPlayed": played,
+        "wins": wins,
+        "losses": losses,
+        "draws": draws,
+        "winRate": (wins / played) if played else None,
+        "forfeits": forfeits,
+        "matchesPlayed": matches,
+        "lastGameAt": last_game,
+    }
 
 
 # ── game history ─────────────────────────────────────────────────────────────
 
 
-def my_games(
-    cur, *, user_id: int, problem_id: str, page: int = 1, limit: int = 20
+def games(
+    cur, *, problem_id: str, track: str, page: int = 1, limit: int = 20,
+    by: int | None = None,
 ) -> dict:
-    """Finished games this user was in, newest first, paginated.
+    """Finished games **on this track**, newest first, paginated (L52, L54).
 
-    Each row is decoded from that user's side: `opponent`, `result` and `delta`
-    are all "as seen by me". Doing it here means the api never has to work out
-    whether the caller was a or b.
+    Not one person's history: `by` narrows it to the games one player was in,
+    and without it the feed is the whole track. That is why the rows are
+    **neutral** -- both players are named and `verdict` is the platform's own
+    value, so a row means the same thing to every reader.
+
+    `track` is required: a game feed belongs to one contest (L48). Reading two
+    tracks means two requests, which is the honest cost of not having a
+    "which track, or maybe all of them" mode in one query.
     """
-    items = recent_games(cur, user_id=user_id, problem_id=problem_id,
-                         limit=limit, offset=(page - 1) * limit)
+    where, params = _games_where(problem_id, track=track, by=by)
+    cur.execute(f"SELECT COUNT(*) FROM versus_records v"
+                f" JOIN records rec ON rec.id=v.record_id"
+                f" JOIN matches m ON m.id=v.match_id WHERE {where}", params)
+    total = cur.fetchone()[0]
 
     cur.execute(
-        "SELECT COUNT(*) FROM versus_records v JOIN records rec ON rec.id=v.record_id"
-        " WHERE (v.player_a=? OR v.player_b=?)"
-        "   AND v.match_id IN (SELECT id FROM matches WHERE problem_id=?)"
-        "   AND rec.state='finished'",
-        (user_id, user_id, problem_id),
-    )
-    return {"items": items, "page": page, "limit": limit,
-            "total": cur.fetchone()[0]}
-
-
-def recent_games(cur, *, user_id: int, problem_id: str, limit: int,
-                 offset: int = 0) -> list[dict]:
-    """The newest `limit` finished games, decoded from this user's side.
-
-    Shared by `/games` (paginated) and the problem page (a fixed short list),
-    so the two can never disagree about what a game row looks like.
-
-    **Only this user's games.** The problem page is public, and who played whom
-    is the one thing the contract says nobody else may see.
-    """
-    cur.execute(
-        """
-        SELECT v.record_id, rec.finished_at, v.player_a, v.player_b,
-               v.verdict,
-               CASE WHEN v.player_a = ? THEN ub.username ELSE ua.username END,
-               CASE WHEN v.player_a = ? THEN v.rating_a_before ELSE v.rating_b_before END,
-               CASE WHEN v.player_a = ? THEN v.rating_a_after  ELSE v.rating_b_after  END
+        f"""
+        SELECT v.record_id, rec.finished_at, v.verdict, m.track,
+               ua.username, ub.username,
+               v.rating_a_before, v.rating_a_after,
+               v.rating_b_before, v.rating_b_after
           FROM versus_records v
           JOIN records rec ON rec.id = v.record_id
+          JOIN matches m ON m.id = v.match_id
           JOIN users ua ON ua.id = v.player_a
           JOIN users ub ON ub.id = v.player_b
-         WHERE (v.player_a = ? OR v.player_b = ?)
-           AND v.match_id IN (SELECT id FROM matches WHERE problem_id = ?)
-           AND rec.state = 'finished'
+         WHERE {where}
          ORDER BY v.record_id DESC
          LIMIT ? OFFSET ?
         """,
-        (user_id, user_id, user_id, user_id, user_id, problem_id, limit, offset),
+        params + [limit, (page - 1) * limit],
     )
-    return [_decode_game(row, user_id) for row in cur.fetchall()]
+    return {
+        "items": [_neutral_game(row) for row in cur.fetchall()],
+        "page": page, "limit": limit, "total": total,
+    }
 
 
-def _decode_game(row, user_id: int) -> dict:
-    record_id, finished_at, a, _b, verdict, opponent, before, after = row
-    me_is_a = a == user_id
+def _games_where(problem_id: str, *, track: str,
+                 by: int | None) -> tuple[str, list]:
+    """The WHERE both the count and the page use -- one definition."""
+    where = "m.problem_id=? AND m.track=? AND rec.state='finished'"
+    params: list = [problem_id, track]
+    if by is not None:
+        where += " AND (v.player_a=? OR v.player_b=?)"
+        params += [by, by]
+    return where, params
 
-    if verdict is None:
-        result = "failed"
-    elif verdict == "draw":
-        result = "draw"
-    elif verdict in ("a_violation", "b_violation"):
-        i_am_blamed = (verdict == "a_violation") == me_is_a
-        result = "void_self" if i_am_blamed else "void_opponent"
-    elif verdict in ("a_win", "b_win"):
-        i_won = (verdict == "a_win") == me_is_a
-        result = "win" if i_won else "loss"
-    else:  # pragma: no cover - the column CHECK rejects anything else
-        raise ValueError(f"unexpected verdict {verdict!r}")
 
-    delta = None if before is None or after is None else after - before
+def _neutral_game(row) -> dict:
+    """One row as the feed shows it: no owner, no relative result.
+
+    `result` is the platform's verdict, not a win/loss from someone's side.
+    A client reading "bob won" works it out from `playerA` plus `verdict`;
+    guessing it here would only be right for one of the two readers.
+    """
+    (record_id, finished_at, verdict, track, a_name, b_name,
+     a_before, a_after, b_before, b_after) = row
     return {
         "recordId": record_id,
+        "track": track,
         "finishedAt": finished_at,
-        "opponent": opponent,
-        "result": result,
-        "ratingBefore": before,
-        "ratingAfter": after,
-        "delta": delta,
+        "playerA": a_name,
+        "playerB": b_name,
+        "result": verdict,
+        "ratingABefore": a_before,
+        "ratingAAfter": a_after,
+        "ratingBBefore": b_before,
+        "ratingBAfter": b_after,
     }
+
+
+# ── one game, for a viewer ───────────────────────────────────────────────────
+
+
+def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
+    """One finished game with what a viewer needs to replay it.
+
+    Returns None when the id does not name a finished game on this problem,
+    so the caller can answer 404 without distinguishing "wrong problem" from
+    "not finished" -- both mean "not something to show here".
+
+    The board is included even though it can be rebuilt from `moves`: a
+    renderer that only wants the final position should not have to replay the
+    game, and the judge already computed it. `moves` is there for the replay.
+    """
+    cur.execute(
+        """
+        SELECT v.record_id, v.game_index, v.outcome, v.verdict,
+               m.track, rec.finished_at,
+               ua.username, ub.username,
+               v.rating_a_before, v.rating_a_after,
+               v.rating_b_before, v.rating_b_after
+          FROM versus_records v
+          JOIN records rec ON rec.id = v.record_id
+          JOIN matches m ON m.id = v.match_id
+          JOIN users ua ON ua.id = v.player_a
+          JOIN users ub ON ub.id = v.player_b
+         WHERE v.record_id = ? AND m.problem_id = ? AND rec.state = 'finished'
+        """,
+        (record_id, problem_id),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    (rid, game_index, raw_outcome, verdict, track, finished_at,
+     a_name, b_name, a_before, a_after, b_before, b_after) = row
+
+    detail = {
+        "recordId": rid,
+        "gameIndex": game_index,
+        "track": track,
+        "finishedAt": finished_at,
+        "playerA": a_name,
+        "playerB": b_name,
+        "result": verdict,
+        "ratingABefore": a_before,
+        "ratingAAfter": a_after,
+        "ratingBBefore": b_before,
+        "ratingBAfter": b_after,
+    }
+
+    # A failed evaluation has no outcome; the row still exists, so a client
+    # asking about it gets the identity fields and nothing to render.
+    if raw_outcome is None:
+        return detail
+
+    try:
+        parsed = json.loads(raw_outcome)
+    except (TypeError, ValueError):
+        # Cannot happen through the write path (the column CHECK is
+        # json_valid), but a hand-edited row should not 500 the endpoint.
+        return detail
+    if not isinstance(parsed, dict):
+        return detail
+
+    # The judge bundles what a viewer needs under `data`; the platform copies
+    # it verbatim and never looks inside (L57). Everything else the judge
+    # wrote -- `seed`, `players`, `stderrTail` -- stays in the database.
+    #
+    # A judge that predates `data` has none; the response then carries the
+    # identity block and nothing to render, which is the same shape a failed
+    # evaluation gets.
+    data = parsed.get("data")
+    if isinstance(data, dict):
+        detail["data"] = data
+    return detail

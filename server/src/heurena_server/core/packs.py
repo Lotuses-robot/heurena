@@ -44,6 +44,16 @@ REQUIRED = (
 
 KNOWN_KINDS = frozenset({"versus"})
 
+#: What a pack without a `tracks` field declares, and the value
+#: `migrations/002_tracks.sql` gives every pre-existing problem.
+DEFAULT_TRACKS = ({"id": "main", "name": "默认"},)
+
+TRACK_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,15}$")
+
+#: More than this and the problem page stops being readable; more than one and
+#: the operator has to think about which contest is which.
+MAX_TRACKS = 4
+
 
 class LoadError(ValueError):
     """The pack cannot be loaded. The caller skips it and logs."""
@@ -63,6 +73,11 @@ class Pack:
     resources: list[str]
     fingerprint: str
     directory: str
+    tracks: tuple[dict, ...] = DEFAULT_TRACKS
+    #: The pack's own renderer, if it ships one. Served like a resource; the
+    #: frontend loads it and calls its `render(data)` with what the judge put
+    #: in `outcome.data` (L57). The platform does not interpret it.
+    view: str | None = None
 
     def files(self) -> dict[str, str]:
         """Every pack file except `meta.json`, read verbatim.
@@ -116,6 +131,10 @@ def load_pack(directory: str) -> Pack:
     for name in resources:
         _check_filename("resources", name)
 
+    view = raw.get("view")
+    if view is not None:
+        _check_filename("view", view)
+
     if raw["endsAt"] <= raw["startsAt"]:
         raise LoadError("endsAt must be after startsAt")
 
@@ -133,6 +152,9 @@ def load_pack(directory: str) -> Pack:
         if not os.path.isfile(os.path.join(directory, name)):
             raise LoadError(f"resource file not found: {name}")
 
+    if view is not None and not os.path.isfile(os.path.join(directory, view)):
+        raise LoadError(f"view file not found: {view}")
+
     for name in os.listdir(directory):
         if name in RESERVED_NAMES:
             raise LoadError(f"reserved filename in pack: {name}")
@@ -148,9 +170,53 @@ def load_pack(directory: str) -> Pack:
         estimated_duration_ms=raw["estimatedDurationMs"],
         total_memory_mb=raw["totalMemoryMb"],
         resources=list(raw.get("resources", [])),
+        view=view,
         fingerprint=fingerprint(directory),
         directory=directory,
+        tracks=_tracks(raw.get("tracks")),
     )
+
+
+def _tracks(raw: object) -> tuple[dict, ...]:
+    """Validate `meta.json`'s `tracks`, defaulting to one unnamed contest.
+
+    A track is a separate contest on the same problem (L48): its own pool,
+    rating, ladder and freeze. The platform does not police what makes the
+    human track human -- that is a rule the statement states and players keep.
+    What this validates is only the shape, because the value is written to
+    `problems.tracks` once and the server keys every query on it afterwards.
+
+    `rule` is optional free text shown beside the track. `name` defaults to the
+    id so a minimal declaration (`[{"id": "ai"}]`) is valid.
+    """
+    if raw is None:
+        return DEFAULT_TRACKS
+    if not isinstance(raw, list) or not raw:
+        raise LoadError("tracks must be a non-empty list")
+    if len(raw) > MAX_TRACKS:
+        raise LoadError(f"at most {MAX_TRACKS} tracks, got {len(raw)}")
+    tracks = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise LoadError(f"each track must be an object, got {type(item).__name__}")
+        track_id = item.get("id")
+        if not isinstance(track_id, str) or not TRACK_ID_PATTERN.match(track_id):
+            raise LoadError(
+                f"track id must match {TRACK_ID_PATTERN.pattern}, got {track_id!r}")
+        if track_id in seen:
+            raise LoadError(f"duplicate track id {track_id!r}")
+        seen.add(track_id)
+        name = item.get("name", track_id)
+        if not isinstance(name, str) or not name:
+            raise LoadError(f"track {track_id!r}: name must be a non-empty string")
+        track = {"id": track_id, "name": name}
+        if "rule" in item:
+            if not isinstance(item["rule"], str):
+                raise LoadError(f"track {track_id!r}: rule must be a string")
+            track["rule"] = item["rule"]
+        tracks.append(track)
+    return tuple(tracks)
 
 
 def _check_filename(field: str, name: object) -> None:

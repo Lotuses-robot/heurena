@@ -9,15 +9,17 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Config:
-    #: How many matches may be running **per problem**, at once.
+    #: How many matches may be running **per problem per track**, at once.
     #:
-    #: Per problem, not global: two matches on the same problem would both
-    #: settle ratings against a snapshot taken before either result landed,
-    #: so a player's score would move by an amount neither Elo calculation
-    #: accounted for. Different problems share no pool and no rating, so they
-    #: run in parallel -- one slot each by default.
+    #: Per (problem, track), not global: two matches on the same track would
+    #: both settle ratings against a snapshot taken before either result
+    #: landed, so a player's score would move by an amount neither Elo
+    #: calculation accounted for. Different problems and different tracks
+    #: share no pool and no rating, so they run in parallel -- one slot each by
+    #: default. With two tracks on one problem, up to two matches run at once
+    #: (L48).
     #:
-    #: Raising this above 1 reintroduces the same problem within one problem.
+    #: Raising this above 1 reintroduces the same problem within one track.
     #: The machinery supports it; the decision does not.
     max_running_per_problem: int = 1
 

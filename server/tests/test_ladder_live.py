@@ -45,7 +45,7 @@ class LadderCase(unittest.TestCase):
             "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
             (name, "x", NOW))
         uid = self.cur.lastrowid
-        versus_api.put_submission(self.cur, user_id=uid, problem_id="gomoku",
+        versus_api.put_submission(self.cur, user_id=uid, problem_id="gomoku", track="main",
                                   code="code", now=NOW, max_bytes=1024)
         return uid
 
@@ -80,15 +80,15 @@ class TestBothLaddersAgreeBeforeTheEnd(LadderCase):
     def test_before_a_snapshot_the_two_are_identical(self):
         a, b = self.user("a"), self.user("b")
         self.game(a, b)
-        first = versus_api.ladder(self.cur, problem_id="gomoku", user_id=None)
-        second = versus_api.live_ladder(self.cur, problem_id="gomoku", user_id=None)
+        first = versus_api.ladder(self.cur, problem_id="gomoku", track="main", user_id=None)
+        second = versus_api.live_ladder(self.cur, problem_id="gomoku", track="main", user_id=None)
         self.assertEqual(first, second)
 
     def test_status_is_the_same_on_both(self):
         self.user("a")
         self.assertEqual(
-            versus_api.ladder(self.cur, problem_id="gomoku", user_id=None)["status"],
-            versus_api.live_ladder(self.cur, problem_id="gomoku",
+            versus_api.ladder(self.cur, problem_id="gomoku", track="main", user_id=None)["status"],
+            versus_api.live_ladder(self.cur, problem_id="gomoku", track="main",
                                    user_id=None)["status"])
 
 
@@ -98,11 +98,11 @@ class TestAfterTheFreeze(LadderCase):
         self.game(a, b)
         self.snapshot(a, rating=1600, rank=1)
         self.assertEqual(
-            self.names(versus_api.ladder(self.cur, problem_id="gomoku", user_id=None)),
+            self.names(versus_api.ladder(self.cur, problem_id="gomoku", track="main", user_id=None)),
             ["a"])
         self.assertEqual(
             set(self.names(versus_api.live_ladder(
-                self.cur, problem_id="gomoku", user_id=None))),
+                self.cur, problem_id="gomoku", track="main", user_id=None))),
             {"a", "b"})
 
     def test_the_snapshot_wins_on_the_plain_endpoint(self):
@@ -111,8 +111,8 @@ class TestAfterTheFreeze(LadderCase):
         self.game(a, b)
         self.cur.execute("UPDATE ratings SET value=1700 WHERE user_id=?", (b,))
         self.snapshot(a, rating=1200, rank=1)
-        frozen = versus_api.ladder(self.cur, problem_id="gomoku", user_id=None)
-        live = versus_api.live_ladder(self.cur, problem_id="gomoku", user_id=None)
+        frozen = versus_api.ladder(self.cur, problem_id="gomoku", track="main", user_id=None)
+        live = versus_api.live_ladder(self.cur, problem_id="gomoku", track="main", user_id=None)
         self.assertEqual(frozen["items"][0]["rating"], 1200)
         self.assertEqual(live["items"][0]["username"], "b")
         self.assertEqual(live["items"][0]["rating"], 1700)
@@ -122,10 +122,10 @@ class TestAfterTheFreeze(LadderCase):
         self.game(a, b)
         self.snapshot(a)
         self.assertEqual(
-            versus_api.ladder(self.cur, problem_id="gomoku", user_id=None)["status"],
+            versus_api.ladder(self.cur, problem_id="gomoku", track="main", user_id=None)["status"],
             "ended")
         self.assertEqual(
-            versus_api.live_ladder(self.cur, problem_id="gomoku",
+            versus_api.live_ladder(self.cur, problem_id="gomoku", track="main",
                                    user_id=None)["status"],
             "ended")
 
@@ -136,7 +136,8 @@ class TestFrozenPlayersAreOnNeither(LadderCase):
         self.game(a, b)
         self.freeze(a)
         for endpoint in (versus_api.ladder, versus_api.live_ladder):
-            payload = endpoint(self.cur, problem_id="gomoku", user_id=None)
+            payload = endpoint(self.cur, problem_id="gomoku", track="main",
+                               user_id=None)
             self.assertNotIn("a", self.names(payload), endpoint.__name__)
             self.assertIn("b", self.names(payload), endpoint.__name__)
 
@@ -148,24 +149,24 @@ class TestFrozenPlayersAreOnNeither(LadderCase):
         self.snapshot(b, rating=1400, rank=2)
         self.freeze(b)
         self.assertEqual(
-            self.names(versus_api.ladder(self.cur, problem_id="gomoku", user_id=None)),
+            self.names(versus_api.ladder(self.cur, problem_id="gomoku", track="main", user_id=None)),
             ["a", "b"])
         self.assertEqual(
             self.names(versus_api.live_ladder(
-                self.cur, problem_id="gomoku", user_id=None)),
+                self.cur, problem_id="gomoku", track="main", user_id=None)),
             ["a"])
 
     def test_me_is_null_for_a_frozen_self(self):
         a, b = self.user("a"), self.user("b")
         self.game(a, b)
         self.freeze(a)
-        payload = versus_api.live_ladder(self.cur, problem_id="gomoku", user_id=a)
+        payload = versus_api.live_ladder(self.cur, problem_id="gomoku", track="main", user_id=a)
         self.assertIsNone(payload["me"])
 
     def test_me_is_present_when_not_frozen(self):
         a, b = self.user("a"), self.user("b")
         self.game(a, b)
-        payload = versus_api.live_ladder(self.cur, problem_id="gomoku", user_id=b)
+        payload = versus_api.live_ladder(self.cur, problem_id="gomoku", track="main", user_id=b)
         self.assertIsNotNone(payload["me"])
         self.assertEqual(payload["me"]["rank"], 2)
 
@@ -175,7 +176,7 @@ class TestUnknownProblem(LadderCase):
         from heurena_server.core.errors import ApiError
 
         with self.assertRaises(ApiError) as caught:
-            versus_api.live_ladder(self.cur, problem_id="ghost", user_id=None)
+            versus_api.live_ladder(self.cur, problem_id="ghost", track="main", user_id=None)
         self.assertEqual(caught.exception.status, 404)
 
 

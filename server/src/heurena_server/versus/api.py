@@ -4,9 +4,15 @@ Submission, matchmaking, ladder, game history. Each function is thin: it reads
 the session, calls one store function, and returns a dict. The only choices are
 about which errors to raise, and those are in the table in
 docs/server-接口契约.md.
+
+Everything is scoped to a **track** (L48). A track is one contest on a problem:
+the AI track and the human track are separate pools, separate ratings and
+separate ladders that happen to share a statement and a judge.
 """
 
 from __future__ import annotations
+
+import json
 
 from heurena_server.core.errors import ApiError
 from heurena_server.versus import store
@@ -14,13 +20,79 @@ from heurena_server.versus.rules import outcomes
 
 GAMES_PER_MATCH = 10
 
+#: What a problem with no `tracks` in its pack gets (migrations/002_tracks.sql
+#: uses the same value, so an upgraded database and a fresh one agree).
+DEFAULT_TRACK = {"id": "main", "name": "默认"}
+
+
+# ── tracks ───────────────────────────────────────────────────────────────────
+
+
+def tracks_of(cur, problem_id: str) -> list[dict]:
+    """The tracks a problem declares -- id, name, rule. No status.
+
+    Read from `problems.tracks`, which the loader wrote from the pack and
+    refuses to change (L48) -- the same "written once" rule as `ends_at`,
+    because deleting a track that has matches would orphan them.
+
+    A track has no phase of its own. The problem has a start time and an end
+    time; the one track-level fact is "has this track's ladder been frozen",
+    and that belongs to the ladder, which is where it is computed and served.
+    """
+    cur.execute("SELECT tracks FROM problems WHERE id=?", (problem_id,))
+    row = cur.fetchone()
+    if row is None:
+        raise ApiError(404, "problem_not_found", "题目不存在")
+    return _parse_tracks(row[0])
+
+
+def _parse_tracks(raw: str) -> list[dict]:
+    """A stored `tracks` value, tolerated as far as a hand edit can break it.
+
+    L31 permits editing the database directly. A malformed value should give a
+    problem that lists its default track rather than a 500 on the problem
+    page, so anything unparseable falls back to the default track.
+    """
+    try:
+        value = json.loads(raw)
+        tracks = [
+            {"id": item["id"],
+             "name": item.get("name", item["id"]),
+             **({"rule": item["rule"]} if "rule" in item else {})}
+            for item in value
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
+    except (TypeError, ValueError, KeyError):
+        return [dict(DEFAULT_TRACK)]
+    return tracks or [dict(DEFAULT_TRACK)]
+
+
+def require_track(cur, problem_id: str, track: str) -> None:
+    """404 unless the problem declares this track."""
+    if not any(t["id"] == track for t in tracks_of(cur, problem_id)):
+        raise ApiError(404, "track_not_found", "这道题没有这条赛道")
+
+
+def track_status(cur, problem_id: str, track: str) -> str:
+    """`upcoming` / `ongoing` / `ended` for one track, as its ladder reports it.
+
+    The only place this is exposed is the ladder payload's `status` -- there is
+    no copy on the `tracks` list in the problem's own payload, because the
+    question "is this track still live" has exactly one answer and one home.
+    """
+    if is_ended(cur, problem_id, track):
+        return "ended"
+    return _phase(cur, problem_id)
+
 
 # ── submissions ──────────────────────────────────────────────────────────────
 
 
-def get_submission(cur, *, user_id: int, problem_id: str) -> dict:
-    """My code, for editing. Requires login; this is the only place it is returned."""
-    row = store.active_submission(cur, user_id=user_id, problem_id=problem_id)
+def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
+    """My code for this track. Login required; the only place code is returned."""
+    row = store.active_submission(
+        cur, user_id=user_id, problem_id=problem_id, track=track
+    )
     if row is None:
         raise ApiError(404, "no_submission", "你还没有提交过代码")
     return {
@@ -32,26 +104,9 @@ def get_submission(cur, *, user_id: int, problem_id: str) -> dict:
     }
 
 
-def submission_summary(cur, *, user_id: int, problem_id: str) -> dict | None:
-    """The same submission without the code.
-
-    The problem page shows "you have submitted, at this time"; it does not need
-    the source. Sending it would put every user's code in the page payload,
-    which is both needless and a leak (接口契约 §二: "不在这返回的：… 提交代码全文").
-    """
-    row = store.active_submission(cur, user_id=user_id, problem_id=problem_id)
-    if row is None:
-        return None
-    return {
-        "id": row["id"],
-        "submittedAt": row["submitted_at"],
-        "sizeBytes": len(row["code"].encode("utf-8")),
-        "frozen": row["frozen"],
-    }
-
-
 def put_submission(
-    cur, *, user_id: int, problem_id: str, code: object, now: str, max_bytes: int
+    cur, *, user_id: int, problem_id: str, track: str, code: object,
+    now: str, max_bytes: int
 ) -> dict:
     if not isinstance(code, str):
         raise ApiError(400, "bad_request", "code must be a string")
@@ -61,17 +116,22 @@ def put_submission(
         raise ApiError(400, "code_too_large", f"代码超过 {max_bytes} 字节")
 
     _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
     _require_started(cur, problem_id)
-    _require_not_in_match(cur, user_id)
+    _require_not_in_match(cur, user_id, track)
 
-    previous = store.active_submission(cur, user_id=user_id, problem_id=problem_id)
+    previous = store.active_submission(
+        cur, user_id=user_id, problem_id=problem_id, track=track
+    )
     submission_id = store.submit(
-        cur, user_id=user_id, problem_id=problem_id, code=code, now=now
+        cur, user_id=user_id, problem_id=problem_id, track=track, code=code,
+        now=now,
     )
     return {
         "id": submission_id,
         "submittedAt": now,
         "sizeBytes": len(code.encode("utf-8")),
+        "track": track,
         "frozen": False,
         "replacedId": previous["id"] if previous else None,
     }
@@ -80,16 +140,18 @@ def put_submission(
 # ── matchmaking ──────────────────────────────────────────────────────────────
 
 
-def get_match(cur, *, user_id: int, problem_id: str) -> dict:
-    row = _active_match(cur, user_id=user_id)
+def get_match(cur, *, user_id: int, problem_id: str, track: str) -> dict:
+    row = _active_match(cur, user_id=user_id, track=track)
     return {"match": _match_dict(cur, row) if row else None}
 
 
-def post_match(cur, *, user_id: int, problem_id: str, now: str) -> dict:
+def post_match(cur, *, user_id: int, problem_id: str, track: str,
+               now: str) -> dict:
     _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
 
     submission = store.active_submission(
-        cur, user_id=user_id, problem_id=problem_id
+        cur, user_id=user_id, problem_id=problem_id, track=track
     )
     if submission is None:
         raise ApiError(409, "no_submission", "先提交代码才能开始匹配")
@@ -97,22 +159,26 @@ def post_match(cur, *, user_id: int, problem_id: str, now: str) -> dict:
         raise ApiError(409, "submission_frozen", "代码被冻结，重新提交后才能匹配")
 
     _require_started(cur, problem_id)
-    if _active_match(cur, user_id=user_id):
-        raise ApiError(409, "match_already_active", "你已经有进行中的匹配")
+    # Per track, not per person: L48 lets the AI-track and human-track matches
+    # run side by side.
+    if _active_match(cur, user_id=user_id, track=track):
+        raise ApiError(409, "match_already_active",
+                       "你在这条赛道上已经有进行中的匹配")
 
     # No opponent check: a lone player may queue. The match stays queued, holds
     # no gate slot, and can be cancelled -- see docs/server-接口契约.md §三.
     cur.execute(
-        "INSERT INTO matches (user_id, problem_id, status, queued_at, games_target)"
-        " VALUES (?,?,'queued',?,?)",
-        (user_id, problem_id, now, GAMES_PER_MATCH),
+        "INSERT INTO matches (user_id, problem_id, track, status, queued_at,"
+        " games_target) VALUES (?,?,?,'queued',?,?)",
+        (user_id, problem_id, track, now, GAMES_PER_MATCH),
     )
-    row = _active_match(cur, user_id=user_id)
+    row = _active_match(cur, user_id=user_id, track=track)
     return {"match": _match_dict(cur, row)}
 
 
-def delete_match(cur, *, user_id: int, problem_id: str, now: str) -> None:
-    row = _active_match(cur, user_id=user_id)
+def delete_match(cur, *, user_id: int, problem_id: str, track: str,
+                 now: str) -> None:
+    row = _active_match(cur, user_id=user_id, track=track)
     if row is None:
         raise ApiError(404, "no_active_match", "你没有进行中的匹配")
     if row["status"] != "queued":
@@ -130,24 +196,27 @@ def delete_match(cur, *, user_id: int, problem_id: str, now: str) -> None:
 # ── reads ────────────────────────────────────────────────────────────────────
 
 
-def ladder(cur, *, problem_id: str, user_id: int | None) -> dict:
-    """The ladder as the problem's phase says it is: snapshot once ended.
+def ladder(cur, *, problem_id: str, track: str, user_id: int | None) -> dict:
+    """The ladder as the track's phase says it is: snapshot once ended.
 
-    `status` describes the *problem*, not the ladder. `ended` means a frozen
+    `status` describes the *track*, not the ladder. `ended` means a frozen
     snapshot exists, and the rows are that snapshot -- which can be empty if
     everyone was frozen when the end time passed (L46).
     """
     _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
     return _ladder_payload(
         cur,
         problem_id=problem_id,
+        track=track,
         user_id=user_id,
-        rows=store.ladder(cur, problem_id=problem_id),
+        rows=store.ladder(cur, problem_id=problem_id, track=track),
     )
 
 
-def live_ladder(cur, *, problem_id: str, user_id: int | None) -> dict:
-    """The ladder recomputed from `ratings`, even after the problem ended.
+def live_ladder(cur, *, problem_id: str, track: str,
+                user_id: int | None) -> dict:
+    """The ladder recomputed from `ratings`, even after the track ended.
 
     Same shape as `ladder`, same `status`. The rows come from the live table
     regardless of whether a snapshot exists, so after an end this is "what the
@@ -155,61 +224,92 @@ def live_ladder(cur, *, problem_id: str, user_id: int | None) -> dict:
     snapshot excluded and excluding anyone frozen since (L46).
     """
     _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
     return _ladder_payload(
         cur,
         problem_id=problem_id,
+        track=track,
         user_id=user_id,
-        rows=store.live_ladder(cur, problem_id=problem_id),
+        rows=store.live_ladder(cur, problem_id=problem_id, track=track),
     )
 
 
-def _ladder_payload(cur, *, problem_id: str, user_id: int | None,
+def _ladder_payload(cur, *, problem_id: str, track: str, user_id: int | None,
                     rows: list[dict]) -> dict:
-    status = "ended" if is_ended(cur, problem_id) else _phase(cur, problem_id)
     me = None
     if user_id is not None:
         # No special case for a frozen or absent player: they are not on the
-        # rows, so `me` stays null. The interface has `mySubmission.frozen` to
-        # explain why.
+        # rows, so `me` stays null. The interface has the track's
+        # `myTracks[t].submission.frozen` to explain why.
         name = _username(cur, user_id)
         for row in rows:
             if row.get("username") == name:
                 me = {"rank": row["rank"], "rating": row["rating"]}
                 break
-    return {"status": status, "items": rows, "me": me}
+    return {"status": track_status(cur, problem_id, track),
+            "items": rows, "me": me}
 
 
 def games(
-    cur, *, user_id: int, problem_id: str, page: int, limit: int
+    cur, *, problem_id: str, track: str, page: int, limit: int,
+    by: str | None = None,
 ) -> dict:
+    """Finished games on one track. `by` narrows to one player; omitted is all.
+
+    **Login is required** (L52). The feed is not public: an anonymous visitor
+    cannot read it even though it names no secrets. L31's "the organiser does
+    not look at other people's records" is about the organiser's own restraint,
+    not about the door.
+
+    The feed belongs to **a track**, not a problem (L54): a game is a game of
+    one contest, and the two contests on a problem share nothing but a
+    statement. Reading both is two requests. The rows are neutral (`playerA` /
+    `playerB` / the platform's `verdict`), because a feed has no owner to
+    decode against; `by=<username>` filters it to one player's games.
+    """
     _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
     if page < 1:
         raise ApiError(400, "bad_request", "page starts at 1")
     if not 1 <= limit <= 100:
         raise ApiError(400, "bad_request", "limit must be between 1 and 100")
-    return store.my_games(
-        cur, user_id=user_id, problem_id=problem_id, page=page, limit=limit
+
+    subject = None if by is None else _user_by_name(cur, by)
+    return store.games(
+        cur, problem_id=problem_id, track=track, page=page, limit=limit,
+        by=subject,
     )
 
 
-#: How many finished games the problem page carries. Ten is one match: a
-#: player opening the page wants "how is my current run going?", not a history.
-PROBLEM_PAGE_GAMES = 10
+def _user_by_name(cur, name: str) -> int:
+    """A user id from a username, case-insensitively (the column collation).
 
-
-def recent_games(cur, *, user_id: int, problem_id: str) -> list[dict]:
-    """The last few games, for the problem page.
-
-    Same rows as `/games`, without pagination and without the total: the page
-    shows a short strip, and a count nobody displays is a query nobody needs.
-
-    No `_require_problem` here -- the page route has already fetched the
-    problem by the time this runs, and a missing problem would have failed
-    there.
+    An unknown user is 404 `user_not_found`, not an empty list -- "this person
+    does not exist" and "this person has no games" are different answers.
     """
-    return store.recent_games(
-        cur, user_id=user_id, problem_id=problem_id, limit=PROBLEM_PAGE_GAMES
-    )
+    cur.execute("SELECT id FROM users WHERE username=?", (name,))
+    row = cur.fetchone()
+    if row is None:
+        raise ApiError(404, "user_not_found", "用户不存在")
+    return row[0]
+
+
+def game_detail(cur, *, problem_id: str, track: str, record_id: int) -> dict:
+    """One finished game, for a viewer.
+
+    The track is checked like every other per-track resource (L54): the id
+    names a game that either is or is not on this problem's track, and
+    guessing which is what produces an id that leaks across contests.
+
+    404 for an id that is not a finished game on this track. Not 403: a
+    client has no business knowing whether the record exists elsewhere.
+    """
+    _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
+    detail = store.game_detail(cur, problem_id=problem_id, record_id=record_id)
+    if detail is None or detail["track"] != track:
+        raise ApiError(404, "game_not_found", "对局不存在")
+    return detail
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -230,24 +330,30 @@ def _require_problem(cur, problem_id: str) -> None:
         raise ApiError(404, "problem_not_found", "题目不存在")
 
 
-def _require_not_in_match(cur, user_id: int) -> None:
-    row = _active_match(cur, user_id=user_id)
+def _require_not_in_match(cur, user_id: int, track: str) -> None:
+    row = _active_match(cur, user_id=user_id, track=track)
     if row is None:
         return
     code = "match_in_progress" if row["status"] == "running" else "match_queued"
     raise ApiError(409, code, "排队或对局中不能更换代码")
 
 
-def _active_match(cur, *, user_id: int):
+def _active_match(cur, *, user_id: int, track: str):
+    """This person's active match **on this track**.
+
+    One per track, not one per person (L48): an AI-track match does not stop
+    a human-track match from being queued.
+    """
     cur.execute(
-        "SELECT id, status, queued_at, started_at FROM matches"
-        " WHERE user_id=? AND status IN ('queued','running')",
-        (user_id,),
+        "SELECT id, track, status, queued_at, started_at FROM matches"
+        " WHERE user_id=? AND track=? AND status IN ('queued','running')",
+        (user_id, track),
     )
     row = cur.fetchone()
     if row is None:
         return None
-    return {"id": row[0], "status": row[1], "queued_at": row[2], "started_at": row[3]}
+    return {"id": row[0], "track": row[1], "status": row[2],
+            "queued_at": row[3], "started_at": row[4]}
 
 
 def _match_dict(cur, row) -> dict:
@@ -259,6 +365,7 @@ def _match_dict(cur, row) -> dict:
     )
     return {
         "id": row["id"],
+        "track": row["track"],
         "status": row["status"],
         "queuedAt": row["queued_at"],
         "startedAt": row["started_at"],
@@ -267,13 +374,20 @@ def _match_dict(cur, row) -> dict:
     }
 
 
-def is_ended(cur, problem_id: str) -> bool:
-    """Whether a frozen ladder exists -- what "ended" means for a versus problem.
+def is_ended(cur, problem_id: str, track: str) -> bool:
+    """Whether this track has a frozen ladder -- what "ended" means for versus.
 
     Public because core asks this question through the composition point; core
     cannot see `rating_snapshots` (docs/server-模块划分.md §五).
+
+    Per track (L48): one track can be ended while another on the same problem
+    is still running, so the predicate takes the track rather than answering
+    for the whole problem.
     """
-    cur.execute("SELECT 1 FROM rating_snapshots WHERE problem_id=? LIMIT 1", (problem_id,))
+    cur.execute(
+        "SELECT 1 FROM rating_snapshots WHERE problem_id=? AND track=? LIMIT 1",
+        (problem_id, track),
+    )
     return cur.fetchone() is not None
 
 

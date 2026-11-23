@@ -30,8 +30,13 @@
 
 ```
 src/heurena_server/
+├── migrations/
+│   ├── __init__.py       按 user_version 依次应用升级脚本（见 §5.1）
+│   ├── v1.sql            v1 结构的冻结副本，只给升级测试用
+│   └── 002_tracks.sql    v1 → v2：每题的键加上赛道
+│
 ├── core/
-│   ├── db.py             连接、PRAGMA、transaction()
+│   ├── db.py             连接、PRAGMA、transaction()、create_schema()
 │   ├── schema.sql        users / invites / sessions / problems / sandboxes / refusals
 │   ├── accounts.py       邀请码、scrypt、cookie
 │   ├── packs.py          扫目录、校验 meta.json、算指纹、读题目文件
@@ -46,8 +51,8 @@ src/heurena_server/
 │   ├── schema.sql        submissions / matches / versus_records / ratings / rating_snapshots
 │   ├── rules/            elo / matchmaking / outcomes / membership（纯函数与 SQL 片段）
 │   ├── advance.py        排队、抽对手、建 record、冻结快照
-│   ├── settle.py         一个有效结果 → 评分、违规、冻结、推进 match
-│   └── api.py            submission / match / ladder / games
+│   ├── settle.py         一个有效结果 → 评分、违规、冻结、推进 match（都按赛道）
+│   └── api.py            tracks / submission / match / ladder / games
 │
 ├── scheduler.py          每秒推进（组装点）
 └── api/app.py            组装端点（组装点）

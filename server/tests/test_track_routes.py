@@ -1,0 +1,340 @@
+"""The routes, end to end: `/tracks/{track}/…` and the problem payloads.
+
+The unit tests in test_tracks cover the rules; this covers the wire. Three
+things can only be checked here:
+
+* the old track-less paths are gone rather than shadowed;
+* an unknown track is a 404 with a stable code, not a 500 or an empty table;
+* the problem page carries one "mine" entry per declared track, and an
+  anonymous visitor gets `null` for the whole thing.
+"""
+
+import os
+import sqlite3
+import unittest
+
+from starlette.testclient import TestClient
+
+from heurena_server import config as config_module
+from heurena_server.api.app import ALL_SCHEMAS, create_app
+from heurena_server.core import accounts, db
+
+PACKS = os.path.join(os.path.dirname(__file__), "..", "problems")
+NOW = "2026-11-19T00:00:00Z"
+TWO_TRACKS = '[{"id":"ai","name":"AI","rule":"不限制写法。"},{"id":"human","name":"人类","rule":"只能人类自己写。"}]'
+
+
+class TrackRouteCase(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(
+            ":memory:", isolation_level=None, check_same_thread=False)
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        db.create_schema(self.conn, ALL_SCHEMAS)
+        self.token = "b" * 43
+        with db.transaction(self.conn) as cur:
+            cur.execute(
+                "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " tracks,fingerprint,loaded_at)"
+                " VALUES ('gomoku','五子棋','versus','statement.md','judge.py',"
+                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',60000,512,?,"
+                " 'fp',?)", (TWO_TRACKS, NOW))
+            cur.execute("INSERT INTO users (username,password_hash,created_at)"
+                        " VALUES ('alice','x',?)", (NOW,))
+            uid = cur.lastrowid
+            cur.execute("INSERT INTO sessions (token_hash,user_id,created_at,"
+                        "last_seen_at,expires_at) VALUES (?,?,?,?,?)",
+                        (accounts.hash_token(self.token), uid,
+                         NOW, NOW, "2027-11-19T00:00:00Z"))
+        self.app = create_app(db_path=":memory:", cfg=config_module.Config(),
+                              problems_dir=PACKS, conn=self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def client(self, *, login=True):
+        client = TestClient(self.app)
+        client.__enter__()
+        self.addCleanup(client.__exit__, None, None, None)
+        if login:
+            client.cookies.set("heurena_session", self.token)
+        return client
+
+
+class TestTheProblemPayload(TrackRouteCase):
+    def test_a_future_problem_is_upcoming(self):
+        """The start time is the problem's, not a track's (L48).
+
+        Regression: the track list used to carry its own status, computed with
+        `now` in place of the problem's `starts_at` -- so a problem that had
+        not started listed every track as `ongoing`. The status is gone from
+        the track list; this pins the problem's own answer.
+        """
+        with db.transaction(self.conn) as cur:
+            cur.execute("UPDATE problems SET starts_at=?",
+                        ("2027-01-01T00:00:00Z",))
+        body = self.client().get("/api/problems").json()
+        (problem,) = body["items"]
+        self.assertEqual(problem["status"], "upcoming")
+
+    def test_the_page_agrees_with_the_list(self):
+        with db.transaction(self.conn) as cur:
+            cur.execute("UPDATE problems SET starts_at=?",
+                        ("2027-01-01T00:00:00Z",))
+        page = self.client().get("/api/problems/gomoku").json()
+        self.assertEqual(page["status"], "upcoming")
+
+    def test_tracks_carry_no_status(self):
+        body = self.client().get("/api/problems").json()
+        (problem,) = body["items"]
+        self.assertEqual([t["id"] for t in problem["tracks"]], ["ai", "human"])
+        self.assertEqual(problem["status"], "ongoing")
+        for track in problem["tracks"]:
+            self.assertNotIn("status", track)
+
+    def test_a_problem_is_ended_only_when_every_track_is(self):
+        """One frozen track does not end the problem; both do."""
+        with db.transaction(self.conn) as cur:
+            cur.execute(
+                "INSERT INTO rating_snapshots (problem_id,user_id,track,"
+                " rating,rank,frozen_at) VALUES ('gomoku',1,'ai',1500,1,?)",
+                (NOW,))
+        body = self.client().get("/api/problems").json()
+        self.assertEqual(body["items"][0]["status"], "ongoing")
+        with db.transaction(self.conn) as cur:
+            cur.execute(
+                "INSERT INTO rating_snapshots (problem_id,user_id,track,"
+                " rating,rank,frozen_at) VALUES ('gomoku',1,'human',1500,1,?)",
+                (NOW,))
+        body = self.client().get("/api/problems").json()
+        self.assertEqual(body["items"][0]["status"], "ended")
+
+    def test_the_page_carries_the_rule_text(self):
+        body = self.client().get("/api/problems/gomoku").json()
+        rules = {t["id"]: t.get("rule") for t in body["tracks"]}
+        self.assertIn("人类", rules["human"])
+        self.assertIn("不限制", rules["ai"])
+
+    def test_the_page_is_identical_logged_in_and_out(self):
+        """L53: no session data, so the response cannot depend on a session.
+
+        Asserting equality rather than "has no myTracks" is the point: it
+        fails if *any* session-derived field comes back, not just the ones
+        this test remembers to name.
+        """
+        with_login = self.client().get("/api/problems/gomoku").json()
+        anonymous = self.client(login=False).get("/api/problems/gomoku").json()
+        self.assertEqual(with_login, anonymous)
+
+    def test_the_removed_fields_are_gone(self):
+        """`myTracks`/`myGames` each have their own endpoint now (L53)."""
+        body = self.client().get("/api/problems/gomoku").json()
+        for field in ("myTracks", "myGames", "mySubmission", "myMatch"):
+            self.assertNotIn(field, body)
+
+    def test_the_problem_declares_its_kind(self):
+        """`kind` is the problem's type, and a client needs it to know which
+        interface to render. It is written once from the pack, like the track
+        list, so it never drifts."""
+        listed = self.client().get("/api/problems").json()["items"][0]
+        detail = self.client().get("/api/problems/gomoku").json()
+        self.assertEqual(listed["kind"], "versus")
+        self.assertEqual(detail["kind"], "versus")
+
+    def test_the_public_parts_are_still_there(self):
+        body = self.client(login=False).get("/api/problems/gomoku").json()
+        self.assertEqual([t["id"] for t in body["tracks"]], ["ai", "human"])
+        self.assertIn("五子棋", body["statement"])
+
+
+class TestSubmissions(TrackRouteCase):
+    def put(self, track, code="code"):
+        return self.client().put(
+            f"/api/problems/gomoku/tracks/{track}/submission",
+            json={"code": code})
+
+    def test_each_track_accepts_and_stores_its_own_code(self):
+        self.assertEqual(self.put("ai", "ai code").status_code, 200)
+        self.assertEqual(self.put("human", "human code").status_code, 200)
+        ai = self.client().get(
+            "/api/problems/gomoku/tracks/ai/submission").json()
+        self.assertEqual(ai["code"], "ai code")
+
+    def test_an_unknown_track_is_404(self):
+        response = self.put("nope")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "track_not_found")
+
+    def test_the_old_path_is_gone(self):
+        """Not shadowed, not aliased: a client still calling it must notice."""
+        self.assertEqual(
+            self.client().put("/api/problems/gomoku/submission",
+                              json={"code": "x"}).status_code, 404)
+
+    def test_submission_before_another_tracks_submission_is_404(self):
+        self.put("ai")
+        response = self.client().get(
+            "/api/problems/gomoku/tracks/human/submission")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "no_submission")
+
+
+class TestMatching(TrackRouteCase):
+    def setUp(self):
+        super().setUp()
+        for track in ("ai", "human"):
+            self.client().put(
+                f"/api/problems/gomoku/tracks/{track}/submission",
+                json={"code": "code"})
+
+    def test_two_tracks_can_both_queue(self):
+        ai = self.client().post("/api/problems/gomoku/tracks/ai/match", json={})
+        human = self.client().post("/api/problems/gomoku/tracks/human/match", json={})
+        self.assertEqual(ai.status_code, 201)
+        self.assertEqual(human.status_code, 201)
+        self.assertEqual(ai.json()["match"]["track"], "ai")
+        self.assertEqual(human.json()["match"]["track"], "human")
+
+    def test_a_second_match_on_the_same_track_is_refused(self):
+        self.client().post("/api/problems/gomoku/tracks/ai/match", json={})
+        again = self.client().post("/api/problems/gomoku/tracks/ai/match", json={})
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.json()["error"]["code"], "match_already_active")
+
+    def test_the_match_lookup_is_per_track(self):
+        self.client().post("/api/problems/gomoku/tracks/ai/match", json={})
+        body = self.client().get(
+            "/api/problems/gomoku/tracks/human/match").json()
+        self.assertIsNone(body["match"],
+                          "the human track has no match of its own")
+
+    def test_cancel_is_per_track(self):
+        self.client().post("/api/problems/gomoku/tracks/ai/match", json={})
+        self.client().post("/api/problems/gomoku/tracks/human/match", json={})
+        self.assertEqual(
+            self.client().delete(
+                "/api/problems/gomoku/tracks/human/match").status_code, 204)
+        still = self.client().get(
+            "/api/problems/gomoku/tracks/ai/match").json()["match"]
+        self.assertIsNotNone(still)
+
+
+class TestLadders(TrackRouteCase):
+    def test_both_ladder_endpoints_exist_per_track(self):
+        for track in ("ai", "human"):
+            for suffix in ("", "/live"):
+                response = self.client(login=False).get(
+                    f"/api/problems/gomoku/tracks/{track}/ladder{suffix}")
+                self.assertEqual(response.status_code, 200, suffix)
+                self.assertEqual(response.json()["items"], [])
+
+    def test_an_unknown_track_is_404_on_either(self):
+        for suffix in ("", "/live"):
+            response = self.client(login=False).get(
+                f"/api/problems/gomoku/tracks/nope/ladder{suffix}")
+            self.assertEqual(response.status_code, 404)
+
+    def test_the_old_ladder_path_is_gone(self):
+        self.assertEqual(
+            self.client(login=False).get(
+                "/api/problems/gomoku/ladder").status_code, 404)
+
+
+class TestGameHistory(TrackRouteCase):
+    BASE = "/api/problems/gomoku/tracks/ai/games"
+
+    def test_the_track_is_in_the_path(self):
+        response = self.client().get(self.BASE)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["items"], [])
+
+    def test_the_old_problem_level_path_is_gone(self):
+        """L54: a feed belongs to a track, so the track-less route is a 404.
+
+        Not aliased: a client still calling the old URL must notice, rather
+        than silently reading one track's games as if they were the whole
+        problem's.
+        """
+        self.assertEqual(
+            self.client().get("/api/problems/gomoku/games").status_code, 404)
+
+    def test_an_unknown_track_is_404(self):
+        response = self.client().get("/api/problems/gomoku/tracks/nope/games")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "track_not_found")
+
+    def test_without_by_the_payload_names_nobody(self):
+        body = self.client().get(self.BASE).json()
+        self.assertNotIn("username", body,
+                         "a feed belongs to nobody, so it names nobody")
+
+    def test_by_is_accepted_for_a_real_user(self):
+        with db.transaction(self.conn) as cur:
+            cur.execute("INSERT INTO users (username,password_hash,created_at)"
+                        " VALUES ('bob','x',?)", (NOW,))
+        response = self.client().get(self.BASE, params={"by": "bob"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total"], 0)
+
+    def test_by_an_unknown_user_is_404(self):
+        response = self.client().get(self.BASE, params={"by": "ghost"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "user_not_found")
+
+    def test_anonymous_cannot_read_any_history(self):
+        """L52: login is required, even for someone else's record."""
+        for params in ({}, {"by": "alice"}):
+            response = self.client(login=False).get(self.BASE, params=params)
+            self.assertEqual(response.status_code, 401, str(params))
+
+    def test_the_page_size_defaults_to_twenty(self):
+        body = self.client().get(self.BASE).json()
+        self.assertEqual(body["limit"], 20)
+
+
+class TestPackView(TrackRouteCase):
+    """L57: the pack ships its own renderer and the platform serves it."""
+
+    def test_the_view_is_served_as_javascript(self):
+        response = self.client().get("/api/problems/gomoku/view.js")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith(
+            "text/javascript"), response.headers["content-type"])
+
+    def test_it_is_the_packs_file(self):
+        import os
+        with open(os.path.join(PACKS, "gomoku", "view.js"), "rb") as f:
+            on_disk = f.read()
+        response = self.client().get("/api/problems/gomoku/view.js")
+        self.assertEqual(response.content, on_disk)
+
+    def test_anonymous_is_401(self):
+        self.assertEqual(
+            self.client(login=False).get(
+                "/api/problems/gomoku/view.js").status_code, 401)
+
+    def test_an_unknown_problem_is_404(self):
+        self.assertEqual(
+            self.client().get("/api/problems/ghost/view.js").status_code, 404)
+
+
+class TestGameDetailRoute(TrackRouteCase):
+    BASE = "/api/problems/gomoku/tracks/ai/games"
+
+    def test_an_unknown_record_is_404(self):
+        response = self.client().get(self.BASE + "/99999")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "game_not_found")
+
+    def test_an_unknown_track_is_404(self):
+        response = self.client().get(
+            "/api/problems/gomoku/tracks/nope/games/1")
+        self.assertEqual(response.status_code, 404)
+
+    def test_anonymous_is_401(self):
+        response = self.client(login=False).get(self.BASE + "/1")
+        self.assertEqual(response.status_code, 401)
+
+
+if __name__ == "__main__":
+    unittest.main()

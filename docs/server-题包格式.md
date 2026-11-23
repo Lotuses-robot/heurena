@@ -40,7 +40,13 @@ problems/
   "endsAt": "2026-12-20T00:00:00Z",
   "estimatedDurationMs": 60000,
   "totalMemoryMb": 512,
-  "resources": ["template.py", "test_interactive.py"]
+  "resources": ["template.py", "test_interactive.py"],
+  "tracks": [
+    { "id": "ai",    "name": "AI 赛道",
+      "rule": "不限制写法。" },
+    { "id": "human", "name": "人类赛道",
+      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成。" }
+  ]
 }
 ```
 
@@ -55,6 +61,20 @@ problems/
 | `estimatedDurationMs` | integer | ✅ | 预估一次评测要多久（E11）。Server 据此算 `killLimits.wallMs = 2 × 这个值`（E9） |
 | `totalMemoryMb` | integer | ✅ | 整个评测的内存上限（E11a）。**原样传给判题机，不乘余量** |
 | `resources` | array of string | ❌ | 资源包文件列表（B3a）。不写就是没有资源 |
+| `view` | string | ❌ | 前端渲染脚本（L57）。一个 JavaScript 模块，导出 `render(data, options)`。经 `GET /problems/{id}/view.js` 发出；不写就是这道题没有可视化 |
+| `tracks` | array of object | ❌ | 赛道列表（L48）。不写就是一条 `{"id":"main","name":"默认"}` |
+
+**`tracks` 每项的字段**：
+
+| 字段 | 类型 | 必需 | 含义 |
+|---|---|---|---|
+| `id` | string | ✅ | 赛道标识，匹配 `^[a-z][a-z0-9_-]{0,15}$`，同一题内不重复 |
+| `name` | string | ❌ | 显示名；不写等于 `id` |
+| `rule` | string | ❌ | 这条赛道的规则文字，显示在题目页上。完整规则写进题面 |
+
+最多 4 条。**赛道是独立竞赛**：每条赛道有自己的提交、rating、候选池、匹配和榜单，共用题面、judge、起止时间。人类赛道那条「只能人类自己写」是**荣誉制**——平台不检测代码来源，也不阻止同一个人两条赛道都参赛。
+
+**`tracks` 写入数据库后不修改**（和 `endsAt` 同一条规则）：增加或删除赛道会让已有的 match 和 rating 指向一个不存在的赛道。改名或改 `rule` 是允许的，因为是纯显示。
 
 ### 2.2 不在这的字段
 
@@ -86,6 +106,9 @@ problems/
 | `estimatedDurationMs > 0` | `problem <id>: estimatedDurationMs must be positive` |
 | `totalMemoryMb > 0` | `problem <id>: totalMemoryMb must be positive` |
 | 文件名不含 `/`、`\`、NUL，不是 `.` / `..` | `problem <id>: illegal filename <name>` |
+| `view` 指向的文件存在（如果声明了） | `problem <id>: view file not found` |
+| `tracks` 是非空数组、不超过 4 项 | `problem <id>: tracks must be a non-empty list` / `at most 4 tracks` |
+| 每个 `tracks` 项的 `id` 合法且不重复 | `problem <id>: track id must match …` / `duplicate track id` |
 
 **最后一条和 S56 是同一个规则。** 文件名来自题包作者（也就是你），但它会进判题机的临时目录路径，校验是免费的。
 
@@ -355,7 +378,13 @@ versus_records 表（双方提交 id、match_id）
   "endsAt": "2026-12-20T00:00:00Z",
   "estimatedDurationMs": 60000,
   "totalMemoryMb": 512,
-  "resources": ["template.py", "test_interactive.py"]
+  "resources": ["template.py", "test_interactive.py"],
+  "tracks": [
+    { "id": "ai",    "name": "AI 赛道",
+      "rule": "不限制写法。" },
+    { "id": "human", "name": "人类赛道",
+      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成。" }
+  ]
 }
 ```
 

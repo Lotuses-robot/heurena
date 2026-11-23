@@ -176,17 +176,17 @@ push_queue(cur, now, gate)             # 池子变大了：升格 + 开第一局
     → 数有效局；满 games_target 就标 finished，否则开下一局
     → 抽不到对手：什么都不做，match 保持 running（阻塞在评测中，L20 手动处理）
 
-2b. 闸门：每道题最多 MAX_RUNNING_PER_PROBLEM 个 running（默认 1）
+2b. 闸门：每个 (题, 赛道) 最多 MAX_RUNNING_PER_PROBLEM 个 running（默认 1，L48）
     → 按 queued_at, id 扫整条队列
-    → 这道题还有空位、且能抽到对手 → 升格为 running
+    → 这个题的这个赛道还有空位、且能从同赛道的池子里抽到对手 → 升格为 running
     → 否则跳过，继续看下一行
-    → 不同题各占各的位，所以两道题可以同时跑
+    → 不同题、同一题的不同赛道各占各的位，所以可以同时跑
 
-3.  到 ends_at 且还没有快照的题
-    → INSERT rating_snapshots（只含打过有效局的人）
+3.  到 ends_at 且这条赛道还没有快照的 (题, 赛道)
+    → INSERT rating_snapshots（只含在这条赛道上打过有效局、且未被冻结的人）
 ```
 
-**闸门是按题的，不是全局的。** 两道题同时跑没有 Elo 问题——它们不共享池子，也不共享 rating。但**同一道题**上两个 match 同时跑会有问题：两边都按各自结果写入时的 rating 快照算分，其中一笔的期望值是用另一笔之前的分数算的，玩家看到的分数变化两笔加起来对不上。
+**闸门是按「题 + 赛道」的，不是全局的。** 两道题、或同一道题的两条赛道同时跑没有 Elo 问题——它们不共享池子，也不共享 rating。但**同一个赛道上**两个 match 同时跑会有问题：两边都按各自结果写入时的 rating 快照算分，其中一笔的期望值是用另一笔之前的分数算的，玩家看到的分数变化两笔加起来对不上。
 
 所以 `MAX_RUNNING_PER_PROBLEM = 1` 是默认值，也是设计意图。机制支持改成更大的数，但那个选择会把上面这个问题带回来。
 
@@ -290,7 +290,9 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 ```
 1. 解析参数（--db、--problems-dir、--port、--secure-cookies）
 2. 连数据库，PRAGMA，检查 user_version
-   - 0 → 按顺序执行三个 schema.sql，设 user_version=1
+   - 0 → 按顺序执行三个 schema.sql，设 user_version=<最新迁移版本>
+   - N>0 → 依次执行 `src/heurena_server/migrations/` 里版本大于 N 的脚本，每步连同版本号一个事务
+   - 迁移期间关外键，跑完 `PRAGMA foreign_key_check`，有悬空引用就报错不启动
 3. 作废所有在途的评测（Q1 已定）
    UPDATE records SET state='created', key=NULL WHERE state='dispatched'
 4. 加载题包（core.packs）
@@ -405,6 +407,6 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 | 1 | 日志格式（JSON 还是文本） | 写第一行代码时 |
 | 2 | 数据库备份方式 | 上线前 |
 | 3 | 部署形态：Server 跑在哪、判题机在哪 | 上线前 |
-| 4 | 是否需要 `/healthz` 之类的健康检查端点 | 部署时 |
+| 4 | ~~是否需要 `/healthz`~~ → **已有** `GET /api/sandbox/status`（见 `api.md` §6）；服务器自身的存活由进程管理看 | 已解决 |
 | 5 | 是否要做多进程（需要调度器选举） | 单进程撑不住时（16 核机器上不可能） |
 | 6 | `records.files` 的代码内容上限 | 实现时（目前只受题目提交上限 256 KB 间接约束） |

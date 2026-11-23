@@ -210,20 +210,33 @@ def play(handles, black, seed):
     current = black
 
     def outcome(result, reason, *, foul=None, extra=None):
+        snapshot = [["" if cell is None else
+                     ("b" if cell == renju.BLACK else "w") for cell in row]
+                    for row in board]
         collected = {
             "result": result,
             "reason": reason,
             "black": black,
             "seed": seed,
+            # What a viewer needs, bundled by the only component that knows
+            # what this game IS. The platform copies `data` verbatim (L57) and
+            # never looks inside, so the field list here is this pack's
+            # business -- adding one does not change the platform.
+            "data": {
+                "board": snapshot,
+                "moves": history,
+                "black": black,
+                "timing": {side: {"moves": per_side[side]["moves"]}
+                           for side in ("a", "b")},
+            },
             "moves": history,
             "timing": {side: {"moves": per_side[side]["moves"]}
                        for side in ("a", "b")},
-            "board": [["" if cell is None else
-                       ("b" if cell == renju.BLACK else "w") for cell in row]
-                      for row in board],
+            "board": snapshot,
         }
         if foul is not None:
             collected["foul"] = foul
+            collected["data"]["foul"] = foul
         if extra is not None:
             collected.update(extra)
         # Tell both sides the game is over before anyone is killed. This is

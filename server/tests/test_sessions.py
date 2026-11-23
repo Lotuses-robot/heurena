@@ -111,7 +111,12 @@ class TestCreateSchema(unittest.TestCase):
         }
         self.assertIn("records", tables)
         self.assertIn("problems", tables)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
+        # A new database is born at the latest migration version, not at 1:
+        # the schema files are kept current, and `migrations.run` is only for
+        # databases that already exist.
+        from heurena_server import migrations
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],
+                         migrations.latest_version())
 
 
 if __name__ == "__main__":

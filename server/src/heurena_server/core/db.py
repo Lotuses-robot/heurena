@@ -29,14 +29,21 @@ def create_schema(conn: sqlite3.Connection, schemas: tuple[str, ...]) -> bool:
     a second start would fail on "table users already exists" -- which is what
     happened the first time this ran against a prepared database.
 
+    A fresh database is created at the **latest** migration version, not at 1:
+    the schema files are kept current, so building them here is the same end
+    state an upgraded database reaches. Only an existing database goes through
+    `migrations.run` (see lifecycle).
+
     The caller decides the order (api/app.py). Keeping the list out of this
     module is what lets core stay unaware of the versus tables.
     """
     if conn.execute("PRAGMA user_version").fetchone()[0] != 0:
         return False
+    from heurena_server import migrations
+
     for schema in schemas:
         conn.executescript(schema)
-    conn.execute("PRAGMA user_version=1")
+    conn.execute(f"PRAGMA user_version={migrations.latest_version()}")
     return True
 
 

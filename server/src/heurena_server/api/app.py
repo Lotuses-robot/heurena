@@ -4,7 +4,7 @@ This file is the only place that knows about all three packages. It is also
 where two seams are wired:
 
     HANDLERS = {"versus": settle.apply}   -- what a result means
-    core.problems' mySubmission/myMatch    -- what a problem page shows
+    core.problems' myTracks/myGames       -- what a problem page shows
 
 Everything else is a thin adapter: read the request, open a transaction, call
 one function, serialise the answer.
@@ -237,39 +237,32 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     @app.get("/api/problems")
     async def problems_list():
         with db.transaction(app.state.conn) as cur:
-            # "ended" is the versus answer: a frozen ladder exists. Core does
-            # not know that, so it is passed in here -- the composition point.
+            # "ended" is the versus answer, per track: a frozen ladder exists
+            # for it. Core does not know that, so it is passed in here -- the
+            # composition point.
             return core_api.list_problems(
-                cur, now=clock.now(), is_ended=versus_api.is_ended
+                cur, now=clock.now(), tracks_of=versus_api.is_ended
             )
 
     @app.get("/api/problems/{problem_id}")
-    async def problem_detail(problem_id: str, request: Request):
-        now = clock.now()
-        user_id = current_user(request)
+    async def problem_detail(problem_id: str):
+        """The problem and nothing else (L53).
+
+        **No session is read here at all.** Everything below is public and the
+        same for every caller: statement, tracks, times, status. The things
+        that belong to "me" -- my submission, my match, my games -- each have
+        their own endpoint, and the client fetches them when it has a session.
+
+        An earlier version answered `myTracks: null` for anonymous callers.
+        That is gone on purpose: a public page whose response depends on the
+        session is awkward to cache, awkward to reason about, and made the
+        anonymous case a second shape of the same document.
+        """
         with db.transaction(app.state.conn) as cur:
-            problem = core_api.get_problem(
-                cur, problem_id=problem_id, now=now, is_ended=versus_api.is_ended
+            return core_api.get_problem(
+                cur, problem_id=problem_id, now=clock.now(),
+                tracks_of=versus_api.is_ended
             )
-            # Composition point: these three are versus knowledge.
-            if user_id is not None:
-                problem["mySubmission"] = versus_api.submission_summary(
-                    cur, user_id=user_id, problem_id=problem_id
-                )
-                problem["myMatch"] = versus_api.get_match(
-                    cur, user_id=user_id, problem_id=problem_id
-                )["match"]
-                problem["myGames"] = versus_api.recent_games(
-                    cur, user_id=user_id, problem_id=problem_id
-                )
-            else:
-                # `null`, not `[]`: the page is public, and an anonymous
-                # visitor must not be told "you have no games" when the truth
-                # is "you are not logged in".
-                problem["mySubmission"] = None
-                problem["myMatch"] = None
-                problem["myGames"] = None
-        return problem
 
     @app.get("/api/problems/{problem_id}/resources")
     async def problem_resources(problem_id: str, request: Request):
@@ -300,14 +293,36 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             headers={"Content-Disposition": f'inline; filename="{name}"'},
         )
 
+    @app.get("/api/problems/{problem_id}/view.js")
+    async def problem_view(problem_id: str, request: Request):
+        """The pack's own renderer, as JavaScript.
+
+        Served as a static module the frontend imports, with a fixed path
+        (`view.js`) so the client never has to be told a filename: `meta.json`
+        declares it, but there is exactly one per pack and this endpoint is
+        its name on the wire.
+
+        Login required, like the resources it sits beside: the renderer knows
+        the game's shape, which is not a secret, but there is no reason to
+        hand it to an anonymous crawler either.
+        """
+        require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            view = core_api.get_view(cur, problem_id=problem_id)
+        return Response(
+            content=view["content"],
+            media_type="text/javascript; charset=utf-8",
+            headers={"Content-Disposition": 'inline; filename="view.js"'},
+        )
+
     # ── versus: submissions and matches ──────────────────────────────────────
 
-    @app.get("/api/problems/{problem_id}/submission")
-    async def get_submission(problem_id: str, request: Request):
+    @app.get("/api/problems/{problem_id}/tracks/{track}/submission")
+    async def get_submission(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.get_submission(
-                cur, user_id=user_id, problem_id=problem_id
+                cur, user_id=user_id, problem_id=problem_id, track=track
             )
 
     #: The three endpoints that can make a queued match promotable. Each calls
@@ -319,8 +334,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         versus_advance.push_queue(
             cur, now=now, gate=cfg.max_running_per_problem)
 
-    @app.put("/api/problems/{problem_id}/submission")
-    async def put_submission(problem_id: str, request: Request):
+    @app.put("/api/problems/{problem_id}/tracks/{track}/submission")
+    async def put_submission(problem_id: str, track: str, request: Request):
         require_json(request)
         user_id = require_user(request)
         payload = await body_of(request)()
@@ -330,6 +345,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur,
                 user_id=user_id,
                 problem_id=problem_id,
+                track=track,
                 code=payload.get("code"),
                 now=now,
                 max_bytes=cfg.code_max_bytes,
@@ -337,21 +353,22 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             nudge(cur, now)
         return result
 
-    @app.get("/api/problems/{problem_id}/match")
-    async def get_match(problem_id: str, request: Request):
+    @app.get("/api/problems/{problem_id}/tracks/{track}/match")
+    async def get_match(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.get_match(
-                cur, user_id=user_id, problem_id=problem_id
+                cur, user_id=user_id, problem_id=problem_id, track=track
             )
 
-    @app.post("/api/problems/{problem_id}/match", status_code=201)
-    async def post_match(problem_id: str, request: Request):
+    @app.post("/api/problems/{problem_id}/tracks/{track}/match", status_code=201)
+    async def post_match(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         now = clock.now()
         with db.transaction(app.state.conn) as cur:
             versus_api.post_match(
-                cur, user_id=user_id, problem_id=problem_id, now=now
+                cur, user_id=user_id, problem_id=problem_id, track=track,
+                now=now
             )
             # Promote *before* reading the response. With an opponent already
             # in the pool this match becomes running right here, and the
@@ -360,42 +377,46 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             nudge(cur, now)
             # Re-read: the state is what it is after the nudge.
             return versus_api.get_match(
-                cur, user_id=user_id, problem_id=problem_id)
+                cur, user_id=user_id, problem_id=problem_id, track=track)
 
-    @app.delete("/api/problems/{problem_id}/match")
-    async def delete_match(problem_id: str, request: Request):
+    @app.delete("/api/problems/{problem_id}/tracks/{track}/match")
+    async def delete_match(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         now = clock.now()
         with db.transaction(app.state.conn) as cur:
             versus_api.delete_match(
-                cur, user_id=user_id, problem_id=problem_id, now=now
+                cur, user_id=user_id, problem_id=problem_id, track=track,
+                now=now
             )
             nudge(cur, now)
         return Response(status_code=204)
 
-    @app.get("/api/problems/{problem_id}/ladder")
-    async def ladder(problem_id: str, request: Request):
+    @app.get("/api/problems/{problem_id}/tracks/{track}/ladder")
+    async def ladder(problem_id: str, track: str, request: Request):
         user_id = current_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.ladder(
-                cur, problem_id=problem_id, user_id=user_id
+                cur, problem_id=problem_id, track=track, user_id=user_id
             )
 
-    @app.get("/api/problems/{problem_id}/ladder/live")
-    async def ladder_live(problem_id: str, request: Request):
+    @app.get("/api/problems/{problem_id}/tracks/{track}/ladder/live")
+    async def ladder_live(problem_id: str, track: str, request: Request):
         user_id = current_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.live_ladder(
-                cur, problem_id=problem_id, user_id=user_id
+                cur, problem_id=problem_id, track=track, user_id=user_id
             )
 
-    @app.get("/api/problems/{problem_id}/games")
-    async def games(problem_id: str, request: Request, page: int = 1, limit: int = 20):
-        user_id = require_user(request)
+    @app.get("/api/problems/{problem_id}/tracks/{track}/games")
+    async def games(problem_id: str, track: str, request: Request,
+                    page: int = 1, limit: int = 20, by: str | None = None):
+        # Login required (L52): the feed is not public, even though `by` is
+        # optional. Without `by` it is the whole track's games.
+        require_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.games(
-                cur, user_id=user_id, problem_id=problem_id,
-                page=page, limit=limit,
+                cur, problem_id=problem_id, track=track,
+                page=page, limit=limit, by=by,
             )
 
     # ── sandbox ──────────────────────────────────────────────────────────────
@@ -405,6 +426,16 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         if not header.startswith("Bearer "):
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
+
+    @app.get("/api/problems/{problem_id}/tracks/{track}/games/{record_id}")
+    async def game_detail(problem_id: str, track: str, record_id: int,
+                          request: Request):
+        # Login required, like the feed it belongs to (L52).
+        require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.game_detail(
+                cur, problem_id=problem_id, track=track, record_id=record_id
+            )
 
     @app.get("/api/sandbox/work")
     async def sandbox_work(request: Request):
@@ -518,14 +549,6 @@ def _with_cookie(content, cookie: str, status: int):
     )
     response.headers.append("set-cookie", cookie)
     return response
-
-
-def _has_submission(cur, user_id: int, problem_id: str) -> bool:
-    cur.execute(
-        "SELECT 1 FROM submissions WHERE user_id=? AND problem_id=? AND is_active=1",
-        (user_id, problem_id),
-    )
-    return cur.fetchone() is not None
 
 
 class DateHeaderMiddleware:

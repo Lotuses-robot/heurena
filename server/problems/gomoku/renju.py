@@ -212,8 +212,15 @@ def foul(board, r: int, c: int) -> str | None:
     it also makes a foul shape, and the caller must test that first --
     `evaluate` below is the one place that does both in the right order.
     """
-    line, centre = _line(board, r, c, 0, 1, BLACK)
-    if _run_through(line, centre) >= 6:
+    # Overline is checked in **every** direction, then the fours and threes.
+    #
+    # An earlier version ran this check once, on `_line(board, r, c, 0, 1)`,
+    # which is the horizontal only -- so a vertical or diagonal six went
+    # unpunished. `_line` grows in both directions from the point, so the
+    # horizontal case was right; the other three were simply never asked.
+    # `makes_overline` below is the direction-agnostic form and the one the
+    # ordinary pack's white win already used.
+    if makes_overline(board, r, c):
         return "overline"
 
     fours = 0

@@ -36,6 +36,11 @@ CREATE TABLE problems (
   ends_at               TEXT NOT NULL,
   estimated_duration_ms INTEGER NOT NULL,
   total_memory_mb       INTEGER NOT NULL,
+  -- JSON array of {"id","name","rule"?}. Written once from the pack, like
+  -- ends_at: deleting a track that has matches would orphan them, so the
+  -- loader refuses a change rather than applying it (L48).
+  tracks                TEXT NOT NULL DEFAULT
+                          '[{"id":"main","name":"默认"}]',
   fingerprint           TEXT NOT NULL,
   loaded_at             TEXT NOT NULL,
   CHECK (kind IN ('versus'))

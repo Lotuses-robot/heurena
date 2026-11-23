@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive one real match against a running server, by hand.
 
-Registers two fresh users, submits the gomoku template for both, starts a
+Registers two fresh users, submits the gomoku demo for both, starts a
 match, and prints the server's view of it once a second. Nothing is asserted:
 this is for watching a real judge run through the real protocol.
 
@@ -97,21 +97,21 @@ def main() -> int:
             return 1
         players[name] = cookie
 
-    template = open(os.path.join(ROOT, "problems", "gomoku", "template.py"),
-                    encoding="utf-8").read()
+    demo = open(os.path.join(ROOT, "problems", "gomoku", "demo.py"),
+                encoding="utf-8").read()
     for name, cookie in players.items():
-        status, _, _ = call(args.base, "PUT", "/api/problems/gomoku/submission",
-                            {"code": template}, cookie)
+        status, _, _ = call(args.base, "PUT", "/api/problems/gomoku/tracks/ai/submission",
+                            {"code": demo}, cookie)
         print(f"{name}: submit {status}")
 
     first_name, first_cookie = next(iter(players.items()))
-    status, payload, _ = call(args.base, "POST", "/api/problems/gomoku/match",
+    status, payload, _ = call(args.base, "POST", "/api/problems/gomoku/tracks/ai/match",
                               {}, first_cookie)
     print(f"{first_name}: match {status} {payload}")
 
     for tick in range(60):
         time.sleep(1)
-        _, payload, _ = call(args.base, "GET", "/api/problems/gomoku/match",
+        _, payload, _ = call(args.base, "GET", "/api/problems/gomoku/tracks/ai/match",
                              cookie=first_cookie)
         match = (payload or {}).get("match")
         if match is None:
