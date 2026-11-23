@@ -128,7 +128,7 @@ def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
     """
     cur.execute(
         "SELECT u.username, s.rating, s.rank, s.wins, s.losses, s.draws,"
-        "       s.forfeits, s.matches_played, s.last_game_at"
+        "       s.forfeits, s.matches_played, s.last_game_at, s.last_submit_at"
         "  FROM rating_snapshots s"
         "  JOIN users u ON u.id=s.user_id"
         " WHERE s.problem_id=? AND s.track=? ORDER BY s.rank",
@@ -136,9 +136,9 @@ def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
     )
     return [
         _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
-                    matches, last_game)
+                    matches, last_game, last_submit)
         for (name, rating, rank, wins, losses, draws, forfeits, matches,
-             last_game) in cur.fetchall()
+             last_game, last_submit) in cur.fetchall()
     ]
 
 
@@ -171,7 +171,8 @@ def live_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
                {membership.draws_sql()},
                {membership.forfeits_sql()},
                {membership.matches_played_sql()},
-               {membership.last_game_sql()}
+               {membership.last_game_sql()},
+               {membership.last_submit_sql()}
           FROM ratings r JOIN users u ON u.id = r.user_id
          WHERE r.problem_id = ? AND r.track = ?
            AND {membership.not_frozen_sql()}
@@ -185,14 +186,14 @@ def live_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
     # six membership counts in the order the SELECT lists them.
     return [
         _ladder_row(index + 1, name, value, wins, losses, draws, forfeits,
-                    matches, last_game)
+                    matches, last_game, last_submit)
         for index, (name, _uid, value, wins, losses, draws, forfeits, matches,
-                    last_game) in enumerate(cur.fetchall())
+                    last_game, last_submit) in enumerate(cur.fetchall())
     ]
 
 
 def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
-                matches, last_game) -> dict:
+                matches, last_game, last_submit) -> dict:
     """One ladder row, decoded once for both the live table and the snapshot.
 
     `gamesPlayed` is summed here rather than stored: it is the three counted
@@ -214,6 +215,7 @@ def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
         "forfeits": forfeits,
         "matchesPlayed": matches,
         "lastGameAt": last_game,
+        "lastSubmitAt": last_submit,
     }
 
 

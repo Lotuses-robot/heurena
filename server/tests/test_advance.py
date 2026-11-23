@@ -388,6 +388,68 @@ class TestSnapshots(VersusCase):
         frozen = store.ladder(self.cur, problem_id="gomoku", track="main")
         self.assertEqual(frozen, live)
 
+    def test_the_snapshot_copies_last_submit_at(self):
+        """The freeze records when the player had last submitted.
+
+        Regression: `lastSubmitAt` is on every ladder row, so the frozen row
+        has to carry it too. The row-for-row parity test above would pass with
+        both sides NULL -- the helper that finishes a game never submits code
+        -- so this one creates a submission and checks the timestamp itself.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        # The helper submits code as part of starting the match; pin the
+        # timestamp so the assertion below names a known value.
+        self.cur.execute(
+            "UPDATE submissions SET submitted_at=? WHERE user_id=?"
+            " AND problem_id='gomoku' AND track='main'",
+            ("2026-11-19T00:00:00Z", alice),
+        )
+
+        live = {r["username"]: r for r in
+                store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+        self.assertEqual(live["lastSubmitAt"], "2026-11-19T00:00:00Z")
+
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+        frozen = {r["username"]: r for r in
+                  store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+        self.assertEqual(frozen["lastSubmitAt"], "2026-11-19T00:00:00Z")
+
+    def test_a_later_submission_does_not_change_the_frozen_value(self):
+        """The snapshot is a photograph, not a live join (L51).
+
+        Play and submission continue after a track ends (L14). If the frozen
+        row read `submissions` at request time, the final standings would
+        change after the contest closed -- which is what the snapshot exists to
+        prevent.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        self.cur.execute(
+            "UPDATE submissions SET submitted_at=? WHERE user_id=?"
+            " AND problem_id='gomoku' AND track='main'",
+            ("2026-11-19T00:00:00Z", alice),
+        )
+        advance.run(self.cur, now=iso(86400 + 1), gate=1)
+
+        # Newer code, submitted after the freeze.
+        self.cur.execute(
+            "UPDATE submissions SET is_active=0 WHERE user_id=?", (alice,))
+        self.cur.execute(
+            "INSERT INTO submissions (user_id, problem_id, track, code,"
+            " submitted_at, is_active) VALUES (?, 'gomoku', 'main', 'y', ?, 1)",
+            (alice, "2027-06-01T00:00:00Z"),
+        )
+
+        frozen = {r["username"]: r for r in
+                  store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+        self.assertEqual(frozen["lastSubmitAt"], "2026-11-19T00:00:00Z",
+                         "the snapshot must not follow later submissions")
+
     def test_the_snapshot_copies_the_record_column_by_column(self):
         """Not "the two agree" -- the actual values survived the copy.
 

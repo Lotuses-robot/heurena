@@ -354,7 +354,7 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                 INSERT INTO rating_snapshots
                     (problem_id, user_id, track, rating, rank,
                      wins, losses, draws, forfeits, matches_played,
-                     last_game_at, frozen_at)
+                     last_game_at, last_submit_at, frozen_at)
                 SELECT ?, r.user_id, r.track, r.value,
                        ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
                        {membership.wins_sql()},
@@ -363,6 +363,7 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                        {membership.forfeits_sql()},
                        {membership.matches_played_sql()},
                        {membership.last_game_sql()},
+                       {membership.last_submit_sql()},
                        ?
                   FROM ratings r
                  WHERE r.problem_id = ? AND r.track = ?

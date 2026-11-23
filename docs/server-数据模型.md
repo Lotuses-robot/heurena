@@ -459,6 +459,7 @@ CREATE TABLE rating_snapshots (
   forfeits       INTEGER NOT NULL DEFAULT 0,
   matches_played INTEGER NOT NULL DEFAULT 0,
   last_game_at   TEXT,
+  last_submit_at TEXT,                             -- L58：冻结时的出战代码提交时间
   frozen_at      TEXT    NOT NULL,
   PRIMARY KEY (problem_id, user_id, track)
 );

@@ -40,6 +40,7 @@ _HERE = Path(__file__).parent
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (2, "002_tracks.sql"),
     (3, "003_snapshot_record.sql"),
+    (4, "004_snapshot_last_submit.sql"),
 )
 
 

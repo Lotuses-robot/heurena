@@ -629,6 +629,7 @@ and can be drawn as an opponent by someone else.
 | `forfeits` | Games **this player was blamed for**, not games they were in. The opponent's violation is not your forfeit. |
 | `matchesPlayed` | Matches this player **started** on this track (queued them) and that are running, finished or aborted. A match drawn passively — someone else's, where this player was only the opponent — is not counted. Cancelled matches never started, so they are not either. |
 | `lastGameAt` | When this player last finished a game on this track, or `null`. |
+| `lastSubmitAt` | When this player's **active** submission was made, or `null`. On the frozen ladder this is the value at the freeze, so a submission made after the track ended (L14) does not change it. |
 | `me` | `null` when anonymous, or when I am not on this track's ladder. |
 
 **One ladder per track** (L48). The AI track and the human track keep separate

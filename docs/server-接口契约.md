@@ -409,6 +409,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 | `forfeits` | **这个人被判罚**的局数，不是「他在场但作废」的局数——对手违规不算你的 forfeit |
 | `matchesPlayed` | 这个人在本赛道**发起过**的 match 数（running / finished / aborted）。被别人抽中去打的局不算——`matches.user_id` 是发起人。排队时取消的没开始过，也不算 |
 | `lastGameAt` | 这条赛道上最后一次打完一局的时间；没有则是 `null` |
+| `lastSubmitAt` | 这个人的**出战代码**是什么时候交的；没有就是 `null`。冻结榜上存的是冻结那一刻的值——赛道结束后再交代码（L14）不会改它 |
 | `me` | 我的排名；我不在这条赛道榜上或**未登录**时为 `null` |
 
 **只列出至少在这条赛道上打过一局有效局、且当前没有被冻结的人**（已定）。

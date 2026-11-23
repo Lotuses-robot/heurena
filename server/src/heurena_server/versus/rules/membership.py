@@ -113,6 +113,29 @@ def last_game_sql(rating_alias: str = "r") -> str:
     )
 
 
+def last_submit_sql(rating_alias: str = "r") -> str:
+    """When this player last submitted code on this track, or NULL.
+
+    The **active** submission's timestamp, not the newest row in the table:
+    `submitted_at` belongs to a submission, and only the active one is the
+    thing the player is currently fighting with. A player who reverted to an
+    older idea has a new active row with a new timestamp -- which is what
+    "last submitted" should mean.
+
+    A player with no active submission gets NULL. They cannot be in the pool
+    without one, so on the live ladder this only shows up between a freeze and
+    the ladder's next read.
+    """
+    r = _alias(rating_alias)
+    return (
+        f"(SELECT s.submitted_at FROM submissions s"
+        f"   WHERE s.user_id = {r}.user_id"
+        f"     AND s.problem_id = {r}.problem_id"
+        f"     AND s.track = {r}.track"
+        f"     AND s.is_active = 1)"
+    )
+
+
 def matches_played_sql(rating_alias: str = "r") -> str:
     """Matches this player started on this track.
 
