@@ -228,6 +228,12 @@ def play(handles, black, seed):
                 "black": black,
                 "timing": {side: {"moves": per_side[side]["moves"]}
                            for side in ("a", "b")},
+                # Why the game ended, in the words a player needs. `reason`
+                # is the machine-readable name; this is the sentence under it.
+                # Both are already computed by `play`; copying them here is
+                # what makes them reachable without the platform parsing the
+                # judge (L57).
+                "endReason": reason,
             },
             "moves": history,
             "timing": {side: {"moves": per_side[side]["moves"]}
@@ -464,6 +470,38 @@ def _blame(outcome, side, reason):
     outcome["reason"] = reason
 
 
+def _annotate_view(outcome):
+    """Add the diagnosis a player needs to `outcome["data"]`.
+
+    The outcome already carries everything -- `reason`, `deathStatus`,
+    `detail`, and a per-side block with exit codes, CPU and the last lines of
+    stderr. What it did not carry was a *small* selection of that for the
+    frontend: `data` held the board and nothing about why the game stopped.
+
+    The distinction this keeps: `data` gets the sentence and the counter, not
+    the evidence. `detail` names the move or the side; the stderr tail and the
+    exit codes stay in `players`, where a person debugging their submission
+    can find them by querying the database. A frontend that rendered raw
+    stderr would be showing a stack trace to a spectator.
+
+    Absent fields are simply not written, so a pack whose judge predates this
+    still produces a valid `data`.
+    """
+    data = outcome.get("data")
+    if not isinstance(data, dict):
+        return
+
+    violator = outcome.get("violator")
+    if violator is not None:
+        data["violator"] = violator
+    status = outcome.get("deathStatus")
+    if status is not None:
+        data["deathStatus"] = status
+    detail = outcome.get("detail")
+    if detail is not None:
+        data["detail"] = detail
+
+
 def main():
     with open("heurena.json", encoding="utf-8") as f:
         seed = json.load(f)["seed"]
@@ -498,6 +536,13 @@ def main():
     outcome["players"] = _finish_sides(handles)
 
     _refine(outcome)
+
+    # Diagnosis is only complete after `_refine`: the death status lives in
+    # `players`, and `_refine` is what turns it into a verdict. Add the part
+    # a player needs to the viewer bundle now, so `data` stays the single
+    # thing the frontend reads (L57) without the platform learning what
+    # `deathStatus` or `players` mean.
+    _annotate_view(outcome)
 
     box.finish(outcome)
 

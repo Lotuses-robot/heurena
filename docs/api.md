@@ -800,10 +800,15 @@ The id is the `recordId` from the games list. A record that is not a
     "board": [["", "b", ""], ["", "w", ""], ["", "", ""]],
     "moves": [[7, 7], [9, 9]],
     "black": "b",
-    "timing": { "a": { "moves": 19 }, "b": { "moves": 20 } }
+    "timing": { "a": { "moves": 19 }, "b": { "moves": 20 } },
+    "endReason": "reversed:five"
   }
 }
 ```
+
+**`data` is whatever the pack says it is.** The field names above are this
+pack's; another pack's `data` may look nothing like it. The platform does not
+validate it, rename it, or know what `endReason` means.
 
 The first block is the platform's, identical in shape to a games-list row.
 **`data` is the pack's**, and the platform copies it verbatim — it does not

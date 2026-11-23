@@ -514,10 +514,13 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
     "board": [["", "b", ""], ["", "w", ""], ["", "", ""]],
     "moves": [[7, 7], [9, 9]],
     "black": "b",
-    "timing": {"a": {"moves": 19}, "b": {"moves": 20}}
+    "timing": {"a": {"moves": 19}, "b": {"moves": 20}},
+    "endReason": "reversed:five"
   }
 }
 ```
+
+**`data` 的内容由题包决定。** 上面这些字段名是这道题的；另一道题的 `data` 可以完全不长这样。平台不校验、不改名、也不知道 `endReason` 是什么意思。
 
 第一组是平台的，形状和对局列表的行一样。**`data` 是题包的**，平台原样转发、不看里面是什么（L57）。
 

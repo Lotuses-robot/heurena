@@ -90,9 +90,40 @@ function stoneAt(board, moves, upto, r, c) {
   return "";
 }
 
+/** A sentence for a machine-readable end reason.
+ *
+ * The vocabulary belongs to this pack's judge, so the translation lives here
+ * too -- the platform forwards `endReason` without knowing what it means.
+ * Unknown reasons are shown verbatim: a new reason in the judge should appear
+ * as itself, not as "未知".
+ */
+const END_TEXT = {
+  "five_in_a_row": "五连",
+  "board_full": "棋盘下满，平局",
+  "illegal_move": "落子非法",
+  "forfeit:passed": "未满盘时 pass",
+  "forfeit:died": "程序退出",
+  "forfeit:unreadable": "输出无法解析",
+  "foul:overline": "长连（禁手）",
+  "foul:forbidden": "禁手",
+  "reversed:five": "连成五子（反转规则：判负）",
+  "reversed:overline": "长连（反转规则：判负）",
+  "reversed:foul": "禁手（反转规则：判负）",
+};
+
+const STATUS_TEXT = {
+  "cpu_exceeded": "超出 CPU 时间",
+  "mem_exceeded": "超出内存",
+  "wall_exceeded": "墙钟超时",
+  "nonzero_exit": "异常退出",
+  "signaled": "被信号终止",
+  "killed": "被终止",
+};
+
 function metaRow(data, options, doc) {
   const wrap = doc.createElement("div");
   wrap.className = "gomoku-meta";
+  let note = null;
 
   const add = (label, value) => {
     const span = doc.createElement("span");
@@ -110,6 +141,24 @@ function metaRow(data, options, doc) {
   add("白", side(data.black === "a" ? "b" : "a"));
 
   if (data.foul) add("判罚", data.foul);
+
+  if (data.endReason) {
+    add("结束", END_TEXT[data.endReason] || data.endReason);
+  }
+  // A violation is the one thing a spectator must not miss: the game did not
+  // end by play, it ended because a program failed. `deathStatus` says how,
+  // `detail` says where.
+  if (data.violator) {
+    add("违规", side(data.violator));
+    if (data.deathStatus) {
+      add("原因", STATUS_TEXT[data.deathStatus] || data.deathStatus);
+    }
+    if (data.detail) note = data.detail;
+  }
+  // The detail line belongs under the board, not inside the header; the
+  // caller places it. A property rather than a second return value keeps
+  // this a plain builder.
+  wrap.detailNote = note;
   return wrap;
 }
 
@@ -132,7 +181,8 @@ export function render(data, options = {}) {
 
   const wrap = doc.createElement("div");
   wrap.className = "gomoku-wrap";
-  wrap.append(metaRow(data, options, doc));
+  const meta = metaRow(data, options, doc);
+  wrap.append(meta);
 
   const boardEl = doc.createElement("div");
   boardEl.className = "gomoku-board";
@@ -171,6 +221,13 @@ export function render(data, options = {}) {
   };
 
   wrap.append(boardEl);
+
+  if (meta.detailNote) {
+    const note = doc.createElement("div");
+    note.className = "gomoku-legend";
+    note.textContent = meta.detailNote;
+    wrap.append(note);
+  }
 
   if (options.replay && moves.length) {
     const controls = doc.createElement("div");

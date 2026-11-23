@@ -397,3 +397,47 @@ class TestAFullGame(unittest.TestCase):
         self.assertEqual(result["result"], "a_win")
         self.assertEqual(result["loser"], "b")
         self.assertTrue(result["reason"].startswith("forfeit:"))
+
+
+class TestDiagnosisReachesTheViewer(unittest.TestCase):
+    """`data` carries why the game ended, not the evidence (L57).
+
+    A spectator needs "your program crashed on the first move"; the stack
+    trace is for whoever is debugging the submission, and it stays in the
+    outcome's `players` block, out of the viewer payload.
+    """
+
+    def annotate(self, outcome):
+        judge._annotate_view(outcome)
+        return outcome
+
+    def test_a_violation_names_the_violator_and_the_status(self):
+        out = self.annotate({
+            "result": "a_violation", "reason": "crashed",
+            "violator": "a", "deathStatus": "nonzero_exit",
+            "detail": "a died before the first move: child_gone",
+            "data": {"board": []},
+        })
+        self.assertEqual(out["data"]["violator"], "a")
+        self.assertEqual(out["data"]["deathStatus"], "nonzero_exit")
+        self.assertEqual(out["data"]["detail"],
+                         "a died before the first move: child_gone")
+
+    def test_a_clean_game_gets_no_violation_fields(self):
+        out = self.annotate({"result": "b_win", "reason": "reversed:five",
+                             "data": {"board": []}})
+        for field in ("violator", "deathStatus", "detail"):
+            self.assertNotIn(field, out["data"])
+
+    def test_stderr_never_enters_data(self):
+        out = self.annotate({
+            "result": "a_violation", "reason": "crashed", "violator": "a",
+            "players": {"a": {"stderrTail": "Traceback...", "exitCode": 1}},
+            "data": {"board": []},
+        })
+        self.assertNotIn("stderrTail", out["data"])
+        self.assertNotIn("players", out["data"])
+
+    def test_an_outcome_without_data_is_left_alone(self):
+        out = self.annotate({"result": "a_violation", "violator": "a"})
+        self.assertNotIn("data", out)
