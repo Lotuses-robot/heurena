@@ -18,7 +18,7 @@ export async function actionRegister({ request }: { request: Request }) {
     const v = validater(name, pwd);
     if (v.length > 0) return v;
 
-    const res = await api.auth_register({ username: name, password: pwd, inviteCode: inviteCode });
+    const res = await api.auth_register({ username: name, password: pwd, inviteCode: inviteCode }).then(e => e.json());
     if (res.user) return redirect('/');
     else return 'The invite code is wrong.';
 }

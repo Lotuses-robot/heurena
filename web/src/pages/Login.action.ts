@@ -17,7 +17,7 @@ export async function actionLogin({ request }: { request: Request }) {
     const v = validater(name, pwd);
     if (v.length > 0) return v;
 
-    const res = await api.auth_login({ username: name, password: pwd });
+    const res = await api.auth_login({ username: name, password: pwd }).then(e => e.json());
     if (res.user) return redirect('/');
     else return 'Username or password is not correct.';
 }

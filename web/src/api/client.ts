@@ -1,53 +1,62 @@
 const headers = { 'Content-Type': 'application/json' };
 
 class API {
-    async auth_me(): Promise<any> {
-        return await fetch('/api/auth/me').then(e => e.json());
+    async auth_me(): Promise<Response> {
+        return await fetch('/api/auth/me');
     }
     async auth_logout(): Promise<void> {
         await fetch('/api/auth/logout', { method: 'POST' });
     }
-    async auth_login( json: { username: string, password: string } ): Promise<any> {
+    async auth_login( json: { username: string, password: string } ): Promise<Response> {
         return await fetch('/api/auth/login', {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(json)
-        }).then(e => e.json());
+        });
     }
-    async auth_register( json: { inviteCode: string, username: string, password: string } ): Promise<any> {
+    async auth_register( json: { inviteCode: string, username: string, password: string } ): Promise<Response> {
         return await fetch('/api/auth/register', {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(json)
-        }).then(e => e.json());
+        });
     }
 
-    async problems(): Promise<any> {
-        return await fetch('/api/problems').then(e => e.json());
+    async problems(): Promise<Response> {
+        return await fetch('/api/problems');
     }
-    async problems_id(id: string): Promise<any> {
-        return await fetch(`/api/problems/${id}`).then(e => e.json());
+    async problems_id(id: string): Promise<Response> {
+        return await fetch(`/api/problems/${id}`);
     }
-    async problems_id_resources(id: string): Promise<any> {
-        return await fetch(`/api/problems/${id}/resources`).then(e => e.json());
+    async problems_id_resources(id: string): Promise<Response> {
+        return await fetch(`/api/problems/${id}/resources`);
     }
-    async problems_id_ladder(id: string): Promise<any> {
-        return await fetch(`/api/problems/${id}/ladder`).then(e => e.json());
+    async problems_id_tracks_id_ladder(id: string, track: string): Promise<Response> {
+        return await fetch(`/api/problems/${id}/tracks/${track}/ladder`);
+    }
+    async problems_id_tracks_id_games(id: string, track: string, by?: string, page?: number, limit?: number) {
+        return await fetch(`/api/problems/${id}/tracks/${track}/games?page=${page ?? 1}&limit=${limit ?? 20}&${by ? `by=${by}` : ''}`);
+    }
+    async problems_id_tracks_id_submission(id: string, track: string) {
+        return await fetch(`/api/problems/${id}/tracks/${track}/submission`);
+    }
+    async problems_id_tracks_id_match(id: string, track: string) {
+        return await fetch(`/api/problems/${id}/tracks/${track}/match`);
     }
 
-    async problems_id_match_post(id: string): Promise<any> {
-        return await fetch(`/api/problems/${id}/match`, {
+    async problems_id_tracks_id_match_post(id: string, track: string): Promise<Response> {
+        return await fetch(`/api/problems/${id}/tracks/${track}/match`, {
             method: 'POST',
             headers: headers,
             body: null
-        }).then(e => e.json());
+        });
     }
-    async problems_id_submission_put(id: string, code: string): Promise<any> {
-        return await fetch(`/api/problems/${id}/submission`, {
+    async problems_id_tracks_id_submission_put(id: string, track: string, code: string): Promise<Response> {
+        return await fetch(`/api/problems/${id}/tracks/${track}/submission`, {
             method: 'PUT',
             headers: headers,
             body: JSON.stringify({ code: code })
-        }).then(e => e.json());
+        });
     }
 }
 

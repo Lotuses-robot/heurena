@@ -11,7 +11,7 @@ function AuthPanel({ currentState }: { currentState: null | { username: string }
 
 export default function Layout() {
     const data = useLoaderData();
-    console.log(data);
+    // console.log(data);
 
     return (
         <>

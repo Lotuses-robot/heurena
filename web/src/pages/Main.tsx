@@ -12,6 +12,9 @@ export default function Main() {
 
 
 const content = `
+
+# 请准确选择赛道！！！AI 休想侵略人的领域（狮吼）
+
 # 欢迎游玩 Heurena！
 
 Heurena 是一个启发式竞赛的简单平台。你写下对抗的代码，它替你上场，和别人的程序一决高下。

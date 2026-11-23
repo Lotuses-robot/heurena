@@ -48,14 +48,12 @@
 .tag--sm { font-size: .75rem; padding: .15em .6em; }
 
 /* 可删除的小叉 */
-.tag > button {
-  all: unset;                               /* 清掉 Pico 给 button 的整套样式 */
-  display: inline-flex;
-  cursor: pointer;
-  opacity: .6;
-  line-height: 1;
+button.tag {
+  background: var(--pico-primary-background);
+  border-color: var(--pico-primary-border);
+  color: var(--pico-primary-inverse);
+  /* 其余尺寸沿用 .tag */
 }
-.tag > button:hover { opacity: 1; }
 
 .left-container {
     width: calc(100% - (400px + 1rem));
@@ -102,3 +100,31 @@
 /* .main-notice {
     max-width: 67.5%;
 } */
+
+.color-red {
+    color: rgb(204, 102, 102);
+}
+.color-green {
+    color: rgb(103, 197, 32);
+}
+
+@media (max-width: 768px) {
+    .lr-container {
+        flex-direction: column;
+    }
+    .left-container,
+    .right-container {
+        width: 100%;
+        padding-right: 0;
+        padding-left: 0;
+    }
+    .main-div { min-width: 0; max-width: 100%; }
+}
+
+.div-table {
+    overflow-x: auto;
+}
+
+.button-chosen {
+    opacity: .5;
+}

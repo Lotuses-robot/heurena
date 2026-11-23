@@ -19,48 +19,181 @@ type Submission = {
 };
 type Game = {
     recordId: number,
+    track: string,
     finishedAt: string,
-    opponent: string,
+    playerA: string,
+    playerB: string,
     result: string,
-    ratingBefore: number,
-    ratingAfter: number,
-    delta: number
+    ratingABefore: number,
+    ratingAAfter: number,
+    ratingBBefore: number,
+    ratingBAfter: number,
+};
+type User = {
+    id: number,
+    username: string,
+    isAdmin: boolean
 };
 
-function MatchRouter({ submission, match, actionData }: { submission: Submission | null, match: Match | null, actionData: { type: 'match', data: { match: Match } } }) {
+function MatchRouter({ submission, match, actionData, track }: { submission: Submission | null, match: Match | null, actionData: { type: 'match', data: { match: Match } }, track: string }) {
     if (actionData?.type && actionData.type === 'match') {
         return (
             <Form><button disabled> { `匹配成功！${actionData.data.match.id}` }</button></Form>
         );
     }
     if (!match) {
-        if (!submission) return (
+        if (!submission || !submission.id) return (
             <Form><button disabled>尚未提交，请提交你的代码后再匹配...</button></Form>
         );
         else if (submission.frozen) return (
             <Form><button disabled>代码已冻结，请提交你的代码后再匹配...</button></Form>
         );
         else return (
-            <Form method="post" action={ `.` }><button>开始匹配！</button></Form>
+            <Form method="post" action={ `.` }>
+                <input type='hidden' name='type' value='match' />
+                <input type='hidden' name='track' value={ track } />
+                <button>开始匹配！</button>
+            </Form>
         ) 
     }
-    return <Form><button disabled>{ match.startedAt ? `正在队列中`: `正在对战中 ${match.gamesCompleted} / ${match.gamesTarget}` }</button></Form>
+    const inQueue = match.status === 'queued';
+    return (
+        <Form>
+            <button disabled>
+                { inQueue
+                    ? '正在队列中，等待对手…'
+                    : `正在对战中 ${match.gamesCompleted} / ${match.gamesTarget}` }
+            </button>
+        </Form>
+    );
+}
+function SubmitRouter({ user, actionData, track }: {
+    user: null | User,
+    actionData?: {
+        type: string
+        data: {
+            id: number,
+            sizeBytes: number,
+        }
+    },
+    track: string
+}) {
+    if (!user) return (<b>请先登录</b>);
+    return (
+        <Form method="post" action='.'>
+            <input type='hidden' name='type' value='submit' />
+            <input type='hidden' name='track' value={ track } />
+            <textarea maxLength={262144} name='code' placeholder="Put your code here..." required></textarea>
+            { actionData?.type === 'submit' ? (<button disabled>代码已提交 - {actionData.data.sizeBytes} bytes</button>) : (<button>提交！</button>) }
+        </Form>
+    );
 }
 
-function GamesTable({ games }: { games: Game[] | null }) {
-    if (games === null) games = [];
+function ResourcesTable({ id, files, user }: { id: string, files: { name: string, sizeBytes: number }[] | null, user: User | null }) {
     const gameElements: ReactElement[] = [];
-    games.forEach(e => {
-        gameElements.push((
-            <tr>
-                <th>{ e.result }</th>
-                <th>{ e.opponent }</th>
-                <th>{ e.delta > 0 ? `+${e.delta}` : e.delta }</th>
-                <th>{ e.ratingAfter }</th>
-                <th>{ e.finishedAt }</th>
-            </tr>
-        ));
-    });
+    if (files && files?.forEach && user) {
+        files.forEach(e => {
+            gameElements.push((
+                <tr key={e.name}>
+                    <th><a href={`/api/problems/${id}/resources/${encodeURIComponent(e.name)}`} download>{ e.name }</a></th>
+                    <th>{e.sizeBytes}</th>
+                </tr>
+            ));
+        });
+    }
+    return (
+        <table className='Resources-table'>
+            <thead>
+                <tr>
+                    <th>Files</th>
+                    <th>Size</th>
+                </tr>
+            </thead>
+            <tbody>
+                {gameElements}
+            </tbody>
+        </table>
+    );
+}
+function LadderTable({ ladder, user }: { ladder: {
+    status: string,
+    items: { rank: number, username: string, rating: number, wins: number, losses: number, draws: number, gamesPlayed: number, lastGameAt: string }[],
+} | null, user: null | {
+    id: number,
+    username: string,
+    isAdmin: boolean
+}}) {
+    const items = ladder?.items;
+    const ladderElements: ReactElement[] = [];
+    if (items?.forEach) {
+        items.forEach(e => {
+            let LayoutMe = ({v} : { v: string}) => (<>{v}</>);
+            if (e.username === user?.username) LayoutMe = ({v} : { v: string}) => (<b>{v}</b>); 
+            ladderElements.push((
+                <tr key={e.username}>
+                    <th><LayoutMe v={`${e.rank}`} /></th>
+                    <th><LayoutMe v={`${e.username}`} /></th>
+                    <th><LayoutMe v={`${e.rating}`} /></th>
+                    <th><LayoutMe v={`${(e.wins * 100 / (e.wins + e.draws + e.losses)).toFixed(2)}%`} /></th>
+                    <th><LayoutMe v={`${(e.draws * 100 / (e.wins + e.draws + e.losses)).toFixed(2)}%`} /></th>
+                    <th><LayoutMe v={`${e.gamesPlayed}`} /></th>
+                    <th><LayoutMe v={`${new Date(e.lastGameAt).toLocaleString()}`} /></th>
+                </tr>
+            ));
+        });
+    }
+    return (
+        <div className='container div-table'>
+            <table className='Ladder-table'>
+                <thead>
+                    <tr>
+                        <th>Rank</th>
+                        <th>Name</th>
+                        <th>Rating</th>
+                        <th>Win Rate</th>
+                        <th>Draw Rate</th>
+                        <th>Total Played Games</th>
+                        <th>Last Game</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    { ladderElements }
+                </tbody>
+            </table>
+        </div>
+    );
+}
+
+function deltaString(delta: number) {
+    return delta > 0 ? `+${delta}` : `${delta}`;
+}
+function MiniGamesTable({ games, user }: { games: Game[] | null, user: User | null }) {
+    const gameElements: ReactElement[] = [];
+    if (games && games?.forEach && user) {
+        games.forEach(e => {
+            const [opponent, before, after, result] = e.playerA === user.username ? [ e.playerB, e.ratingABefore, e.ratingAAfter, e.result === 'a_win' ] : [ e.playerA, e.ratingBBefore, e.ratingBAfter, e.result === 'b_win' ];
+            const delta = after - before;
+            
+            let resultElement, deltaElement;
+            if (e.result !== 'a_win' && e.result !== 'b_win') {
+                resultElement = <b>{ e.result }</b>;
+                deltaElement = <></>;
+            } else {
+                resultElement = result ? (<b className="color-green">win</b>) : (<b className="color-red">lose</b>);
+                deltaElement  = result ? (<b className="color-green">{deltaString(delta)}</b>) : (<b className="color-red">{deltaString(delta)}</b>);
+            }
+
+            gameElements.push((
+                <tr key={ e.finishedAt }>
+                    <th>{ resultElement }</th>
+                    <th>{ opponent }</th>
+                    <th>{ deltaElement }</th>
+                    <th>{ after }</th>
+                    <th>{ `${new Date(e.finishedAt).toLocaleString()}` }</th>
+                </tr>
+            ));
+        });
+    }
     return (
         <table className='games-table'>
             <thead>
@@ -78,51 +211,46 @@ function GamesTable({ games }: { games: Game[] | null }) {
         </table>
     );
 }
-
-function SubmitRouter({ user, actionData }: {
-    user: null | {
-        id: number,
-        username: string,
-        isAdmin: boolean
-    },
-    actionData?: {
-        type: string
-        data: {
-            id: number,
-            sizeBytes: number,
-        }
-    }
-}) {
-    if (!user) return (<b>请先登录</b>);
-    return (
-        <Form method="post" action='.'>
-            <textarea maxLength={262144} name='code' placeholder="Put your code here..." required></textarea>
-            { actionData?.type === 'submit' ? (<button disabled>代码已提交 - {actionData.data.sizeBytes} bytes</button>) : (<button>提交！</button>) }
-        </Form>
-    );
-}
-
-function ResourcesTable({ id, files, user }: { id: string, files: { name: string, sizeBytes: number }[] | null, user: null | {
-        id: number,
-        username: string,
-        isAdmin: boolean
-    }, }) {
-    if (files === null || !user) files = [];
+function GamesTable({ games }: { games: Game[] | null }) {
     const gameElements: ReactElement[] = [];
-    files.forEach(e => {
-        gameElements.push((
-            <tr>
-                <th><a href={`/api/problems/${id}/resources/${encodeURIComponent(e.name)}`} download>{ e.name }</a></th>
-                <th>{e.sizeBytes}</th>
-            </tr>
-        ));
-    });
+    if (games && games?.forEach) {
+        games.forEach(e => {
+            function RatingElement({ before, after }: { before: number, after: number}) {
+                const delta = after - before, deltaStr = deltaString(delta);
+                return (
+                    delta === 0 ? (<b>{after} ({deltaStr})</b>) :
+                    (
+                        delta > 0 ? 
+                        (<b className="color-green">{after} ({deltaStr})</b>) : 
+                        (<b className="color-red">{after} ({deltaStr})</b>)
+                    )
+
+                )
+            } 
+            gameElements.push((
+                <tr key={ e.finishedAt }>
+                    <th>{ e.recordId }</th>
+                    <th>{ e.result }</th>
+                    <th>{ e.playerA }</th>
+                    <th><RatingElement before={e.ratingABefore} after={e.ratingAAfter} /></th>
+                    <th>{ e.playerB }</th>
+                    <th><RatingElement before={e.ratingBBefore} after={e.ratingBAfter} /></th>
+                    <th>{ `${new Date(e.finishedAt).toLocaleString()}` }</th>
+                </tr>
+            ));
+        });
+    }
     return (
-        <table className='Resources-table'>
+        <table>
             <thead>
                 <tr>
-                    <th>Files</th>
-                    <th>Size</th>
+                    <th>Id</th>
+                    <th>Result</th>
+                    <th>A</th>
+                    <th>A-Rating</th>
+                    <th>B</th>
+                    <th>B-Rating</th>
+                    <th>Time</th>
                 </tr>
             </thead>
             <tbody>
@@ -132,71 +260,57 @@ function ResourcesTable({ id, files, user }: { id: string, files: { name: string
     );
 }
 
-function LadderTable({ ladder, user }: { ladder: {
-    status: string,
-    items: { rank: number, username: string, rating: number, gamesPlayed: number }[],
-}, user: null | {
-    id: number,
-    username: string,
-    isAdmin: boolean
-}}) {
-    let items = ladder.items;
-    if (items === null) items = [];
-    const ladderElements: ReactElement[] = [];
-    items.forEach(e => {
-        let LayoutMe = ({v} : { v: string}) => (<>{v}</>);
-        if (e.username === user?.username) LayoutMe = ({v} : { v: string}) => (<b>{v}</b>); 
-        ladderElements.push((
-            <tr>
-                <th><LayoutMe v={`${e.rank}`} /></th>
-                <th><LayoutMe v={`${e.username}`} /></th>
-                <th><LayoutMe v={`${e.rating}`} /></th>
-                <th><LayoutMe v={`${e.gamesPlayed}`} /></th>
-            </tr>
-        ));
-    });
-    return (
-        <table className='Ladder-table'>
-            <thead>
-                <tr>
-                    <th>Rank</th>
-                    <th>Name</th>
-                    <th>Rating</th>
-                    <th>Total Played Games</th>
-                </tr>
-            </thead>
-            <tbody>
-                { ladderElements }
-            </tbody>
-        </table>
-    );
+const pages = ['Description', 'Ladder', 'Games'];
+function PageSwitchButton({ type, status, setStatus }: { type: number, status: number, setStatus: (type: number) => void }) {
+    return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ pages[type] }</button>
 }
 
 export default function Problem() {
     const initData = useLoaderData();
     const actionData = useActionData();
     const params = useParams();
-
-    const [status, setStatus] = useState(false);
+    const tracks = initData.problem.tracks;
+    
+    
+    const [status, setStatus] = useState(0);
+    const [track, setTrack] = useState(0);
     const [data, setData] = useState(initData);
     
+    console.log(data);
+
     useEffect(() => {
         let cancelled = false;
         let timer: number;
         
         const poll = async () => {
             try {
-                const json = { problem: await api.problems_id(params.id ?? ''), user: data.user, files: data.files,
-                    ladder: await api.problems_id_ladder(params.id ?? '')};
-                if (JSON.stringify(json) !== JSON.stringify(data)) setData(json);
+                const m = new Map();
+                m.set('user', data.user);
+                if (data.user) {
+                    if (status === 0) {
+                        m.set('games', await api.problems_id_tracks_id_games(params.id ?? '', tracks[track].id, data.user.username, 1, 10).then(e=>e.json()));
+                        m.set('submission', await api.problems_id_tracks_id_submission(params.id ?? '', tracks[track].id).then(e=>e.json()));
+                        m.set('match', (await api.problems_id_tracks_id_match(params.id ?? '', tracks[track].id).then(e=>e.json())).match);
+                    // } else if (status === 1) {
+                    } else if (status === 2) {
+                       m.set('games', await api.problems_id_tracks_id_games(params.id ?? '', tracks[track].id).then(e=>e.json()));
+                    }
+                }
+                if (status === 1) {
+                    m.set('ladder', await api.problems_id_tracks_id_ladder(params.id ?? '', tracks[track].id).then(e=>e.json()));
+                }
+                const obj = { ...Object.fromEntries(m), user: data.user, files: data.files, problem: data.problem };
+
+                if (JSON.stringify(obj) !== JSON.stringify(data)) setData(obj);
+                console.log(obj);
             } catch {
                 cancelled = true;
             }
             if (!cancelled) {
-                timer = window.setTimeout(poll, 3000);
+                timer = window.setTimeout(poll, 5000);
             }
         };
-        timer = window.setTimeout(poll, 3000);
+        timer = window.setTimeout(poll, 0);
         return () => { cancelled = true; clearTimeout(timer); }
     });
 
@@ -205,36 +319,47 @@ export default function Problem() {
         <>
             <div className="container">
                 <h2>{ data.problem.title }</h2>
-                <section className='container cluster'>
-                    <button className='tag' onClick={() => { setStatus(!status); }}> { status ? 'Ladder' : 'Description' } </button>
-                    <div className='tag'>{ data.problem.status }</div>
-                    <div className='tag'>{ data.problem.endsAt }</div>
-                </section>
+                <div>
+                    <section className="cluster">
+                        <button className='tag' onClick={() => { setTrack((track + 1) % tracks.length); }}> { '🔁' + tracks[track].name } </button>
+                        <div className="tag">{ data.problem.status }</div>
+                        <div className="tag">{ data.problem.endsAt }</div>
+                    </section>
+                    <section className="cluster">
+                        <PageSwitchButton type={0} status={status} setStatus={setStatus} />
+                        <PageSwitchButton type={1} status={status} setStatus={setStatus} />
+                        <PageSwitchButton type={2} status={status} setStatus={setStatus} />
+                    </section>
+                </div>
             </div>
             <hr />
             {
-                status ? (
-                    <div className="container">
-                        <LadderTable ladder={ data.ladder } user={ data.user }></LadderTable>
-                    </div>
-                ) : (
+                [(
                     <div className="container lr-container">
                         <div className="left-container">
                             <MarkdownView content={ data.problem.statement }/>
                         </div>
                         <div className="right-container">
-                            <MatchRouter submission={ data.problem.mySubmission } match={ data.problem.myMatch } actionData={ actionData }></MatchRouter>
-                            <hr />
                             <h4>Games</h4>
-                            <GamesTable games={ data.problem.myGames } />
+                            <MiniGamesTable games={ data.games?.items } user={ data.user } />
+                            <hr />
+                            <MatchRouter submission={ data.submission } match={ data.match } actionData={ actionData } track={ tracks[track].id }></MatchRouter>
+                            <hr />
+                            <SubmitRouter user={ data.user } actionData={ actionData } track={ tracks[track].id } />
                             <hr />
                             <h4>Resources</h4>
-                            <ResourcesTable id={params.id} files={ data.files } user={ data.user } />
-                            <hr />
-                            <SubmitRouter user={ data.user } actionData={ actionData } />
+                            <ResourcesTable id={ params.id } files={ data.files } user={ data.user } />
                         </div>
                     </div>
-                )
+                ), (
+                    <div className="container">
+                        <LadderTable ladder={ data.ladder } user={ data.user }></LadderTable>
+                    </div>
+                ), (
+                    <div className="container">
+                        <GamesTable games={ data.games?.items } />
+                    </div>
+                )][status]
             }
         </>
     )

@@ -3,9 +3,12 @@ import { api } from "../api/client";
 
 export async function actionProblem({ params, request }: { params: Params, request: Request }) {
     const formData = await request.formData();
+    const type = formData.get('type');
     const code = formData.get('code');
+    const track = formData.get('track');
 
-    if (!params.id) return null;
-    if (typeof code === 'string') return { type: 'submit', data: await api.problems_id_submission_put(params.id, code) };
-    else return { type: 'match', data: await api.problems_id_match_post(params.id) };
+    if (!params.id || !track || typeof track !== 'string') return null;
+    if (type === 'submit' && typeof code === 'string') return { type: 'submit', data: await api.problems_id_tracks_id_submission_put(params.id, track, code).then(e => e.json()) };
+    else if (type === 'match') return { type: 'match', data: await api.problems_id_tracks_id_match_post(params.id, track).then(e => e.json()) };
+    return null;
 }
