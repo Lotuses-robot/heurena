@@ -417,6 +417,37 @@ class TestSnapshots(VersusCase):
                   store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
         self.assertEqual(frozen["lastSubmitAt"], "2026-11-19T00:00:00Z")
 
+    def test_last_submit_is_the_active_row_not_the_newest(self):
+        """A player who went back to older code has an older active row.
+
+        The two SQL formulations -- `is_active = 1` and `MAX(submitted_at)` --
+        agree on every row in the production database today, because
+        submitting always writes a newer timestamp. They disagree exactly when
+        someone reverts, which is the case this test builds: the inactive row
+        is newer than the active one.
+        """
+        from heurena_server.versus import store
+
+        alice = self.user("alice")
+        self._finish_a_game(alice)
+        # `_finish_a_game` leaves one active row. Pin it, then add a newer
+        # inactive one -- the code they moved away from.
+        self.cur.execute(
+            "UPDATE submissions SET submitted_at=? WHERE user_id=?"
+            " AND problem_id='gomoku' AND track='main'",
+            ("2026-01-01T00:00:00Z", alice),
+        )
+        self.cur.execute(
+            "INSERT INTO submissions (user_id, problem_id, track, code,"
+            " submitted_at, is_active) VALUES (?, 'gomoku', 'main', 'old', ?, 0)",
+            (alice, "2026-06-01T00:00:00Z"),
+        )
+
+        row = {r["username"]: r for r in
+               store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+        self.assertEqual(row["lastSubmitAt"], "2026-01-01T00:00:00Z",
+                         "must be the active row, not the newest row")
+
     def test_a_later_submission_does_not_change_the_frozen_value(self):
         """The snapshot is a photograph, not a live join (L51).
 
