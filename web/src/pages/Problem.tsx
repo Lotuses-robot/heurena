@@ -37,7 +37,7 @@ type User = {
 
 type Ladder = {
     status: string,
-    items: { rank: number, username: string, rating: number, wins: number, losses: number, draws: number, gamesPlayed: number, lastGameAt: string }[]
+    items: { rank: number, username: string, rating: number, wins: number, losses: number, draws: number, gamesPlayed: number, lastSubmitAt: string, lastGameAt: string }[]
 };
 
 type Live = {
@@ -162,8 +162,8 @@ function LadderTable({ ladder, user }: { ladder: Ladder | null, user: null | {
                         <th>Rating</th>
                         <th>Win Rate</th>
                         <th>Draw Rate</th>
-                        <th>Total Played Games</th>
-                        <th>Last Game</th>
+                        <th>Total Games</th>
+                        <th>Last Submit</th>
                     </tr>
                 </thead>
                 <tbody>
