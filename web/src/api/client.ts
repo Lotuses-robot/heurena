@@ -34,7 +34,7 @@ class API {
     async problems_id_tracks_id_ladder(id: string, track: string): Promise<Response> {
         return await fetch(`/api/problems/${id}/tracks/${track}/ladder`);
     }
-    async problems_id_tracks_id_games(id: string, track: string, by?: string, page?: number, limit?: number) {
+    async problems_id_tracks_id_games(id: string, track: string, page?: number, limit?: number, by?: string) {
         return await fetch(`/api/problems/${id}/tracks/${track}/games?page=${page ?? 1}&limit=${limit ?? 20}&${by ? `by=${by}` : ''}`);
     }
     async problems_id_tracks_id_submission(id: string, track: string) {

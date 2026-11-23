@@ -35,6 +35,19 @@ type User = {
     isAdmin: boolean
 };
 
+type Ladder = {
+    status: string,
+    items: { rank: number, username: string, rating: number, wins: number, losses: number, draws: number, gamesPlayed: number, lastGameAt: string }[]
+};
+
+type Live = {
+    games?: { items: Game[] },
+    submission?: Submission | null,
+    match?: Match | null,
+    ladder?: Ladder | null,
+};
+
+
 function MatchRouter({ submission, match, actionData, track }: { submission: Submission | null, match: Match | null, actionData: { type: 'match', data: { match: Match } }, track: string }) {
     if (actionData?.type && actionData.type === 'match') {
         return (
@@ -115,10 +128,7 @@ function ResourcesTable({ id, files, user }: { id: string, files: { name: string
         </table>
     );
 }
-function LadderTable({ ladder, user }: { ladder: {
-    status: string,
-    items: { rank: number, username: string, rating: number, wins: number, losses: number, draws: number, gamesPlayed: number, lastGameAt: string }[],
-} | null, user: null | {
+function LadderTable({ ladder, user }: { ladder: Ladder | null, user: null | {
     id: number,
     username: string,
     isAdmin: boolean
@@ -265,6 +275,24 @@ function PageSwitchButton({ type, status, setStatus }: { type: number, status: n
     return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ pages[type] }</button>
 }
 
+async function upgradeLive(id: string, base: { user: User }, status: number, trackId: string): Promise<Live> {
+    const out: Live = {};
+    if (base.user) {
+        if (status === 0) {
+            out.games = await api.problems_id_tracks_id_games(id, trackId, 1, 10, base.user.username).then(e => e.json());
+            out.submission = await api.problems_id_tracks_id_submission(id, trackId).then(e => e.json());
+            out.match = (await api.problems_id_tracks_id_match(id, trackId).then(e => e.json())).match;
+        } else if (status === 2) {
+            out.games = await api.problems_id_tracks_id_games(id, trackId, 1).then(e => e.json());
+        }
+    }
+    if (status === 1) {
+        out.ladder = await api.problems_id_tracks_id_ladder(id, trackId).then(e => e.json());
+    }
+    return out;
+}
+
+
 export default function Problem() {
     const initData = useLoaderData();
     const actionData = useActionData();
@@ -274,9 +302,9 @@ export default function Problem() {
     
     const [status, setStatus] = useState(0);
     const [track, setTrack] = useState(0);
-    const [data, setData] = useState(initData);
-    
-    console.log(data);
+    const [base] = useState({ user: initData.user, files: initData.files, problem: initData.problem });
+    const [live, setLive] = useState<Live>({});
+    // console.log(data);
 
     useEffect(() => {
         let cancelled = false;
@@ -284,25 +312,8 @@ export default function Problem() {
         
         const poll = async () => {
             try {
-                const m = new Map();
-                m.set('user', data.user);
-                if (data.user) {
-                    if (status === 0) {
-                        m.set('games', await api.problems_id_tracks_id_games(params.id ?? '', tracks[track].id, data.user.username, 1, 10).then(e=>e.json()));
-                        m.set('submission', await api.problems_id_tracks_id_submission(params.id ?? '', tracks[track].id).then(e=>e.json()));
-                        m.set('match', (await api.problems_id_tracks_id_match(params.id ?? '', tracks[track].id).then(e=>e.json())).match);
-                    // } else if (status === 1) {
-                    } else if (status === 2) {
-                       m.set('games', await api.problems_id_tracks_id_games(params.id ?? '', tracks[track].id).then(e=>e.json()));
-                    }
-                }
-                if (status === 1) {
-                    m.set('ladder', await api.problems_id_tracks_id_ladder(params.id ?? '', tracks[track].id).then(e=>e.json()));
-                }
-                const obj = { ...Object.fromEntries(m), user: data.user, files: data.files, problem: data.problem };
-
-                if (JSON.stringify(obj) !== JSON.stringify(data)) setData(obj);
-                console.log(obj);
+                const obj = await upgradeLive(params.id ?? '', base, status, tracks[track].id);
+                setLive(prev => JSON.stringify(obj) === JSON.stringify(prev) ? prev : obj);
             } catch {
                 cancelled = true;
             }
@@ -310,20 +321,21 @@ export default function Problem() {
                 timer = window.setTimeout(poll, 5000);
             }
         };
+
         timer = window.setTimeout(poll, 0);
         return () => { cancelled = true; clearTimeout(timer); }
-    });
+    }, [status, track]);
 
     if (!params.id) return <h1>?</h1>;
     return (
         <>
             <div className="container">
-                <h2>{ data.problem.title }</h2>
+                <h2>{ base.problem.title }</h2>
                 <div>
                     <section className="cluster">
                         <button className='tag' onClick={() => { setTrack((track + 1) % tracks.length); }}> { '🔁' + tracks[track].name } </button>
-                        <div className="tag">{ data.problem.status }</div>
-                        <div className="tag">{ data.problem.endsAt }</div>
+                        <div className="tag">{ base.problem.status }</div>
+                        <div className="tag">{ base.problem.endsAt }</div>
                     </section>
                     <section className="cluster">
                         <PageSwitchButton type={0} status={status} setStatus={setStatus} />
@@ -337,27 +349,27 @@ export default function Problem() {
                 [(
                     <div className="container lr-container">
                         <div className="left-container">
-                            <MarkdownView content={ data.problem.statement }/>
+                            <MarkdownView content={ base.problem.statement }/>
                         </div>
                         <div className="right-container">
                             <h4>Games</h4>
-                            <MiniGamesTable games={ data.games?.items } user={ data.user } />
+                            <MiniGamesTable games={ live?.games?.items ?? null } user={ base.user } />
                             <hr />
-                            <MatchRouter submission={ data.submission } match={ data.match } actionData={ actionData } track={ tracks[track].id }></MatchRouter>
+                            <MatchRouter submission={ live?.submission ?? null } match={ live?.match ?? null } actionData={ actionData } track={ tracks[track].id }></MatchRouter>
                             <hr />
-                            <SubmitRouter user={ data.user } actionData={ actionData } track={ tracks[track].id } />
+                            <SubmitRouter user={ base.user } actionData={ actionData } track={ tracks[track].id } />
                             <hr />
                             <h4>Resources</h4>
-                            <ResourcesTable id={ params.id } files={ data.files } user={ data.user } />
+                            <ResourcesTable id={ params.id } files={ base.files } user={ base.user } />
                         </div>
                     </div>
                 ), (
                     <div className="container">
-                        <LadderTable ladder={ data.ladder } user={ data.user }></LadderTable>
+                        <LadderTable ladder={ live?.ladder ?? null } user={ base.user }></LadderTable>
                     </div>
                 ), (
                     <div className="container">
-                        <GamesTable games={ data.games?.items } />
+                        <GamesTable games={ live.games?.items ?? null } />
                     </div>
                 )][status]
             }
