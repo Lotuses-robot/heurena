@@ -231,11 +231,21 @@ class TestBlackFoul(unittest.TestCase):
         self.assertEqual(outcome["loser"], "a")
 
     def test_black_losing_to_a_double_three_is_reported_as_a_foul(self):
-        # Black's last move at (3,4) makes an open three horizontally
-        # (3,2)(3,3) and vertically (1,4)(2,4).
+        """Two open threes through the move: `.xxx.` across and down.
+
+        The earlier version of this test placed black at (3,2)(3,3) and
+        (1,4)(2,4) and called it a double three. It was not one: the vertical
+        line had a white stone at (0,4), so that three was blocked at one end
+        -- a closed three, which is not a foul. The test passed only because
+        the open-four check treated an opponent stone as "open", the bug found
+        on record 1340.
+
+        This shape is the one `test_renju.py` already trusts: both lines are
+        empty at both ends.
+        """
         outcome = played(
             black="a",
-            a=["move 3 2", "move 3 3", "move 1 4", "move 2 4", "move 3 4"],
+            a=["move 1 3", "move 2 3", "move 3 1", "move 3 2", "move 3 3"],
             b=["move 0 0", "move 0 2", "move 0 4", "move 0 6"])
         self.assertEqual(outcome["reason"], "foul:forbidden", outcome)
         self.assertEqual(outcome["foul"], "forbidden")

@@ -183,11 +183,19 @@ def _makes_open_four(board, r: int, c: int, dr: int, dc: int,
         if window.count("x") != 4 or window.count(".") != 1:
             continue
         # Open at both ends means the two points just outside the window are
-        # empty or off-board -- that is what makes it unstoppable.
+        # **empty** or off-board. An opponent stone there is a block: the four
+        # can then only make five in one place, which is a "closed four" and
+        # not a foul.
+        #
+        # This used to read `line[before] != "x"`, which also accepted an
+        # opponent stone (`"o"`). A four blocked at one end was counted as
+        # open, so a shape that could never make five was reported as an open
+        # three -- and a double-three was called on a position with no foul in
+        # it. Found on record 1340.
         before = start - 1
         after = start + 5
-        left_ok = before < 0 or line[before] != "x"
-        right_ok = after >= n or line[after] != "x"
+        left_ok = before < 0 or line[before] == "."
+        right_ok = after >= n or line[after] == "."
         if left_ok and right_ok:
             return True
     return False

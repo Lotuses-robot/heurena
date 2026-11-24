@@ -441,3 +441,44 @@ class TestDiagnosisReachesTheViewer(unittest.TestCase):
     def test_an_outcome_without_data_is_left_alone(self):
         out = self.annotate({"result": "a_violation", "violator": "a"})
         self.assertNotIn("data", out)
+
+
+class TestABlockedFourIsNotOpen(unittest.TestCase):
+    """Regression: an opponent stone counted as an open end.
+
+    `_makes_open_four` required the two points outside the window to be
+    "not mine" -- so a four blocked by an opponent stone was scored as an
+    unstoppable open four, a closed three was reported as an open three, and
+    two of those made a double-three foul on a position with no foul in it.
+
+    Found on record 1340, where white's last move at (2,6) was called
+    three_three with black stones closing both "open" ends.
+    """
+
+    def test_a_four_blocked_by_the_opponent_is_not_open(self):
+        board = renju.new_board(11)
+        # White at 4,5,6,7 on row 5 with a gap at 5,5; black at 5,8 seals it.
+        for c in (4, 6, 7, 8):
+            board[5][c] = renju.WHITE
+        board[5][10] = renju.BLACK
+        board[5][3] = renju.BLACK
+        self.assertFalse(
+            renju._makes_open_four(board, 5, 4, 0, 1, renju.WHITE),
+            "a four with an opponent on either side is closed, not open")
+
+    def test_the_shape_from_record_1340_is_not_a_foul(self):
+        """The exact position the judge wrongly penalised."""
+        board = renju.new_board(11)
+        stones = {
+            (0,0): "b", (0,1): "w", (0,2): "b", (0,3): "b", (0,5): "w",
+            (0,6): "b", (0,7): "w", (0,8): "b", (0,9): "b", (0,10): "b",
+            (1,1): "b", (1,7): "w", (1,8): "b", (1,9): "b", (1,10): "b",
+            (2,0): "w", (2,1): "b", (2,6): "w", (2,8): "w", (2,9): "w",
+            (2,10): "b",
+            (3,0): "w", (3,3): "w", (3,9): "b", (3,10): "w",
+        }
+        for (r, c), colour in stones.items():
+            board[r][c] = renju.BLACK if colour == "b" else renju.WHITE
+        self.assertIsNone(renju.foul(board, 2, 6, renju.WHITE),
+                          "white at (2,6) commits no foul")
+        self.assertIsNone(renju.evaluate(board, 2, 6, renju.WHITE))
