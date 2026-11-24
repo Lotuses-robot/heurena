@@ -349,6 +349,27 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict:
     return detail
 
 
+def submission_stats(cur, *, problem_id: str, submission_id: int) -> dict:
+    """One program's complete record (L64).
+
+    Not scoped by track in the path: a submission already belongs to exactly
+    one (problem, track), so asking for it there and checking again would be
+    the same redundancy L59 removed from the game detail.
+    """
+    _require_problem(cur, problem_id)
+    detail = store.submission_stats(cur, submission_id=submission_id)
+    # A submission on another problem is a 404, same answer as one that does
+    # not exist -- the shared id space makes them indistinguishable to a
+    # client, and that is fine.
+    if detail is None or detail["track"] is None:
+        raise ApiError(404, "submission_not_found", "提交不存在")
+    cur.execute("SELECT 1 FROM submissions s JOIN problems p ON p.id=s.problem_id"
+                " WHERE s.id=? AND s.problem_id=?", (submission_id, problem_id))
+    if cur.fetchone() is None:
+        raise ApiError(404, "submission_not_found", "提交不存在")
+    return detail
+
+
 def stats(cur, *, problem_id: str, track: str | None,
           by: str | None = None) -> dict:
     """Counts for a problem (optionally one track, optionally one player).

@@ -389,3 +389,48 @@ class TestPlayerHistory(TrackRouteCase):
         self.assertEqual(response.json()["items"], [])
 
 
+
+
+class TestSubmissionStats(TrackRouteCase):
+    """`/stats?submission=<id>`: one program's complete record (L64)."""
+
+    def submit(self, code="print(1)"):
+        return self.client().put(
+            "/api/problems/gomoku/tracks/ai/submission",
+            json={"code": code}).json()
+
+    def test_a_fresh_submission_reports_zeros(self):
+        created = self.submit()
+        body = self.client().get(
+            "/api/problems/gomoku/stats",
+            params={"submission": created["id"]}).json()
+        self.assertEqual(body["submissionId"], created["id"])
+        self.assertEqual(body["games"], 0)
+        self.assertEqual(body["outcomes"],
+                         {"win": 0, "loss": 0, "draw": 0,
+                          "violation": 0, "no_contest": 0})
+        self.assertIsNone(body["winRate"])
+        self.assertIsNone(body["firstGameAt"])
+        self.assertEqual(len(body["codeHash"]), 64)
+
+    def test_an_unknown_submission_is_404(self):
+        response = self.client().get("/api/problems/gomoku/stats",
+                                     params={"submission": 99999})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"],
+                         "submission_not_found")
+
+    def test_it_cannot_be_combined_with_track_or_by(self):
+        created = self.submit()
+        for params in ({"submission": created["id"], "track": "ai"},
+                       {"submission": created["id"], "by": "alice"}):
+            response = self.client().get("/api/problems/gomoku/stats",
+                                         params=params)
+            self.assertEqual(response.status_code, 400, str(params))
+
+    def test_the_plain_call_is_unchanged(self):
+        """The problem-wide aggregate is still there."""
+        body = self.client().get("/api/problems/gomoku/stats").json()
+        self.assertIn("outcomes", body)
+        self.assertIn("reasons", body)
+        self.assertNotIn("submissionId", body)

@@ -450,17 +450,27 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     @app.get("/api/problems/{problem_id}/stats")
     async def problem_stats(problem_id: str, track: str | None = None,
-                            by: str | None = None):
-        """Aggregate counts over finished games (L60).
+                            by: str | None = None,
+                            submission: int | None = None):
+        """Counts: over a problem, a track, a player -- or one program.
 
-        **Not login-gated.** The numbers summarise the same games the ladder
-        shows, and the ladder is public. `by=<username>` narrows to one
-        player, which is the same information that player's ladder row
-        already carries.
+        **`submission=<id>` is the odd one out, and the useful one.** The
+        other three answer "how are these games going"; it answers "how did
+        this program do", which is the question that tells you whether a
+        rewrite helped (L64). It reports its own `outcomes`, `tags` and
+        first/last game time; `track` and `by` do not apply to it.
 
-        `track` omitted sums every declared track.
+        Not login-gated: the numbers summarise the same games the ladder
+        shows, and the ladder is public.
         """
+        if submission is not None and (track is not None or by is not None):
+            raise errors.ApiError(
+                400, "bad_request",
+                "submission cannot be combined with track or by")
         with db.transaction(app.state.conn) as cur:
+            if submission is not None:
+                return versus_api.submission_stats(
+                    cur, problem_id=problem_id, submission_id=submission)
             return versus_api.stats(
                 cur, problem_id=problem_id, track=track, by=by
             )

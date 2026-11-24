@@ -799,3 +799,73 @@ _OWN_RESULT = {
 def _own_result(verdict: str, side: str) -> str:
     """`win` / `loss` / `draw` / `violation` / `no_contest` for one side."""
     return _OWN_RESULT.get((verdict, side), "unknown")
+
+
+def submission_stats(cur, *, submission_id: int) -> dict | None:
+    """Everything known about one program's record.
+
+    **The complete picture, not a curve.** `history` gives a player's events
+    so a chart can be drawn; this answers "how did this program do" in one
+    object -- the counts, the reasons, the tags, and when it was in play.
+
+    None when the id names no submission: the caller turns that into a 404.
+    """
+    cur.execute(
+        "SELECT s.id, s.user_id, s.problem_id, s.track, s.submitted_at,"
+        "       s.is_active, s.frozen_at, s.code"
+        "  FROM submissions s WHERE s.id=?",
+        (submission_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    (sid, user_id, problem_id, track, submitted_at, is_active, frozen_at,
+     code) = row
+
+    cur.execute(
+        "SELECT tag, count FROM submission_stats WHERE submission_id=?",
+        (sid,),
+    )
+    tags = dict(cur.fetchall())
+
+    # The five ways a game can end, from this program's side. `violation` is
+    # in the list because it is one: the program was in a game and the game
+    # was voided against it.
+    outcomes = {name: tags.pop(name, 0) for name in
+                ("win", "loss", "draw", "violation", "no_contest")}
+    games = sum(outcomes.values())
+
+    cur.execute(
+        "SELECT MIN(rec.finished_at), MAX(rec.finished_at), COUNT(*)"
+        "  FROM versus_records v JOIN records rec ON rec.id = v.record_id"
+        " WHERE (v.submission_a = ? OR v.submission_b = ?)"
+        "   AND rec.state = 'finished'",
+        (sid, sid),
+    )
+    first_game, last_game, played = cur.fetchone()
+
+    decided = outcomes["win"] + outcomes["loss"]
+    return {
+        "submissionId": sid,
+        "username": cur.execute(
+            "SELECT username FROM users WHERE id=?", (user_id,)).fetchone()[0],
+        "track": track,
+        "codeHash": code_hash(code),
+        "sizeBytes": len(code.encode("utf-8")),
+        "submittedAt": submitted_at,
+        "isActive": bool(is_active),
+        "frozen": frozen_at is not None,
+        "games": games,
+        "outcomes": outcomes,
+        "winRate": (outcomes["win"] / decided) if decided else None,
+        # Whatever the pack's judge named, with the platform's five removed:
+        # those are `outcomes` above, and repeating them here would make a
+        # client render "win" twice.
+        "tags": tags,
+        "firstGameAt": first_game,
+        "lastGameAt": last_game,
+        # A game can be settled outside this program's own counts if it was
+        # written before L64 and never backfilled; the two numbers disagreeing
+        # is worth being able to see.
+        "gamesOnRecord": played,
+    }
