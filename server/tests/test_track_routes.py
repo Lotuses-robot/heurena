@@ -476,3 +476,17 @@ class TestBareSubmissionPath(unittest.TestCase):
         finally:
             case.tearDown()
         self.assertEqual(response.status_code, 404)
+
+
+class TestStatsHasNoPlayerMode(TrackRouteCase):
+    """L64: a person's record is a different resource, not a filter here."""
+
+    def test_by_is_not_accepted(self):
+        """An unknown query parameter is ignored by FastAPI, so the check is
+        that the response is the same as without it -- the platform-wide
+        numbers, not that player's."""
+        plain = self.client().get("/api/problems/gomoku/stats").json()
+        with_by = self.client().get(
+            "/api/problems/gomoku/stats", params={"by": "alice"}).json()
+        self.assertEqual(plain, with_by,
+                         "`by` must not change the answer (L64)")

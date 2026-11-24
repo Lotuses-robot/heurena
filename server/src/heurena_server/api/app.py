@@ -449,17 +449,21 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             )
 
     @app.get("/api/problems/{problem_id}/stats")
-    async def problem_stats(problem_id: str, track: str | None = None,
-                            by: str | None = None):
-        """Counts over finished games: the whole problem, one track, or one
-        player's share of it.
+    async def problem_stats(problem_id: str, track: str | None = None):
+        """Counts over finished games: the whole problem, or one track.
+
+        **No per-player mode.** A player's record is a different resource
+        with its own shape -- the ladder row's `current` block, or one game
+        list -- and folding it in here produced two meanings for one set of
+        keys (L64). Asking for a person here is not a filter, it is a
+        different question.
 
         Not login-gated: the numbers summarise the same games the ladder
         shows, and the ladder is public.
         """
         with db.transaction(app.state.conn) as cur:
             return versus_api.stats(
-                cur, problem_id=problem_id, track=track, by=by
+                cur, problem_id=problem_id, track=track
             )
 
     @app.get("/api/problems/{problem_id}/submissions/{submission_id}")

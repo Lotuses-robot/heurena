@@ -380,25 +380,22 @@ def submission_stats(cur, *, problem_id: str, submission_id: int) -> dict:
     return detail
 
 
-def stats(cur, *, problem_id: str, track: str | None,
-          by: str | None = None) -> dict:
-    """Counts for a problem (optionally one track, optionally one player).
+def stats(cur, *, problem_id: str, track: str | None) -> dict:
+    """Counts for a problem, or one of its tracks.
 
     **Public.** These are aggregate numbers over finished games -- how many
     ended by a five, how many by a crash -- and the ladder they summarise is
-    public too. Nothing here names a player beyond the one asked for, and
-    asking for one requires knowing the username, which is already public on
-    every ladder row.
+    public too.
 
-    `track` narrows to one contest; omitted sums the whole problem. `by`
-    narrows to one player's games, on either side.
+    **No per-player narrowing (L64).** A player's record lives on the ladder
+    row (`current`) and in their timeline; a `by` here would answer the same
+    question a third way and give `outcomes` a second meaning.
     """
     _require_problem(cur, problem_id)
     if track is not None:
         require_track(cur, problem_id, track)
-    subject = None if by is None else _user_by_name(cur, by)
     return store.stats(cur, problem_id=problem_id, track=track,
-                       player_id=subject,
+                       player_id=None,
                        tag_vocabulary=core_api.pack_of(cur, problem_id).stats_tags)
 
 
