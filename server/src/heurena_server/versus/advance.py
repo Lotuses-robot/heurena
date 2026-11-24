@@ -16,6 +16,7 @@ early.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 
@@ -362,8 +363,8 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                     (problem_id, user_id, track, rating, rank,
                      wins, losses, draws, forfeits, matches_played,
                      last_game_at, last_submit_at,
-                     submission_id, cur_wins, cur_losses, cur_draws,
-                     frozen_at)
+                     submission_id, code_hash, cur_wins, cur_losses,
+                     cur_draws, frozen_at)
                 SELECT ?, r.user_id, r.track, r.value,
                        ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
                        {membership.wins_sql()},
@@ -373,13 +374,14 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                        {membership.matches_played_sql()},
                        {membership.last_game_sql()},
                        {membership.last_submit_sql()},
-                       cur.id,
+                       cur.id, cur.code_hash,
                        COALESCE(cur.wins, 0), COALESCE(cur.losses, 0),
                        COALESCE(cur.draws, 0),
                        ?
                   FROM ratings r
                   LEFT JOIN (
                         SELECT s.user_id, s.id,
+                               NULL AS code_hash,
                                SUM(CASE WHEN st.tag='win'  THEN st.count END) AS wins,
                                SUM(CASE WHEN st.tag='loss' THEN st.count END) AS losses,
                                SUM(CASE WHEN st.tag='draw' THEN st.count END) AS draws
@@ -394,6 +396,38 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                 """,
                 (problem_id, now, problem_id, track, problem_id, track),
             )
+
+            # `code_hash` cannot be computed in SQL. Fill it for the rows just
+            # frozen -- a handful per track, and the code is read once each.
+            _fill_snapshot_hashes(cur, problem_id=problem_id, track=track)
+
+
+def _hash(code: str) -> str:
+    """The digest the API reports for a submission (`store.code_hash`)."""
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _fill_snapshot_hashes(cur, *, problem_id: str, track: str) -> None:
+    """Give freshly frozen snapshot rows their program's digest (L64).
+
+    A second pass rather than part of the INSERT: SQLite has no sha256, and
+    the alternative -- storing a prefix the database could compute -- would
+    put a different value in the snapshot than the live ladder shows.
+    """
+    cur.execute(
+        "SELECT s.submission_id, sub.code"
+        "  FROM rating_snapshots s"
+        "  JOIN submissions sub ON sub.id = s.submission_id"
+        " WHERE s.problem_id=? AND s.track=? AND s.code_hash IS NULL",
+        (problem_id, track),
+    )
+    rows = cur.fetchall()
+    for submission_id, code in rows:
+        cur.execute(
+            "UPDATE rating_snapshots SET code_hash=?"
+            " WHERE problem_id=? AND track=? AND submission_id=?",
+            (_hash(code), problem_id, track, submission_id),
+        )
 
 
 def _track_ids(tracks_json: str) -> list[str]:

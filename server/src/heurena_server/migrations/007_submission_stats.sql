@@ -51,6 +51,10 @@ CREATE INDEX submission_stats_by_tag ON submission_stats(tag);
 -- play continues after a track ends (L14), and the final standings must keep
 -- saying what they said.
 ALTER TABLE rating_snapshots ADD COLUMN submission_id   INTEGER;
+-- The program's digest at the freeze, so the final standings can show the
+-- same `codeHash` the live ladder did (L64). Copied, not joined: the point of
+-- a snapshot is that it does not follow later changes.
+ALTER TABLE rating_snapshots ADD COLUMN code_hash       TEXT;
 ALTER TABLE rating_snapshots ADD COLUMN cur_wins        INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE rating_snapshots ADD COLUMN cur_losses      INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE rating_snapshots ADD COLUMN cur_draws       INTEGER NOT NULL DEFAULT 0;

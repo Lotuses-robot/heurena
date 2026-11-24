@@ -135,6 +135,7 @@ CREATE TABLE rating_snapshots (
   last_submit_at TEXT,
   -- The program that was current at the freeze, and its own record (L64).
   submission_id INTEGER,
+  code_hash     TEXT,
   cur_wins      INTEGER NOT NULL DEFAULT 0,
   cur_losses    INTEGER NOT NULL DEFAULT 0,
   cur_draws     INTEGER NOT NULL DEFAULT 0,
