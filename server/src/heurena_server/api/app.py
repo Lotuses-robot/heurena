@@ -466,16 +466,16 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, problem_id=problem_id, track=track
             )
 
-    @app.get("/api/problems/{problem_id}/submissions/{submission_id}")
+    @app.get("/api/problems/{problem_id}/submission/{submission_id}")
     async def submission_detail(problem_id: str, submission_id: int):
         """One program: its identity and its complete record (L64).
 
-        The path *is* the resource. `/submissions` without an id is not a
-        listing endpoint -- there is no such listing, because a submission is
-        reached by its id or through a player's history, and a bare
-        collection would either leak everyone's programs or return nothing
-        useful. FastAPI answers 404 for the bare path; that is the intended
-        answer, not a gap.
+        The path *is* the resource, and it is **singular** like
+        `/record/{recordId}` and `/tracks/{track}/submission`: there is no
+        collection endpoint. A submission is reached by its id or through a
+        player's history, and a bare listing would either publish everyone's
+        programs or return nothing useful. FastAPI answers 404 for the bare
+        path; that is the intended answer, not a gap.
         """
         with db.transaction(app.state.conn) as cur:
             return versus_api.submission_stats(

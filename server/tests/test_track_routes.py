@@ -424,7 +424,7 @@ class TestSubmissionStats(TrackRouteCase):
     def test_a_fresh_submission_reports_zeros(self):
         created = self.submit()
         body = self.client().get(
-            f"/api/problems/gomoku/submissions/{created['id']}").json()
+            f"/api/problems/gomoku/submission/{created['id']}").json()
         self.assertEqual(body["submissionId"], created["id"])
         self.assertEqual(body["games"], 0)
         self.assertEqual(body["outcomes"],
@@ -437,7 +437,7 @@ class TestSubmissionStats(TrackRouteCase):
 
     def test_an_unknown_submission_is_404(self):
         response = self.client().get(
-            "/api/problems/gomoku/submissions/99999")
+            "/api/problems/gomoku/submission/99999")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"],
                          "submission_not_found")
@@ -446,7 +446,7 @@ class TestSubmissionStats(TrackRouteCase):
         """The id space is shared; the problem in the path is the scope."""
         created = self.submit()
         response = self.client().get(
-            f"/api/problems/gomoku-reverse/submissions/{created['id']}")
+            f"/api/problems/gomoku-reverse/submission/{created['id']}")
         self.assertEqual(response.status_code, 404)
 
     def test_the_plain_call_is_unchanged(self):
@@ -472,7 +472,7 @@ class TestBareSubmissionPath(unittest.TestCase):
         case = type("_T", (TrackRouteCase,), {})("runTest")
         case.setUp()
         try:
-            response = case.client().get("/api/problems/gomoku/submissions")
+            response = case.client().get("/api/problems/gomoku/submission")
         finally:
             case.tearDown()
         self.assertEqual(response.status_code, 404)

@@ -211,7 +211,7 @@ answers `401`.
 | `GET …/tracks/{track}/games` | 登录 | 对局流，最多 100/页（L52/L54） |
 | `GET …/tracks/{track}/history?by=<name>` | 登录 | **某人**的完整时间线，不分页（L64） |
 | `GET …/stats` | — | 整题/整赛道/某人的计数（L60） |
-| `GET …/submissions/{submissionId}` | — | **一份提交**：身份 + 完整战绩（L64）；裸 `/submissions` 不存在 |
+| `GET …/submission/{submissionId}` | — | **一份提交**：身份 + 完整战绩（L64）；裸 `/submission` 不存在 |
 | **提交与匹配** |||
 | `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码（GET 只给元数据 + `codeHash`，不给源码）|
 | `GET/POST/DELETE …/tracks/{track}/match` | 登录 | 我的匹配 |
@@ -840,7 +840,7 @@ neutral rows.
 |---|---|
 | `verdicts` | **Always all five keys**, zero included — a chart should not have to know which exist. |
 | `reasons` | A list, sorted by count. The values are **the pack's own vocabulary** (`five_in_a_row`, `reversed:foul`); the platform counts them and does not interpret them. |
-| `tags` | Tag counts summed over every player in scope (L61/L64). Each tag is **one compound phrase** the judge wrote (`black_win`, `white_lose`, `white_no_contest`). **Every tag the pack declares in `meta.json`'s `statsTags` is present, zero included** — a client renders a fixed set of rows. A single player's tags come from `GET …/submissions/{id}`. |
+| `tags` | Tag counts summed over every player in scope (L61/L64). Each tag is **one compound phrase** the judge wrote (`black_win`, `white_lose`, `white_no_contest`). **Every tag the pack declares in `meta.json`'s `statsTags` is present, zero included** — a client renders a fixed set of rows. A single player's tags come from `GET …/submission/{id}`. |
 | `noVerdict` | Games whose evaluation failed before a judge answered. In `total`, in neither histogram. |
 | `decided` | `a_win + b_win`. Draws and voids are excluded from `aWinRate`: neither says anything about either side's strength. |
 

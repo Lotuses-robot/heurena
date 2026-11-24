@@ -520,7 +520,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 |---|---|
 | `verdicts` | **五个键永远都在**，没有就是 0——画图的前端不用先问有哪些键 |
 | `reasons` | 列表，按次数排序。值是**题包自己的词汇**（`five_in_a_row`、`reversed:foul`），平台只数不解释 |
-| `tags` | 范围内全部玩家的标签合计（L61/L64）。每个标签是 judge 写的**一条完整短语**（`black_win`、`white_lose`、`white_no_contest`）。**题包在 `meta.json` 的 `statsTags` 里声明的标签永远都在**，没有就是 0。要看单个人的标签，用 `GET …/submissions/{id}` |
+| `tags` | 范围内全部玩家的标签合计（L61/L64）。每个标签是 judge 写的**一条完整短语**（`black_win`、`white_lose`、`white_no_contest`）。**题包在 `meta.json` 的 `statsTags` 里声明的标签永远都在**，没有就是 0。要看单个人的标签，用 `GET …/submission/{id}` |
 | `noVerdict` | 评测失败、judge 没给结果的对局。计入 `total`，不计入任何直方图 |
 | `decided` | `a_win + b_win`。`aWinRate` 的分母不含平局和作废——两者都不说明任何一方的强弱 |
 
