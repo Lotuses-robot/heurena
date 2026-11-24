@@ -427,6 +427,37 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
 
+    @app.get("/api/problems/{problem_id}/tracks/{track}/players/{username}/submissions")
+    async def player_submissions(problem_id: str, track: str, username: str,
+                                 request: Request):
+        """A player's submission history (L64).
+
+        Login required. The **code** is included only when the caller is that
+        player; everyone else gets the metadata (when, how big, how it did).
+        """
+        viewer_id = require_user(request)      # an int, not a user object
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.submissions_of(
+                cur, problem_id=problem_id, track=track, username=username,
+                viewer_id=viewer_id,
+            )
+
+    @app.get("/api/problems/{problem_id}/tracks/{track}/players/{username}/games")
+    async def player_games(problem_id: str, track: str, username: str,
+                           request: Request, page: int = 1,
+                           limit: int = 20):
+        """A player's games on a track, newest first.
+
+        The rows carry both sides' ratings before and after, so a client can
+        draw a rating curve without a second endpoint.
+        """
+        require_user(request)
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.player_games(
+                cur, problem_id=problem_id, track=track, username=username,
+                page=page, limit=limit,
+            )
+
     @app.get("/api/problems/{problem_id}/stats")
     async def problem_stats(problem_id: str, track: str | None = None,
                             by: str | None = None):

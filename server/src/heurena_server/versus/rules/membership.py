@@ -206,6 +206,29 @@ def effective_games_sql(rating_alias: str = "r") -> str:
            f"    AND {outcomes.effective_game_sql('v.verdict')})"
 
 
+def in_pool_sql(rating_alias: str = "r") -> str:
+    """`EXISTS (...)`: this player has an active, unfrozen submission.
+
+    **This is the ladder's membership rule since L64.** A new player who has
+    submitted but not played still belongs on the ladder -- at 1500, 0-0 --
+    because "I am in this contest" is what submitting means. The old rule
+    ("must have finished an effective game") hid them, which made a freshly
+    populated track look empty.
+
+    A frozen submission does not count: freezing removes the player from the
+    pool until they resubmit, and the ladder follows the pool (L46).
+    """
+    r = _alias(rating_alias)
+    return (
+        f"EXISTS (SELECT 1 FROM submissions s"
+        f"         WHERE s.user_id = {r}.user_id"
+        f"           AND s.problem_id = {r}.problem_id"
+        f"           AND s.track = {r}.track"
+        f"           AND s.is_active = 1"
+        f"           AND s.frozen_at IS NULL)"
+    )
+
+
 def has_effective_game_sql(rating_alias: str = "r") -> str:
     """`EXISTS (...)`: this player belongs on the track's ladder at all.
 

@@ -31,14 +31,15 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
     validated as a JSON object.
     """
     cur.execute(
-        "SELECT match_id, player_a, player_b, outcome"
+        "SELECT match_id, player_a, player_b, outcome, submission_a, submission_b"
         " FROM versus_records WHERE record_id=?",
         (record_id,),
     )
     row = cur.fetchone()
     if row is None:
         raise KeyError(f"record {record_id} has no versus half")
-    match_id, player_a, player_b, _previous_outcome = row
+    (match_id, player_a, player_b, _previous_outcome,
+     submission_a, submission_b) = row
 
     # Step 2 of §4.5, and it cannot be skipped: a match can be aborted or
     # cancelled while one of its games is in flight. That game's result is still
@@ -65,13 +66,11 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
         (_encode(outcome), record_id),
     )
 
-    # Tags are credited before the verdict branches, and on purpose: a voided
-    # game moves nobody's rating, but "this player was in a game that ended
-    # this way" is still a fact about the player (L61). A violation tags the
-    # violator `violation` and the opponent `no-contest`; dropping that would
-    # make the tag counts disagree with the number of games played.
-    _credit_tags(cur, record_id=record_id, outcome=outcome,
-                 match_id=match_id, player_a=player_a, player_b=player_b)
+    # Counts are credited before the verdict branches, and on purpose: a
+    # voided game moves nobody's rating, but "this program was in a game that
+    # ended this way" is still a fact about the program (L64).
+    _credit_stats(cur, record_id=record_id, verdict=verdict,
+                  submission_a=submission_a, submission_b=submission_b)
 
     if outcomes.is_violation(verdict):
         _void(cur, record_id=record_id, verdict=verdict, match_id=match_id,
@@ -81,28 +80,60 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
                player_a=player_a, player_b=player_b, now=now)
 
 
-def _credit_tags(cur, *, record_id: int, outcome: dict, match_id: int,
-                 player_a: int, player_b: int) -> None:
-    """Add one to each tag the judge gave each side, for its own player.
+#: The platform's outcome words, as they are counted per submission.
+#:
+#: Independent of the pack's words (`black_win`, ...): `win` answers "did this
+#: program win", `black_win` answers "did this program win as black". Both are
+#: recorded, neither is derived from the other (L64).
+#: `a_violation` means **side a** violated, so a gets `violation` and b gets
+#: `no_contest`. The judge's `aTags` say the same thing in the pack's words
+#: (`black_violation` / `white_no_contest`); this table is the platform's
+#: vocabulary and the two must agree.
+OUTCOME_WORDS = {
+    "a_win": ("win", "loss"),
+    "b_win": ("loss", "win"),
+    "draw": ("draw", "draw"),
+    "a_violation": ("violation", "no_contest"),
+    "b_violation": ("no_contest", "violation"),
+}
 
-    Idempotent in the same way `settle.apply` is: a second settlement of the
-    same record does not reach here, because `finish` refuses a key that is
-    no longer dispatched. The comment on `_encode` above says the same thing
-    about the outcome itself.
 
-    The problem and track come from the match, not from the caller: a tag
-    row must be scoped exactly like the rating it sits beside.
+def _credit_stats(cur, *, record_id: int, verdict: str,
+                  submission_a: int | None, submission_b: int | None) -> None:
+    """Add one to every word each side earned, keyed by submission.
+
+    **Both vocabularies go in**: the platform's four outcome words, and the
+    pack's tags from the outcome. A submission's record is the sum of what
+    happened to it, in every vocabulary the platform understands.
+
+    The submission ids may be NULL -- a record written before L64 has none.
+    Such a game is skipped rather than guessed: attributing it to a
+    submission the platform cannot name would corrupt both totals.
     """
-    problem_id, track = _track_of(cur, match_id)
-    for side, user_id in (("aTags", player_a), ("bTags", player_b)):
-        for tag in outcome.get(side) or ():
-            cur.execute(
-                "INSERT INTO player_tags (user_id, problem_id, track, tag, count)"
-                " VALUES (?,?,?,?,1)"
-                " ON CONFLICT(user_id, problem_id, track, tag)"
-                " DO UPDATE SET count = count + 1",
-                (user_id, problem_id, track, tag),
-            )
+    if submission_a is None or submission_b is None:
+        return
+
+    a_word, b_word = OUTCOME_WORDS[verdict]
+    words = [(submission_a, a_word), (submission_b, b_word)]
+
+    cur.execute("SELECT outcome FROM versus_records WHERE record_id=?",
+                (record_id,))
+    import json
+    raw = cur.fetchone()[0]
+    if raw:
+        outcome = json.loads(raw)
+        for side, submission in (("aTags", submission_a),
+                                 ("bTags", submission_b)):
+            for tag in outcome.get(side) or ():
+                words.append((submission, tag))
+
+    for submission_id, tag in words:
+        cur.execute(
+            "INSERT INTO submission_stats (submission_id, tag, count)"
+            " VALUES (?,?,1)"
+            " ON CONFLICT(submission_id, tag) DO UPDATE SET count = count + 1",
+            (submission_id, tag),
+        )
 
 
 def _encode(outcome: dict) -> str:

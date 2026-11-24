@@ -43,6 +43,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (4, "004_snapshot_last_submit.sql"),
     (5, "005_reason.sql"),
     (6, "006_player_tags.sql"),
+    (7, "007_submission_stats.sql"),
 )
 
 

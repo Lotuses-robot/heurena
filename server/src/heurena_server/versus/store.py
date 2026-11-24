@@ -128,7 +128,8 @@ def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
     """
     cur.execute(
         "SELECT u.username, s.rating, s.rank, s.wins, s.losses, s.draws,"
-        "       s.forfeits, s.matches_played, s.last_game_at, s.last_submit_at"
+        "       s.forfeits, s.matches_played, s.last_game_at, s.last_submit_at,"
+        "       s.submission_id, s.cur_wins, s.cur_losses, s.cur_draws"
         "  FROM rating_snapshots s"
         "  JOIN users u ON u.id=s.user_id"
         " WHERE s.problem_id=? AND s.track=? ORDER BY s.rank",
@@ -136,9 +137,19 @@ def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
     )
     return [
         _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
-                    matches, last_game, last_submit)
+                    matches, last_game, last_submit,
+                    # `None` rather than an empty block when the freeze had no
+                    # submission recorded (a snapshot written before L64).
+                    None if submission is None else {
+                        "submissionId": submission,
+                        "submittedAt": last_submit,
+                        "wins": cur_wins,
+                        "losses": cur_losses,
+                        "draws": cur_draws,
+                    })
         for (name, rating, rank, wins, losses, draws, forfeits, matches,
-             last_game, last_submit) in cur.fetchall()
+             last_game, last_submit, submission, cur_wins, cur_losses,
+             cur_draws) in cur.fetchall()
     ]
 
 
@@ -147,10 +158,11 @@ def live_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
 
     Two membership rules, and both are load-bearing:
 
-    * **A player must have finished an effective game on this track.** A
-      rating of 1500 means either "never played" or "played badly and lost it
-      all", and showing the first as a rank would fill the ladder with people
-      who are not playing.
+    * **A player must have an active, unfrozen submission on this track**
+      (L64). Submitting is what joins a contest; a player who has done so is
+      on the ladder at 1500 with a 0-0 record until they play. The old rule
+      required a finished game, which hid exactly the people a fresh track
+      needs to show.
     * **A frozen player is not on it** (L46), per track (L48). The penalty is
       current state: resubmitting clears it, so the table flickers as players
       are penalised and recover. That is accepted -- the alternative was a
@@ -176,24 +188,66 @@ def live_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
           FROM ratings r JOIN users u ON u.id = r.user_id
          WHERE r.problem_id = ? AND r.track = ?
            AND {membership.not_frozen_sql()}
-           AND {membership.has_effective_game_sql()}
+           AND {membership.in_pool_sql()}
          ORDER BY r.value DESC, r.user_id
         """,
         (problem_id, track),
     )
     # rank ties are broken by user_id so the order is stable across requests.
-    # Row layout: name, user_id (the tiebreak, not returned), rating, then the
-    # six membership counts in the order the SELECT lists them.
+    rows = cur.fetchall()
+    current = _current_by_user(cur, problem_id=problem_id, track=track,
+                               user_ids=[row[1] for row in rows])
     return [
         _ladder_row(index + 1, name, value, wins, losses, draws, forfeits,
-                    matches, last_game, last_submit)
-        for index, (name, _uid, value, wins, losses, draws, forfeits, matches,
-                    last_game, last_submit) in enumerate(cur.fetchall())
+                    matches, last_game, last_submit, current.get(uid))
+        for index, (name, uid, value, wins, losses, draws, forfeits, matches,
+                    last_game, last_submit) in enumerate(rows)
     ]
 
 
+def _current_by_user(cur, *, problem_id: str, track: str,
+                     user_ids: list[int]) -> dict[int, dict]:
+    """Each player's active submission and that program's own record.
+
+    One query for the whole page, not one per row: the ladder can have a
+    dozen players and a per-row query would be a dozen round trips.
+
+    The counts come from `submission_stats`, keyed by submission (L64). A
+    program that has not played yet has no rows -- it reports zeros, which is
+    the honest answer for a fresh submission.
+    """
+    if not user_ids:
+        return {}
+    marks = ",".join("?" * len(user_ids))
+    cur.execute(
+        f"""
+        SELECT s.user_id, s.id, s.submitted_at,
+               COALESCE(SUM(CASE WHEN st.tag='win'  THEN st.count END), 0),
+               COALESCE(SUM(CASE WHEN st.tag='loss' THEN st.count END), 0),
+               COALESCE(SUM(CASE WHEN st.tag='draw' THEN st.count END), 0)
+          FROM submissions s
+          LEFT JOIN submission_stats st ON st.submission_id = s.id
+         WHERE s.problem_id = ? AND s.track = ? AND s.is_active = 1
+           AND s.user_id IN ({marks})
+         GROUP BY s.user_id, s.id, s.submitted_at
+        """,
+        [problem_id, track, *user_ids],
+    )
+    return {
+        user_id: {
+            "submissionId": submission_id,
+            "submittedAt": submitted_at,
+            "wins": wins,
+            "losses": losses,
+            "draws": draws,
+        }
+        for user_id, submission_id, submitted_at, wins, losses, draws
+        in cur.fetchall()
+    }
+
+
 def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
-                matches, last_game, last_submit) -> dict:
+                matches, last_game, last_submit, current=None) -> dict:
     """One ladder row, decoded once for both the live table and the snapshot.
 
     `gamesPlayed` is summed here rather than stored: it is the three counted
@@ -216,6 +270,10 @@ def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
         "matchesPlayed": matches,
         "lastGameAt": last_game,
         "lastSubmitAt": last_submit,
+        # The current program's own record, or None when there is no active
+        # submission (which, on the ladder, cannot happen -- membership
+        # requires one -- but a snapshot can hold a row frozen before this).
+        "current": current,
     }
 
 
@@ -248,7 +306,8 @@ def games(
         SELECT v.record_id, rec.finished_at, v.verdict, m.track,
                ua.username, ub.username,
                v.rating_a_before, v.rating_a_after,
-               v.rating_b_before, v.rating_b_after
+               v.rating_b_before, v.rating_b_after,
+               v.submission_a, v.submission_b
           FROM versus_records v
           JOIN records rec ON rec.id = v.record_id
           JOIN matches m ON m.id = v.match_id
@@ -285,7 +344,8 @@ def _neutral_game(row) -> dict:
     guessing it here would only be right for one of the two readers.
     """
     (record_id, finished_at, verdict, track, a_name, b_name,
-     a_before, a_after, b_before, b_after) = row
+     a_before, a_after, b_before, b_after,
+     submission_a, submission_b) = row
     return {
         "recordId": record_id,
         "track": track,
@@ -297,6 +357,10 @@ def _neutral_game(row) -> dict:
         "ratingAAfter": a_after,
         "ratingBBefore": b_before,
         "ratingBAfter": b_after,
+        # Which program each side ran (L64). `null` for games settled before
+        # the column existed.
+        "submissionA": submission_a,
+        "submissionB": submission_b,
     }
 
 
@@ -320,7 +384,8 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
                m.track, rec.finished_at,
                ua.username, ub.username,
                v.rating_a_before, v.rating_a_after,
-               v.rating_b_before, v.rating_b_after
+               v.rating_b_before, v.rating_b_after,
+               v.submission_a, v.submission_b
           FROM versus_records v
           JOIN records rec ON rec.id = v.record_id
           JOIN matches m ON m.id = v.match_id
@@ -334,7 +399,8 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
     if row is None:
         return None
     (rid, game_index, raw_outcome, verdict, track, finished_at,
-     a_name, b_name, a_before, a_after, b_before, b_after) = row
+     a_name, b_name, a_before, a_after, b_before, b_after,
+     submission_a, submission_b) = row
 
     detail = {
         "recordId": rid,
@@ -348,6 +414,8 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
         "ratingAAfter": a_after,
         "ratingBBefore": b_before,
         "ratingBAfter": b_after,
+        "submissionA": submission_a,
+        "submissionB": submission_b,
     }
 
     # A failed evaluation has no outcome; the row still exists, so a client
@@ -596,3 +664,63 @@ def _tags(cur, *, problem_id: str, track: str | None,
     # Tags the counts know but the declaration does not are still reported --
     # a judge that emits an undeclared tag should be visible, not hidden.
     return {tag: counted.get(tag, 0) for tag in vocabulary} | counted
+
+
+# ── one player's history on a track ──────────────────────────────────────────
+
+
+def submissions_of(cur, *, user_id: int, problem_id: str, track: str,
+                   include_code: bool) -> list[dict]:
+    """Every program this player submitted on this track, newest first.
+
+    `include_code` decides whether the source is returned. **The caller
+    decides** -- that is the one place a policy lives, not here: a catalog
+    listing other people's submissions must not carry their code, and their
+    own must.
+
+    Each row carries that program's record (L64): how many games it played
+    and how they went. A submission with no games reports zeros, which is the
+    honest answer for a program nobody has played against yet.
+    """
+    cur.execute(
+        """
+        SELECT s.id, s.submitted_at, s.is_active, s.frozen_at,
+               LENGTH(s.code),
+               COALESCE(SUM(CASE WHEN st.tag='win'  THEN st.count END), 0),
+               COALESCE(SUM(CASE WHEN st.tag='loss' THEN st.count END), 0),
+               COALESCE(SUM(CASE WHEN st.tag='draw' THEN st.count END), 0)
+          FROM submissions s
+          LEFT JOIN submission_stats st ON st.submission_id = s.id
+         WHERE s.user_id = ? AND s.problem_id = ? AND s.track = ?
+         GROUP BY s.id
+         ORDER BY s.submitted_at DESC, s.id DESC
+        """,
+        (user_id, problem_id, track),
+    )
+    rows = cur.fetchall()
+
+    code_by_id = {}
+    if include_code and rows:
+        marks = ",".join("?" * len(rows))
+        cur.execute(f"SELECT id, code FROM submissions WHERE id IN ({marks})",
+                    [row[0] for row in rows])
+        code_by_id = dict(cur.fetchall())
+
+    out = []
+    for (sid, submitted_at, is_active, frozen_at, size,
+         wins, losses, draws) in rows:
+        item = {
+            "id": sid,
+            "submittedAt": submitted_at,
+            "isActive": bool(is_active),
+            "frozen": frozen_at is not None,
+            "sizeBytes": size,
+            "games": wins + losses + draws,
+            "wins": wins,
+            "losses": losses,
+            "draws": draws,
+        }
+        if include_code:
+            item["code"] = code_by_id.get(sid, "")
+        out.append(item)
+    return out

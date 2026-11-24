@@ -361,16 +361,24 @@ class TestSnapshots(VersusCase):
         self.assertEqual([row[0] for row in rows], [alice, alice + 1])
         self.assertEqual(rows[0][1], 1516)
 
-    def test_only_players_who_played_are_frozen(self):
+    def test_anyone_in_the_pool_is_frozen(self):
+        """L64: the snapshot's membership follows the ladder's.
+
+        Carol submitted and never played. She is on the live ladder at 1500,
+        so the final standings must carry her too -- otherwise the freeze
+        would disagree with the last live table anyone saw.
+        """
         alice = self.user("alice")
         self._finish_a_game(alice)
-        # Created *after* the game: a submission in the pool at pairing time
-        # would be drawn as the opponent, and then she would have played.
         carol = self.user("carol")
+        self.cur.execute(
+            "INSERT OR IGNORE INTO submissions (user_id, problem_id, track,"
+            " code, submitted_at, is_active)"
+            " VALUES (?, 'gomoku', 'main', 'x', ?, 1)", (carol, NOW))
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
         ids = [r[0] for r in self.cur.execute("SELECT user_id FROM rating_snapshots")]
         self.assertIn(alice, ids)
-        self.assertNotIn(carol, ids)
+        self.assertIn(carol, ids)
 
     def test_an_opponent_only_player_is_frozen(self):
         """Someone who never queued, but was drawn into someone else's match.
@@ -546,23 +554,58 @@ class TestSnapshots(VersusCase):
         self.assertEqual(stored[5], row["lastGameAt"])
 
     def test_a_violation_is_frozen_as_a_forfeit_not_a_loss(self):
-        from heurena_server.versus import store
+        """A voided game moves no rating and is not counted as a loss.
+
+        Settled through `settle.apply`, not by editing the row: the point of
+        this test is the settlement path (L24), and a helper that writes the
+        outcome directly never exercises it.
+        """
+        from heurena_server.versus import settle, store
 
         alice = self.user("alice")
-        self._finish_a_game(alice, verdict="a_violation")
-        advance.run(self.cur, now=iso(86400 + 1), gate=1)
-        # Alice is frozen by her own violation, so she is not on the ladder at
-        # all (L46). The opponent is, and the void game is not their loss.
+        # `advance` draws the opponent from the pool; it needs someone there.
+        self.user("opp-alice")
+        for name in ("alice", "opp-alice"):
+            uid = self.cur.execute(
+                "SELECT id FROM users WHERE username=?", (name,)).fetchone()[0]
+            self.cur.execute(
+                "INSERT OR IGNORE INTO submissions (user_id, problem_id, track,"
+                " code, submitted_at, is_active)"
+                " VALUES (?, 'gomoku', 'main', 'x', ?, 1)", (uid, NOW))
+            self.cur.execute(
+                "INSERT OR IGNORE INTO ratings (user_id, problem_id, track,"
+                " value, updated_at) VALUES (?, 'gomoku', 'main', 1500, ?)",
+                (uid, NOW))
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+
+        self.cur.execute(
+            "UPDATE records SET state='finished', finished_at=? WHERE id=?",
+            (NOW, record_id))
+        settle.apply(
+            self.cur, record_id=record_id, now=NOW,
+            outcome={"result": "a_violation", "reason": "crashed",
+                     "aTags": ["black_violation"],
+                     "bTags": ["white_no_contest"]})
+
+        # The violator is frozen (L22) and so off the ladder (L46).
         rows = {r["username"]: r for r in
                 store.ladder(self.cur, problem_id="gomoku", track="main")}
         self.assertNotIn("alice", rows)
-        # The opponent's only game was voided, so they have no effective game
-        # either and are not on the ladder (that is the membership rule, not a
-        # bug). Assert on the stored snapshot instead, which has no such rule.
-        stored = self.cur.execute(
-            "SELECT user_id, wins, losses, forfeits FROM rating_snapshots"
-            " ORDER BY user_id").fetchall()
-        self.assertEqual(stored, [], "nobody qualified, so the freeze is empty")
+        # The opponent stays, unbeaten and un-won: the game counted for
+        # nothing (L24), so it is neither a win nor a loss.
+        opponent = [n for n in rows if n != "alice"][0]
+        self.assertEqual((rows[opponent]["wins"], rows[opponent]["losses"]),
+                         (0, 0))
+        # And the program's own counts say the same: `no_contest` only.
+        stats = dict(self.cur.execute(
+            "SELECT st.tag, st.count FROM submission_stats st"
+            "  JOIN submissions s ON s.id = st.submission_id"
+            "  JOIN users u ON u.id = s.user_id"
+            " WHERE u.username=? AND st.tag IN ('win','loss','no_contest')",
+            (opponent,)).fetchall())
+        self.assertEqual(stats, {"no_contest": 1})
 
     def test_games_played_is_frozen_not_recounted(self):
         """Playing after the freeze must not change the frozen count.

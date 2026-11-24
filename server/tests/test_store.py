@@ -90,16 +90,35 @@ class StoreCase(unittest.TestCase):
             (NOW,),
         )
         record_id = self.cur.lastrowid
+        # Which program each side ran (L64), and the counts settlement would
+        # have written. A helper that skipped these would produce a game the
+        # ladder's "current submission" block cannot see.
+        sub_a = self.cur.execute(
+            "SELECT id FROM submissions WHERE user_id=? AND problem_id='gomoku'"
+            " AND is_active=1", (owner,)).fetchone()
+        sub_b = self.cur.execute(
+            "SELECT id FROM submissions WHERE user_id=? AND problem_id='gomoku'"
+            " AND is_active=1", (opponent,)).fetchone()
         self.cur.execute(
             "INSERT INTO versus_records (record_id,match_id,game_index,player_a,"
-            " player_b,outcome,rating_a_before,rating_a_after,rating_b_before,"
-            " rating_b_after) VALUES (?,?,1,?,?,?,?,?,?,?)",
+            " player_b,submission_a,submission_b,outcome,rating_a_before,"
+            " rating_a_after,rating_b_before,rating_b_after)"
+            " VALUES (?,?,1,?,?,?,?,?,?,?,?,?)",
             (
                 record_id, match_id, owner, opponent,
+                sub_a[0] if sub_a else None, sub_b[0] if sub_b else None,
                 None if verdict is None else '{"result":"%s"}' % verdict,
                 a_rating, b_rating, a_rating, b_rating,
             ),
         )
+        if verdict in ("a_win", "b_win", "draw") and sub_a and sub_b:
+            words = {"a_win": ("win", "loss"), "b_win": ("loss", "win"),
+                     "draw": ("draw", "draw")}[verdict]
+            for submission, tag in ((sub_a[0], words[0]), (sub_b[0], words[1])):
+                self.cur.execute(
+                    "INSERT INTO submission_stats (submission_id,tag,count)"
+                    " VALUES (?,?,1) ON CONFLICT DO UPDATE SET count=count+1",
+                    (submission, tag))
         return record_id
 
 
@@ -184,17 +203,36 @@ class TestSubmission(StoreCase):
 
 
 class TestLadder(StoreCase):
-    def test_a_player_who_never_played_is_not_listed(self):
-        # Alice and Bob play; Carol submits and never plays. Only the first two
-        # belong on the ladder -- 1500 alone is not a rank.
+    def test_a_player_who_submitted_is_on_the_ladder_at_1500(self):
+        """L64: submitting is what joins a contest.
+
+        The old rule required a finished game, so a track whose players had
+        only submitted looked empty -- which is the state every new contest
+        starts in.
+        """
         alice, bob, carol = self.user("alice"), self.user("bob"), self.user("carol")
         for uid in (alice, bob, carol):
             self.submitted(uid)
         self.game(alice, bob, verdict="a_win", a_rating=1500, b_rating=1500)
-        names = [row["username"] for row in store.ladder(self.cur, problem_id="gomoku", track="main")]
-        self.assertIn("alice", names)
-        self.assertIn("bob", names)
-        self.assertNotIn("carol", names)
+        rows = {r["username"]: r for r in
+                store.ladder(self.cur, problem_id="gomoku", track="main")}
+        self.assertIn("carol", rows)
+        self.assertEqual(rows["carol"]["rating"], 1500)
+        self.assertEqual(rows["carol"]["gamesPlayed"], 0)
+        self.assertEqual(rows["carol"]["current"]["wins"], 0)
+
+    def test_the_row_carries_the_current_submissions_record(self):
+        """Two blocks: this player's totals and this program's."""
+        alice, bob = self.user("alice"), self.user("bob")
+        for uid in (alice, bob):
+            self.submitted(uid)
+        self.game(alice, bob, verdict="a_win")
+        row = {r["username"]: r for r in
+               store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+        self.assertEqual((row["wins"], row["losses"]), (1, 0))
+        self.assertEqual((row["current"]["wins"], row["current"]["losses"]),
+                         (1, 0))
+        self.assertIn("submissionId", row["current"])
 
     def test_ordered_by_rating_descending(self):
         a, b, c = self.user("a"), self.user("b"), self.user("c")

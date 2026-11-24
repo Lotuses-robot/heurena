@@ -88,11 +88,18 @@ class VersusCase(unittest.TestCase):
             players=2,
             now=NOW,
         )
+        # The submission ids too: `advance` writes them when it creates the
+        # game, and settlement credits counts against them (L64).
+        sub_a = self.cur.execute(
+            "SELECT id FROM submissions WHERE user_id=?", (a,)).fetchone()[0]
+        sub_b = self.cur.execute(
+            "SELECT id FROM submissions WHERE user_id=?", (b,)).fetchone()[0]
         self.cur.execute(
             "INSERT INTO versus_records"
-            " (record_id,match_id,game_index,player_a,player_b)"
-            " VALUES (?,?,1,?,?)",
-            (record_id, match_id or self.match, a, b),
+            " (record_id,match_id,game_index,player_a,player_b,"
+            "  submission_a,submission_b)"
+            " VALUES (?,?,1,?,?,?,?)",
+            (record_id, match_id or self.match, a, b, sub_a, sub_b),
         )
         claimed = rec.claim(self.cur, token="A", now=NOW, deadline=iso(90))
         return record_id, claimed.key
@@ -430,8 +437,16 @@ class TestTagsAreCredited(VersusCase):
     """L61: `aTags` go to player a, `bTags` to player b, counted per phrase."""
 
     def _tags(self, user):
+        """This player's counts, summed over every submission they made.
+
+        The counts are per submission (L64); a player's total is the sum, the
+        same way the ladder derives it.
+        """
         return dict(self.cur.execute(
-            "SELECT tag, count FROM player_tags WHERE user_id=?",
+            "SELECT st.tag, SUM(st.count)"
+            "  FROM submission_stats st"
+            "  JOIN submissions s ON s.id = st.submission_id"
+            " WHERE s.user_id=? GROUP BY st.tag",
             (user,)).fetchall())
 
     def test_each_side_gets_its_own_list(self):
@@ -441,8 +456,10 @@ class TestTagsAreCredited(VersusCase):
             self.cur, record_id=record_id, now=NOW,
             outcome={"result": "a_win", "reason": "five_in_a_row",
                      "aTags": ["black_win"], "bTags": ["white_lose"]})
-        self.assertEqual(self._tags(self.alice), {"black_win": 1})
-        self.assertEqual(self._tags(self.bob), {"white_lose": 1})
+        # Both vocabularies: the pack's phrase and the platform's outcome
+        # word. They answer different questions (L64).
+        self.assertEqual(self._tags(self.alice), {"black_win": 1, "win": 1})
+        self.assertEqual(self._tags(self.bob), {"white_lose": 1, "loss": 1})
 
     def test_counts_accumulate_across_games(self):
         for _ in range(3):
@@ -453,7 +470,7 @@ class TestTagsAreCredited(VersusCase):
                 outcome={"result": "a_win", "reason": "five_in_a_row",
                          "aTags": ["black_win"],
                          "bTags": ["white_lose"]})
-        self.assertEqual(self._tags(self.alice), {"black_win": 3})
+        self.assertEqual(self._tags(self.alice), {"black_win": 3, "win": 3})
 
     def test_a_voided_game_still_credits_tags(self):
         """The rating is untouched (L24); the fact is still a fact."""
@@ -464,5 +481,11 @@ class TestTagsAreCredited(VersusCase):
             outcome={"result": "a_violation", "reason": "crashed",
                      "aTags": ["black_violation"],
                      "bTags": ["white_no_contest"]})
-        self.assertEqual(self._tags(self.alice), {"black_violation": 1})
-        self.assertEqual(self._tags(self.bob), {"white_no_contest": 1})
+        # The violator is `violation`, the opponent `no_contest` -- in the
+        # platform's vocabulary as well as the pack's.
+        # `a_violation` means side a violated: alice gets `violation`, bob
+        # gets `no_contest` -- in both vocabularies.
+        self.assertEqual(self._tags(self.alice),
+                         {"black_violation": 1, "violation": 1})
+        self.assertEqual(self._tags(self.bob),
+                         {"white_no_contest": 1, "no_contest": 1})

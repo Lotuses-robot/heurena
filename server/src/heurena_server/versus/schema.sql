@@ -76,6 +76,11 @@ CREATE TABLE versus_records (
   player_a       INTEGER NOT NULL REFERENCES users(id),  -- a / b are side labels
   player_b       INTEGER NOT NULL REFERENCES users(id),
 
+  -- Which program each side ran (L64). A reference, not a copy: the code is
+  -- read back from `submissions` when the game is dispatched.
+  submission_a   INTEGER REFERENCES submissions(id),
+  submission_b   INTEGER REFERENCES submissions(id),
+
   outcome        TEXT,                      -- the judge's answer, verbatim, <= 1 MB
   verdict        TEXT GENERATED ALWAYS AS
                    (json_extract(outcome, '$.result')) VIRTUAL,
@@ -99,6 +104,8 @@ CREATE TABLE versus_records (
 CREATE INDEX versus_records_by_match ON versus_records(match_id, record_id);
 CREATE INDEX versus_records_verdict ON versus_records(verdict);
 CREATE INDEX versus_records_reason ON versus_records(reason);
+CREATE INDEX versus_records_by_submission_a ON versus_records(submission_a);
+CREATE INDEX versus_records_by_submission_b ON versus_records(submission_b);
 CREATE INDEX versus_records_by_player_a ON versus_records(player_a, record_id);
 CREATE INDEX versus_records_by_player_b ON versus_records(player_b, record_id);
 
@@ -126,30 +133,33 @@ CREATE TABLE rating_snapshots (
   matches_played INTEGER NOT NULL DEFAULT 0,
   last_game_at TEXT,
   last_submit_at TEXT,
+  -- The program that was current at the freeze, and its own record (L64).
+  submission_id INTEGER,
+  cur_wins      INTEGER NOT NULL DEFAULT 0,
+  cur_losses    INTEGER NOT NULL DEFAULT 0,
+  cur_draws     INTEGER NOT NULL DEFAULT 0,
   frozen_at    TEXT    NOT NULL,
   PRIMARY KEY (problem_id, user_id, track)
 );
--- L61: per-player tag counts. Each game's outcome carries `aTags` and
--- `bTags`; the platform credits side a's list to the player on side a and
--- counts every phrase.
+-- L64: per-submission counts. One row per (program, word).
 --
--- Stored, not derived: the alternative is a JSON scan over every finished
--- game (`json_each` on two paths), which grows with the table. The counter
--- is written in the same transaction as the settlement, so it can never be
--- ahead of `versus_records` -- and a rebuild is one GROUP BY if it drifts.
+-- Two vocabularies share this table and are counted separately, never derived
+-- from each other:
 --
--- `tag` is the pack's whole phrase ("black win"), not a parsed pair: the
--- platform lists and counts, it does not interpret (L57's rule, applied to
--- statistics).
-CREATE TABLE player_tags (
-  user_id     INTEGER NOT NULL REFERENCES users(id),
-  problem_id  TEXT    NOT NULL REFERENCES problems(id),
-  track       TEXT    NOT NULL DEFAULT 'main',
-  tag         TEXT    NOT NULL,
-  count       INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (user_id, problem_id, track, tag)
+--   win / loss / draw / no_contest   the platform's outcome words, from the
+--                                    five-value contract (L38)
+--   black_win / white_lose / ...     the pack's words, whatever its judge
+--                                    chooses to name (L61)
+--
+-- Keyed on the submission, not the person: rating belongs to a player (L1),
+-- performance belongs to the program they submitted. A player who rewrote
+-- their engine five times has five records here, and the ladder can show
+-- both the person's total and the current program's.
+CREATE TABLE submission_stats (
+  submission_id INTEGER NOT NULL REFERENCES submissions(id),
+  tag           TEXT    NOT NULL,
+  count         INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (submission_id, tag)
 );
 
--- The read path: "this player's tags on this track", and "what tags exist
--- on this track at all".
-CREATE INDEX player_tags_by_problem ON player_tags(problem_id, track, tag);
+CREATE INDEX submission_stats_by_tag ON submission_stats(tag);

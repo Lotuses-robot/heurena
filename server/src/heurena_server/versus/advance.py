@@ -298,9 +298,11 @@ def _start_one(cur, *, match_id, user_id, problem_id, track, now, rng) -> None:
     )
     cur.execute(
         "INSERT INTO versus_records"
-        " (record_id, match_id, game_index, player_a, player_b)"
-        " VALUES (?,?,?,?,?)",
-        (record_id, match_id, game_index, user_id, opponent.user_id),
+        " (record_id, match_id, game_index, player_a, player_b,"
+        "  submission_a, submission_b)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (record_id, match_id, game_index, user_id, opponent.user_id,
+         submission_a, submission_b),
     )
 
 
@@ -359,7 +361,9 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                 INSERT INTO rating_snapshots
                     (problem_id, user_id, track, rating, rank,
                      wins, losses, draws, forfeits, matches_played,
-                     last_game_at, last_submit_at, frozen_at)
+                     last_game_at, last_submit_at,
+                     submission_id, cur_wins, cur_losses, cur_draws,
+                     frozen_at)
                 SELECT ?, r.user_id, r.track, r.value,
                        ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
                        {membership.wins_sql()},
@@ -369,13 +373,26 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                        {membership.matches_played_sql()},
                        {membership.last_game_sql()},
                        {membership.last_submit_sql()},
+                       cur.id,
+                       COALESCE(cur.wins, 0), COALESCE(cur.losses, 0),
+                       COALESCE(cur.draws, 0),
                        ?
                   FROM ratings r
+                  LEFT JOIN (
+                        SELECT s.user_id, s.id,
+                               SUM(CASE WHEN st.tag='win'  THEN st.count END) AS wins,
+                               SUM(CASE WHEN st.tag='loss' THEN st.count END) AS losses,
+                               SUM(CASE WHEN st.tag='draw' THEN st.count END) AS draws
+                          FROM submissions s
+                          LEFT JOIN submission_stats st ON st.submission_id = s.id
+                         WHERE s.problem_id = ? AND s.track = ? AND s.is_active = 1
+                         GROUP BY s.user_id, s.id
+                       ) cur ON cur.user_id = r.user_id
                  WHERE r.problem_id = ? AND r.track = ?
                    AND {membership.not_frozen_sql()}
-                   AND {membership.has_effective_game_sql()}
+                   AND {membership.in_pool_sql()}
                 """,
-                (problem_id, now, problem_id, track),
+                (problem_id, now, problem_id, track, problem_id, track),
             )
 
 

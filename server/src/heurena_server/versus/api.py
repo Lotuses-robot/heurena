@@ -371,6 +371,47 @@ def stats(cur, *, problem_id: str, track: str | None,
                        tag_vocabulary=core_api.pack_of(cur, problem_id).stats_tags)
 
 
+def submissions_of(cur, *, problem_id: str, track: str, username: str,
+                   viewer_id: int | None) -> dict:
+    """One player's submission history on a track.
+
+    **The source is returned only to its author.** Anyone logged in may see
+    that a submission exists, when it was made, and how it did -- that is
+    public on the ladder already. The code is not: reading another player's
+    program is the one thing the contest is supposed to reward you for
+    writing yourself.
+    """
+    _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
+    subject = _user_by_name(cur, username)
+    return {
+        "username": username,
+        "items": store.submissions_of(
+            cur, user_id=subject, problem_id=problem_id, track=track,
+            include_code=(viewer_id is not None and viewer_id == subject),
+        ),
+    }
+
+
+def player_games(cur, *, problem_id: str, track: str, username: str,
+                 page: int, limit: int) -> dict:
+    """One player's finished games on a track, newest first.
+
+    The same rows the track feed returns, narrowed with `by` (L52) -- one
+    query, not a second implementation of "a player's games".
+
+    Those rows already carry the rating before and after for both sides, so a
+    rating curve is derived from this list rather than stored: each game says
+    what the rating was on either side of it, and the difference is a
+    subtraction.
+    """
+    _require_problem(cur, problem_id)
+    require_track(cur, problem_id, track)
+    subject = _user_by_name(cur, username)
+    return store.games(cur, problem_id=problem_id, track=track, page=page,
+                       limit=limit, by=subject)
+
+
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 

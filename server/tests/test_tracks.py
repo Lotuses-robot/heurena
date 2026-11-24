@@ -594,7 +594,10 @@ class TestTrackLookups(TrackCase):
             code="x", now=NOW, max_bytes=1024)
         rows = versus_api.live_ladder(self.cur, problem_id="gomoku",
                                       track="main", user_id=None)
-        self.assertEqual(rows["items"], [])  # submitted, never played
+        # L64: submitting puts you on the ladder at 1500. The old rule
+        # required a finished game, which made a fresh track look empty.
+        self.assertEqual(len(rows["items"]), 1)
+        self.assertEqual(rows["items"][0]["gamesPlayed"], 0)
 
 
 if __name__ == "__main__":

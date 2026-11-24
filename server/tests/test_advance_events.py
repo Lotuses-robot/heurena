@@ -234,6 +234,11 @@ class TestTickIsolation(Base):
         # Make the next game impossible in the way an organiser's DELETE
         # would: the rating row the pool query needs is gone.
         self.cur.execute("DELETE FROM ratings WHERE user_id=?", (bob,))
+        # The record now holds a submission reference (L64), so the row has to
+        # be cleared before the submission can go: deleting the program out
+        # from under a game is exactly what the FK is there to stop.
+        self.cur.execute(
+            "UPDATE versus_records SET submission_b=NULL WHERE player_b=?", (bob,))
         self.cur.execute("DELETE FROM submissions WHERE user_id=?", (bob,))
 
         # An expired dispatch that the reclaim must return to the pool.
