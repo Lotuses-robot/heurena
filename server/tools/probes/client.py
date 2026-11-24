@@ -72,32 +72,32 @@ TRACK = "main"
 
 
 def submit(cookie, problem, code, track=TRACK):
-    return call("PUT", f"/api/problems/{problem}/tracks/{track}/submission",
+    return call("PUT", f"/api/problem/{problem}/tracks/{track}/submission",
                 body={"code": code}, cookie=cookie)
 
 
 def post_match(cookie, problem, track=TRACK):
-    return call("POST", f"/api/problems/{problem}/tracks/{track}/match",
+    return call("POST", f"/api/problem/{problem}/tracks/{track}/match",
                 body={}, cookie=cookie)
 
 
 def get_match(cookie, problem, track=TRACK):
-    return call("GET", f"/api/problems/{problem}/tracks/{track}/match",
+    return call("GET", f"/api/problem/{problem}/tracks/{track}/match",
                 cookie=cookie)
 
 
 def delete_match(cookie, problem, track=TRACK):
-    return call("DELETE", f"/api/problems/{problem}/tracks/{track}/match",
+    return call("DELETE", f"/api/problem/{problem}/tracks/{track}/match",
                 cookie=cookie)
 
 
 def ladder(problem, cookie=None, track=TRACK):
-    return call("GET", f"/api/problems/{problem}/tracks/{track}/ladder",
+    return call("GET", f"/api/problem/{problem}/tracks/{track}/ladder",
                 cookie=cookie)
 
 
 def games(cookie, problem, page=1, limit=20, track=None):
-    url = f"/api/problems/{problem}/games?page={page}&limit={limit}"
+    url = f"/api/problem/{problem}/games?page={page}&limit={limit}"
     if track is not None:
         url += f"&track={track}"
     return call("GET", url, cookie=cookie)

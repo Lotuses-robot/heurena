@@ -22,24 +22,24 @@
 | 前端静态文件 | `/`、`/assets/*`（不是 `/api/*`） |
 | 登录、注册 | `POST /api/auth/login`、`POST /api/auth/register` |
 | 我是谁 | `GET /api/auth/me`（未登录回 `{"user": null}`） |
-| 题目列表 | `GET /api/problems` |
-| 题面 | `GET /api/problems/{id}` |
-| 榜单 | `GET /api/problems/{id}/tracks/{track}/ladder`、`…/ladder/live` |
+| 题目列表 | `GET /api/problem` |
+| 题面 | `GET /api/problem/{id}` |
+| 榜单 | `GET /api/problem/{id}/tracks/{track}/ladder`、`…/ladder/live` |
 
 **未登录看不到**（401）：
 
 | 什么 | 端点 |
 |---|---|
-| 资源包 | `GET /api/problems/{id}/resources` |
-| 我的提交 | `GET` / `PUT /api/problems/{id}/tracks/{track}/submission` |
-| 对局记录 | `GET /api/problems/{id}/tracks/{track}/games`（一条赛道的，或 `?by=<用户名>` 只看某人的） |
-| 我的匹配 | `GET` / `POST` / `DELETE /api/problems/{id}/tracks/{track}/match` |
+| 资源包 | `GET /api/problem/{id}/resources` |
+| 我的提交 | `GET` / `PUT /api/problem/{id}/tracks/{track}/submission` |
+| 对局记录 | `GET /api/problem/{id}/tracks/{track}/games`（一条赛道的，或 `?by=<用户名>` 只看某人的） |
+| 我的匹配 | `GET` / `POST` / `DELETE /api/problem/{id}/tracks/{track}/match` |
 
 **为什么题面和榜单公开**：把链接发给社团结识的人时，他先能看看玩什么、谁在打。资源包不公开，因为它是给参与者用的（示范框架 + 交互测试）。
 
 **榜单公开意味着用户名公开。** 未登录的人能看到所有参与者叫什么。20 人的小圈子里这没问题，但要知道这是「公开信息」，不是「登录后才知道」。
 
-**对局记录要登录才能看**（L52）。`GET /api/problems/{id}/tracks/{track}/games` 返回**一条赛道的对局流**；带 `?by=<用户名>` 只保留那个人参与的。**未登录一律 401**，不管带不带 `by`。赛道在路径里而不是查询参数（L54）——一局属于一条赛道。题目页**不带任何对局数据**（L53）——要看自己的，就带 `by=<自己>&limit=10`。
+**对局记录要登录才能看**（L52）。`GET /api/problem/{id}/tracks/{track}/games` 返回**一条赛道的对局流**；带 `?by=<用户名>` 只保留那个人参与的。**未登录一律 401**，不管带不带 `by`。赛道在路径里而不是查询参数（L54）——一局属于一条赛道。题目页**不带任何对局数据**（L53）——要看自己的，就带 `by=<自己>&limit=10`。
 
 **前端要能渲染两种状态**。题目页在未登录时也必须能显示：题面、榜单；提交框、匹配按钮、对局记录区域显示「登录后可用」。
 
@@ -56,7 +56,7 @@
 | 前缀 | 谁调 | 认证 |
 |---|---|---|
 | `/api/auth/*` | 浏览器 | 无（登录/注册本身） |
-| `/api/problems/*` | 浏览器 | cookie |
+| `/api/problem/*` | 浏览器 | cookie |
 | `/api/sandbox/*` | 判题机 | `Authorization: Bearer <token>` |
 
 **两个域互不相通。** cookie 认证的请求碰不到 `/api/sandbox/*`；Bearer 认证的请求碰不到 `/api/*` 的其他部分。
@@ -93,7 +93,7 @@
 页码分页：
 
 ```
-GET /api/problems/{id}/tracks/{track}/games?page=2&limit=20
+GET /api/problem/{id}/tracks/{track}/games?page=2&limit=20
 ```
 
 响应：
@@ -125,7 +125,7 @@ HTTP/1.1 401 Unauthorized
 
 **`GET /api/auth/me` 是例外**：未登录时返回 `200` + `{"user": null}`，不报错。前端用它判断要不要显示登录页，避免把「首次探测」和「真的未登录」混为一谈。
 
-**`GET /api/problems/{id}` 和两个榜单接口也特殊**：未登录时正常返回数据，只是「我的」那部分字段为 `null`。见各端点说明。
+**`GET /api/problem/{id}` 和两个榜单接口也特殊**：未登录时正常返回数据，只是「我的」那部分字段为 `null`。见各端点说明。
 
 前端拦截器：除这两个例外，任何 401 → 跳登录页。
 
@@ -246,7 +246,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 ## 二、题目
 
-### GET `/api/problems`
+### GET `/api/problem`
 
 题目列表。
 
@@ -299,7 +299,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **不分页。** 题目数量是个位数。
 
-### GET `/api/problems/{id}`
+### GET `/api/problem/{id}`
 
 题目本身：题面、赛道声明、起止时间、状态。
 
@@ -337,10 +337,10 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 | 我要什么 | 去哪 |
 |---|---|
-| 我在某赛道的提交 | `GET /api/problems/{id}/tracks/{track}/submission` |
-| 我在某赛道的匹配 | `GET /api/problems/{id}/tracks/{track}/match` |
-| 我的最近对局 | `GET /api/problems/{id}/tracks/{track}/games?by=<我的用户名>&limit=10` |
-| 谁在榜上 | `GET /api/problems/{id}/tracks/{track}/ladder` |
+| 我在某赛道的提交 | `GET /api/problem/{id}/tracks/{track}/submission` |
+| 我在某赛道的匹配 | `GET /api/problem/{id}/tracks/{track}/match` |
+| 我的最近对局 | `GET /api/problem/{id}/tracks/{track}/games?by=<我的用户名>&limit=10` |
+| 谁在榜上 | `GET /api/problem/{id}/tracks/{track}/ladder` |
 
 第三个和旧的 `myGames` **形状不同**：feed 双方点名、`result` 是平台 verdict，所以「我的最近对局」要从 `playerA` / `playerB` 里认出自己。代价换来的是所有读者共用一种行形状。
 
@@ -352,7 +352,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **题目不存在时**回 404 + `problem_not_found`。
 
-### GET `/api/problems/{id}/resources`
+### GET `/api/problem/{id}/resources`
 
 资源包（B3a）：示范框架 + 交互测试。
 
@@ -371,7 +371,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **没有资源包时**返回 `200` + `{"files": []}`，不是 404。
 
-### GET `/api/problems/{id}/tracks/{track}/ladder`
+### GET `/api/problem/{id}/tracks/{track}/ladder`
 
 一条赛道的榜单。
 
@@ -428,7 +428,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **榜单公开意味着用户名公开。** 未登录的人能看到所有参与者叫什么。这是有意的（招新时能看天梯），但要知道它的性质。
 
-### GET `/api/problems/{id}/tracks/{track}/ladder/live`
+### GET `/api/problem/{id}/tracks/{track}/ladder/live`
 
 一条赛道的榜单的实时版本。
 
@@ -440,7 +440,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **不分页。** 池子最多 20 人（U1）。
 
-### GET `/api/problems/{id}/tracks/{track}/games`
+### GET `/api/problem/{id}/tracks/{track}/games`
 
 一条赛道的对局记录（L17）。
 
@@ -494,7 +494,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **记录里没有颜色。** 平台不知道这一局谁执黑——那是 Judge 用这一局的种子决定的（见 `docs/server-数据模型.md` §4.2）。
 
-### GET `/api/problems/{id}/stats`
+### GET `/api/problem/{id}/stats`
 
 **公开** · 已结束对局的统计。
 
@@ -532,7 +532,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **成本。** 两个直方图都走索引生成列（`versus_records_verdict`、`versus_records_reason`），查询耗时与对局数无关。
 
-### GET `/api/problems/{id}/record/{recordId}`
+### GET `/api/problem/{id}/record/{recordId}`
 
 一局已结束的对局：平台的身份字段 + 题包自己打包的 `data`。
 
@@ -571,7 +571,7 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **没有 `data` 的对局**（老题包跑的，或评测失败）只有身份字段，没有可渲染的内容。
 
-### GET `/api/problems/{id}/view.js`
+### GET `/api/problem/{id}/view.js`
 
 题包自己的渲染器，一个 JavaScript 模块。
 
@@ -582,9 +582,9 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 **前端怎么用：**
 
 ```js
-const view = await import(`/api/problems/${id}/view.js`);
+const view = await import(`/api/problem/${id}/view.js`);
 const game = await fetch(
-  `/api/problems/${id}/tracks/${track}/games/${recordId}`
+  `/api/problem/${id}/tracks/${track}/games/${recordId}`
 ).then(r => r.json());
 
 container.append(view.render(game.data, {
@@ -603,7 +603,7 @@ container.append(view.render(game.data, {
 
 **本节全部端点要求登录。** 未登录一律 401 `unauthenticated`。
 
-### GET `/api/problems/{id}/tracks/{track}/submission`
+### GET `/api/problem/{id}/tracks/{track}/submission`
 
 我当前的出战代码，用于编辑框回填。
 
@@ -629,7 +629,7 @@ container.append(view.render(game.data, {
 
 前端据此显示空编辑器。
 
-### PUT `/api/problems/{id}/tracks/{track}/submission`
+### PUT `/api/problem/{id}/tracks/{track}/submission`
 
 提交或替换出战代码。
 
@@ -686,7 +686,7 @@ ON CONFLICT (user_id, problem_id, track) DO NOTHING;
 
 **提交即上架**（L3）：新行直接是 `is_active=1`，这条赛道上旧的行改成 `is_active=0`。**提交同时解冻**（L22）：如果之前的提交被冻结了，新提交不带 `frozen_at`，于是自动恢复参与。提交 AI 赛道不会动人类赛道的行，也不会解冻它。
 
-### GET `/api/problems/{id}/tracks/{track}/match`
+### GET `/api/problem/{id}/tracks/{track}/match`
 
 我的匹配状态。
 
@@ -721,7 +721,7 @@ ON CONFLICT (user_id, problem_id, track) DO NOTHING;
 
 **不返回「当前第几局」**（已定）。用户看不到对局过程（L17a），这个状态只能告诉他要等。
 
-### POST `/api/problems/{id}/tracks/{track}/match`
+### POST `/api/problem/{id}/tracks/{track}/match`
 
 发起匹配。
 
@@ -761,7 +761,7 @@ ON CONFLICT (user_id, problem_id, track) DO NOTHING;
 
 **`match_already_active` 按赛道算**（L48）：一个人可以同时有 AI 赛道和人类赛道各一个进行中的 match，但同一条赛道上只能有一个。
 
-### DELETE `/api/problems/{id}/tracks/{track}/match`
+### DELETE `/api/problem/{id}/tracks/{track}/match`
 
 取消匹配。
 
@@ -890,7 +890,7 @@ v1 有意不做这三件事。它们不是待办，是**接受的代价**。
 
 | # | 问题 | 什么时候需要 |
 |---|---|---|
-| 1 | `GET /api/problems/{id}` 是否要包含「这题有多少人在打」之类的统计 | 页面设计时 |
+| 1 | `GET /api/problem/{id}` 是否要包含「这题有多少人在打」之类的统计 | 页面设计时 |
 | 2 | 题目结束快照生成后，是否需要通知前端（现在只能靠刷新） | 第一次结束时 |
 | 3 | 是否要一个「我的所有对局」的跨题目视图 | 题目多了以后 |
 | 4 | 登录态的滑动续期是每次请求都写库，还是每 N 分钟一次 | 实现时（现在每次写，20 个用户无所谓） |

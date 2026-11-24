@@ -82,40 +82,40 @@ def main() -> int:
     expect("and does not say why",
            payload["error"]["code"], "invalid_credentials")
 
-    status, _, _ = call("GET", "/api/problems/gomoku/games")
+    status, _, _ = call("GET", "/api/problem/gomoku/games")
     expect("games without a cookie is 401", status, 401)
 
     print("edge: content type")
     status, _, cookie = register("carol")
     expect("carol registers", status, 201)
     status, _, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": "x"},
+        "PUT", "/api/problem/gomoku/tracks/main/submission", body={"code": "x"},
         cookie=cookie, ctype="text/plain",
     )
     expect("a non-JSON write is 415", status, 415)
 
     print("edge: submissions")
     status, payload, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": ""}, cookie=cookie
+        "PUT", "/api/problem/gomoku/tracks/main/submission", body={"code": ""}, cookie=cookie
     )
     expect("empty code is 400", status, 400)
     expect("with code_empty", payload["error"]["code"], "code_empty")
 
     big = "x" * (256 * 1024 + 1)
     status, payload, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": big}, cookie=cookie
+        "PUT", "/api/problem/gomoku/tracks/main/submission", body={"code": big}, cookie=cookie
     )
     expect("oversized code is 400", status, 400)
     expect("with code_too_large", payload["error"]["code"], "code_too_large")
 
     status, payload, _ = call(
-        "GET", "/api/problems/gomoku/tracks/main/submission", cookie=cookie
+        "GET", "/api/problem/gomoku/tracks/main/submission", cookie=cookie
     )
     expect("no submission yet is 404", status, 404)
 
     print("edge: matching without code")
     status, payload, _ = call(
-        "POST", "/api/problems/gomoku/tracks/main/match", body={}, cookie=cookie
+        "POST", "/api/problem/gomoku/tracks/main/match", body={}, cookie=cookie
     )
     expect("matching without code is 409", status, 409)
     expect("with no_submission", payload["error"]["code"], "no_submission")
@@ -126,26 +126,26 @@ def main() -> int:
     # she would be promoted on the spot -- alice and bob have both submitted,
     # and a match with an opponent does not queue.
     code = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
-    call("PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": code}, cookie=cookie)
+    call("PUT", "/api/problem/gomoku/tracks/main/submission", body={"code": code}, cookie=cookie)
     status, payload, _ = call(
-        "POST", "/api/problems/gomoku/tracks/main/match", body={}, cookie=cookie
+        "POST", "/api/problem/gomoku/tracks/main/match", body={}, cookie=cookie
     )
     expect("carol matches on gomoku", status, 201)
     expect("and starts at once, because opponents exist",
            payload["match"]["status"], "running")
 
     status, payload, _ = call(
-        "POST", "/api/problems/gomoku/tracks/main/match", body={}, cookie=cookie
+        "POST", "/api/problem/gomoku/tracks/main/match", body={}, cookie=cookie
     )
     expect("a second match is refused", status, 409)
     expect("with match_already_active", payload["error"]["code"], "match_already_active")
 
     status, _, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": code}, cookie=cookie
+        "PUT", "/api/problem/gomoku/tracks/main/submission", body={"code": code}, cookie=cookie
     )
     expect("submitting while running is refused", status, 409)
 
-    status, payload, _ = call("DELETE", "/api/problems/gomoku/tracks/main/match", cookie=cookie)
+    status, payload, _ = call("DELETE", "/api/problem/gomoku/tracks/main/match", cookie=cookie)
     expect("a running match cannot be cancelled", status, 409)
     expect("with match_running", payload["error"]["code"], "match_running")
 
@@ -153,18 +153,18 @@ def main() -> int:
     # waiting. `queued` is covered at the unit level (test_advance_events);
     # what this loop is for is the HTTP surface, which the next two lines
     # exercise on the running match: 404 once there is nothing active.
-    status, _, _ = call("DELETE", "/api/problems/gomoku/tracks/main/match", cookie=cookie)
+    status, _, _ = call("DELETE", "/api/problem/gomoku/tracks/main/match", cookie=cookie)
     expect("cancel is still 409 the second time", status, 409)
 
     print("edge: problems that do not exist")
     for path in (
-        "/api/problems/nope",
-        "/api/problems/nope/ladder",
-        "/api/problems/nope/games",
+        "/api/problem/nope",
+        "/api/problem/nope/ladder",
+        "/api/problem/nope/games",
     ):
         status, payload, _ = call("GET", path, cookie=cookie)
         expect(f"{path} is 404", status, 404)
-    status, _, _ = call("GET", "/api/problems/nope", cookie=cookie)
+    status, _, _ = call("GET", "/api/problem/nope", cookie=cookie)
     expect("problem page for a missing problem is 404", status, 404)
 
     print("edge: sandbox")
@@ -185,16 +185,16 @@ def main() -> int:
     # not possible, so this checks the observable half: a started problem is
     # playable, which the earlier cases already showed. The lock itself is
     # covered by tests/test_review_fixes.py at the unit level.
-    status, payload, _ = call("GET", "/api/problems/gomoku", cookie=cookie)
+    status, payload, _ = call("GET", "/api/problem/gomoku", cookie=cookie)
     expect("a started problem reports ongoing", payload["status"], "ongoing")
 
     print("edge: pagination")
     status, payload, _ = call(
-        "GET", "/api/problems/gomoku/games?page=0", cookie=cookie
+        "GET", "/api/problem/gomoku/games?page=0", cookie=cookie
     )
     expect("page 0 is 400", status, 400)
     status, payload, _ = call(
-        "GET", "/api/problems/gomoku/games?limit=1000", cookie=cookie
+        "GET", "/api/problem/gomoku/games?limit=1000", cookie=cookie
     )
     expect("an absurd limit is 400", status, 400)
 
