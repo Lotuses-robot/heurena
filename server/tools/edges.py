@@ -89,27 +89,27 @@ def main() -> int:
     status, _, cookie = register("carol")
     expect("carol registers", status, 201)
     status, _, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": "x"},
+        "PUT", "/api/problems/gomoku/tracks/main/mysubmission", body={"code": "x"},
         cookie=cookie, ctype="text/plain",
     )
     expect("a non-JSON write is 415", status, 415)
 
     print("edge: submissions")
     status, payload, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": ""}, cookie=cookie
+        "PUT", "/api/problems/gomoku/tracks/main/mysubmission", body={"code": ""}, cookie=cookie
     )
     expect("empty code is 400", status, 400)
     expect("with code_empty", payload["error"]["code"], "code_empty")
 
     big = "x" * (256 * 1024 + 1)
     status, payload, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": big}, cookie=cookie
+        "PUT", "/api/problems/gomoku/tracks/main/mysubmission", body={"code": big}, cookie=cookie
     )
     expect("oversized code is 400", status, 400)
     expect("with code_too_large", payload["error"]["code"], "code_too_large")
 
     status, payload, _ = call(
-        "GET", "/api/problems/gomoku/tracks/main/submission", cookie=cookie
+        "GET", "/api/problems/gomoku/tracks/main/mysubmission", cookie=cookie
     )
     expect("no submission yet is 404", status, 404)
 
@@ -126,7 +126,7 @@ def main() -> int:
     # she would be promoted on the spot -- alice and bob have both submitted,
     # and a match with an opponent does not queue.
     code = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
-    call("PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": code}, cookie=cookie)
+    call("PUT", "/api/problems/gomoku/tracks/main/mysubmission", body={"code": code}, cookie=cookie)
     status, payload, _ = call(
         "POST", "/api/problems/gomoku/tracks/main/match", body={}, cookie=cookie
     )
@@ -141,7 +141,7 @@ def main() -> int:
     expect("with match_already_active", payload["error"]["code"], "match_already_active")
 
     status, _, _ = call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", body={"code": code}, cookie=cookie
+        "PUT", "/api/problems/gomoku/tracks/main/mysubmission", body={"code": code}, cookie=cookie
     )
     expect("submitting while running is refused", status, 409)
 

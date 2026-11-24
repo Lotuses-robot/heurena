@@ -178,7 +178,7 @@ def main() -> int:
     print("4. submit code")
     code_a = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
     _, sub = admin.call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", {"code": code_a}, expect=200
+        "PUT", "/api/problems/gomoku/tracks/main/mysubmission", {"code": code_a}, expect=200
     )
     check("alice has a submission", sub["id"] > 0)
     check("the response carries a size", sub.get("sizeBytes", 0) > 0, str(sub.keys()))
@@ -191,7 +191,7 @@ def main() -> int:
           "code" not in (mine or {}), str(mine))
     check("but does show that I submitted", mine["id"] == sub["id"])
     _, sub_b = bob_client.call(
-        "PUT", "/api/problems/gomoku/tracks/main/submission", {"code": code_a}, expect=200
+        "PUT", "/api/problems/gomoku/tracks/main/mysubmission", {"code": code_a}, expect=200
     )
     check("bob has a submission", sub_b["id"] > 0)
 

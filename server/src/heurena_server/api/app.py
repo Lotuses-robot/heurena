@@ -317,7 +317,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     # ── versus: submissions and matches ──────────────────────────────────────
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/submission")
+    @app.get("/api/problems/{problem_id}/tracks/{track}/mysubmission")
     async def get_submission(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         with db.transaction(app.state.conn) as cur:
@@ -334,7 +334,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         versus_advance.push_queue(
             cur, now=now, gate=cfg.max_running_per_problem)
 
-    @app.put("/api/problems/{problem_id}/tracks/{track}/submission")
+    @app.put("/api/problems/{problem_id}/tracks/{track}/mysubmission")
     async def put_submission(problem_id: str, track: str, request: Request):
         require_json(request)
         user_id = require_user(request)

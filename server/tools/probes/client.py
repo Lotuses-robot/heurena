@@ -72,7 +72,7 @@ TRACK = "main"
 
 
 def submit(cookie, problem, code, track=TRACK):
-    return call("PUT", f"/api/problems/{problem}/tracks/{track}/submission",
+    return call("PUT", f"/api/problems/{problem}/tracks/{track}/mysubmission",
                 body={"code": code}, cookie=cookie)
 
 

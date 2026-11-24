@@ -130,7 +130,7 @@ class TestTheProblemPayload(TrackRouteCase):
     def test_the_removed_fields_are_gone(self):
         """`myTracks`/`myGames` each have their own endpoint now (L53)."""
         body = self.client().get("/api/problems/gomoku").json()
-        for field in ("myTracks", "myGames", "mySubmission", "myMatch"):
+        for field in ("myTracks", "myGames", "mysubmission", "myMatch"):
             self.assertNotIn(field, body)
 
     def test_the_problem_declares_its_kind(self):
@@ -151,7 +151,7 @@ class TestTheProblemPayload(TrackRouteCase):
 class TestSubmissions(TrackRouteCase):
     def put(self, track, code="code"):
         return self.client().put(
-            f"/api/problems/gomoku/tracks/{track}/submission",
+            f"/api/problems/gomoku/tracks/{track}/mysubmission",
             json={"code": code})
 
     def test_each_track_accepts_and_identifies_its_own_code(self):
@@ -159,9 +159,9 @@ class TestSubmissions(TrackRouteCase):
         self.assertEqual(self.put("ai", "ai code").status_code, 200)
         self.assertEqual(self.put("human", "human code").status_code, 200)
         ai = self.client().get(
-            "/api/problems/gomoku/tracks/ai/submission").json()
+            "/api/problems/gomoku/tracks/ai/mysubmission").json()
         human = self.client().get(
-            "/api/problems/gomoku/tracks/human/submission").json()
+            "/api/problems/gomoku/tracks/human/mysubmission").json()
         self.assertNotIn("code", ai, "the source is not handed back")
         # Different programs, different digests.
         self.assertNotEqual(ai["codeHash"], human["codeHash"])
@@ -176,7 +176,7 @@ class TestSubmissions(TrackRouteCase):
         """
         self.put("ai", "print('secret algorithm')")
         body = self.client().get(
-            "/api/problems/gomoku/tracks/ai/submission").json()
+            "/api/problems/gomoku/tracks/ai/mysubmission").json()
         self.assertNotIn("code", body)
         self.assertNotIn("secret algorithm", json.dumps(body))
         self.assertEqual(set(body), {"id", "codeHash", "submittedAt",
@@ -196,7 +196,7 @@ class TestSubmissions(TrackRouteCase):
     def test_submission_before_another_tracks_submission_is_404(self):
         self.put("ai")
         response = self.client().get(
-            "/api/problems/gomoku/tracks/human/submission")
+            "/api/problems/gomoku/tracks/human/mysubmission")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"], "no_submission")
 
@@ -206,7 +206,7 @@ class TestMatching(TrackRouteCase):
         super().setUp()
         for track in ("ai", "human"):
             self.client().put(
-                f"/api/problems/gomoku/tracks/{track}/submission",
+                f"/api/problems/gomoku/tracks/{track}/mysubmission",
                 json={"code": "code"})
 
     def test_two_tracks_can_both_queue(self):
@@ -374,7 +374,7 @@ class TestPlayerHistory(TrackRouteCase):
 
     def submit(self, code="print(1)"):
         return self.client().put(
-            "/api/problems/gomoku/tracks/ai/submission",
+            "/api/problems/gomoku/tracks/ai/mysubmission",
             json={"code": code}).json()
 
     def test_the_timeline_has_both_event_types(self):
@@ -418,7 +418,7 @@ class TestSubmissionStats(TrackRouteCase):
 
     def submit(self, code="print(1)"):
         return self.client().put(
-            "/api/problems/gomoku/tracks/ai/submission",
+            "/api/problems/gomoku/tracks/ai/mysubmission",
             json={"code": code}).json()
 
     def test_a_fresh_submission_reports_zeros(self):

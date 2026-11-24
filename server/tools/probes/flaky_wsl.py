@@ -104,7 +104,7 @@ def main():
         for index in range(ROUNDS):
             try:
                 status, payload = call(
-                    "PUT", "/api/problems/gomoku/tracks/main/submission",
+                    "PUT", "/api/problems/gomoku/tracks/main/mysubmission",
                     body={"code": "x"}, cookie=cookie, ctype="text/plain")
                 if status != 415:
                     failures.append((index, f"status {status}"))

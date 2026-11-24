@@ -119,7 +119,7 @@ def main():
 
         print("415, request body present (the failing case):")
         trial("PUT submission, text/plain, body {\"code\":\"x\"}",
-              method="PUT", path="/api/problems/gomoku/tracks/main/submission",
+              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
               body={"code": "x"}, cookie=cookie, ctype="text/plain")
 
         print("415, no request body at all:")
@@ -129,17 +129,17 @@ def main():
 
         print("415, a much larger body:")
         trial("PUT submission, text/plain, 200 KB body",
-              method="PUT", path="/api/problems/gomoku/tracks/main/submission",
+              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
               body={"code": "x" * 200_000}, cookie=cookie, ctype="text/plain")
 
         print("400 from inside the handler (body was read first):")
         trial("PUT submission, JSON, empty code",
-              method="PUT", path="/api/problems/gomoku/tracks/main/submission",
+              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
               body={"code": ""}, cookie=cookie, ctype="application/json")
 
         print("401 from a dependency (no body read either):")
         trial("PUT submission, JSON, no cookie",
-              method="PUT", path="/api/problems/gomoku/tracks/main/submission",
+              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
               body={"code": "x"}, cookie=None, ctype="application/json")
 
         print("200, the happy path:")

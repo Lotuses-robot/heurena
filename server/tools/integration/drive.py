@@ -100,7 +100,7 @@ def main() -> int:
     demo = open(os.path.join(ROOT, "problems", "gomoku", "demo.py"),
                 encoding="utf-8").read()
     for name, cookie in players.items():
-        status, _, _ = call(args.base, "PUT", "/api/problems/gomoku/tracks/ai/submission",
+        status, _, _ = call(args.base, "PUT", "/api/problems/gomoku/tracks/ai/mysubmission",
                             {"code": demo}, cookie)
         print(f"{name}: submit {status}")
 
