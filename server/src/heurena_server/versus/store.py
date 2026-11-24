@@ -441,41 +441,102 @@ _STATS_FROM_RECORDS = """
 """
 
 
+#: The four outcomes every stats response carries, always all four.
+#:
+#: **`outcomes` always has the same keys**, whether or not `by` was given --
+#: a client renders one shape. What changes is the point of view:
+#:
+#:   no `by`    side a's record. "win" is a game side a won, "loss" one it
+#:              lost. Side a is the match owner (L32), so this is a real
+#:              question -- it is not "the platform won".
+#:   with `by`  that player's record, whichever side they were on.
+#:
+#: `no-contest` is what the opponent of a violator gets: the game happened,
+#: it counted for nothing, and calling it a loss would blame someone the
+#: platform did not blame.
+OUTCOMES = ("win", "loss", "draw", "no-contest")
+
+
+def _outcome_sql(player_id: int | None) -> tuple[str, list]:
+    """`SELECT <outcome>, COUNT(*) ... GROUP BY 1`, from one point of view.
+
+    Without a player, "win" and "loss" have no owner -- so the question
+    becomes the one a spectator asks: how many games ended in a win for the
+    side that won, how many were drawn, how many were voided. Wrapped in a
+    CASE that maps the verdict onto the four outcome names, so a client
+    renders one set of keys whether or not it passed `by`.
+    """
+    if player_id is None:
+        # Point of view: side a. A game is "won" if a won and "lost" if a
+        # lost, which is the same question the ladder asks about a player --
+        # just with the side fixed instead of supplied.
+        return (
+            "CASE v.verdict"
+            "  WHEN 'a_win' THEN 'win' WHEN 'b_win' THEN 'loss'"
+            "  WHEN 'draw' THEN 'draw' ELSE 'no-contest' END",
+            [],
+        )
+    # The player's own view: a win on their side is a win, the same verdict
+    # on the other side is a loss.
+    return (
+        "CASE"
+        "  WHEN v.verdict IN ('a_violation','b_violation') THEN 'no-contest'"
+        "  WHEN v.verdict = 'draw' THEN 'draw'"
+        "  WHEN v.verdict = 'a_win' THEN"
+        "    CASE WHEN v.player_a = ? THEN 'win' ELSE 'loss' END"
+        "  WHEN v.verdict = 'b_win' THEN"
+        "    CASE WHEN v.player_b = ? THEN 'win' ELSE 'loss' END"
+        "  ELSE 'no-contest' END",
+        [player_id, player_id],
+    )
+
+
 def stats(cur, *, problem_id: str, track: str | None,
           player_id: int | None) -> dict:
-    """Counts over finished games.
+    """Counts over finished games, from one point of view.
 
-    Two histograms and a few sums, each one indexed GROUP BY. Nothing here
-    scales with the number of games beyond the index scan.
+    Three things, each one indexed GROUP BY:
 
-    `verdicts` always carries all five contract values, zero included: a
-    client drawing a bar chart should not have to know which keys exist.
+        outcomes  how games ended -- one set of keys either way
+        reasons   why, in the pack's own words
+        tags      per-player label counts
 
-    `reasons` is a list, not a map: the values are a pack's vocabulary and
-    the client should render whatever arrives. Sorted by count, ties by name,
-    so two identical requests return the same order.
+    **`outcomes` changes meaning with `by`, and that is the point.** Without
+    it, "win" means *a game that had a winning side*; with it, "win" means
+    *this player won*. Asking a personal question and getting a/b-side
+    numbers was the confusion that made the old shape hard to read.
 
-    `noVerdict` counts games whose evaluation failed before a judge answered.
-    They are in `total` but in neither histogram -- a fact about the platform,
-    not about a player.
+    `total` is every finished game, `noVerdict` the ones whose evaluation
+    failed before a judge answered. Those are in the total and in none of the
+    outcomes -- a fact about the platform, not about a player.
     """
     where, params = _stats_where(problem_id, track, player_id)
 
+    outcome_expr, outcome_params = _outcome_sql(player_id)
+    # **GROUP BY the expression, not the alias.** `versus_records` has a
+    # column called `outcome` (the judge's JSON), so `GROUP BY outcome` binds
+    # to that column and groups by raw JSON -- one group per game. The alias
+    # is for the result set only.
+    # The expression appears twice (SELECT and GROUP BY) and each copy may
+    # carry its own `?`, so the parameter list repeats it in the same order.
     cur.execute(
-        f"SELECT v.verdict, COUNT(*) {_STATS_FROM} WHERE {where}"
-        f" AND v.verdict IS NOT NULL GROUP BY v.verdict",
-        params,
+        f"SELECT {outcome_expr} AS outcome_name, COUNT(*) {_STATS_FROM}"
+        f" WHERE {where} AND v.verdict IS NOT NULL"
+        f" GROUP BY {outcome_expr}",
+        outcome_params + params + outcome_params,
     )
     counted = dict(cur.fetchall())
-    verdicts = {value: counted.get(value, 0) for value in outcomes.RESULTS}
+    outcomes_map = {name: counted.get(name, 0) for name in OUTCOMES}
 
     cur.execute(
         f"SELECT v.reason, COUNT(*) {_STATS_FROM} WHERE {where}"
         f" AND v.reason IS NOT NULL GROUP BY v.reason",
         params,
     )
-    reasons = [{"reason": r, "count": n}
-               for r, n in sorted(cur.fetchall(), key=lambda x: (-x[1], x[0]))]
+    # A map, like `outcomes` and `tags`: one shape for every histogram a
+    # client renders. Sorted by count on the way out would be lost in a JSON
+    # object anyway, so ordering is the client's business.
+    reasons = dict(cur.fetchall())
 
     nv_where, nv_params = _stats_where(problem_id, track, player_id,
                                        records=True)
@@ -485,24 +546,21 @@ def stats(cur, *, problem_id: str, track: str | None,
         nv_params,
     ).fetchone()[0]
 
-    games = sum(verdicts.values())
-    decided = verdicts["a_win"] + verdicts["b_win"]
-    return {
-        "total": games + no_verdict,
-        "games": games,
+    counted_games = sum(outcomes_map.values())
+    result = {
+        "total": counted_games + no_verdict,
         "noVerdict": no_verdict,
-        "verdicts": verdicts,
-        # Excludes draws and voids: neither says anything about either
-        # player's strength, and counting them as half a win would invent a
-        # number the platform never recorded.
-        "decided": decided,
-        "draws": verdicts["draw"],
-        "voids": verdicts["a_violation"] + verdicts["b_violation"],
-        "aWinRate": (verdicts["a_win"] / decided) if decided else None,
+        "outcomes": outcomes_map,
         "reasons": reasons,
         "tags": _tags(cur, problem_id=problem_id, track=track,
                       player_id=player_id),
     }
+    decided = outcomes_map["win"] + outcomes_map["loss"]
+    # Draws and no-contests are excluded from the denominator: neither says
+    # anything about the strength of the side being measured, and counting
+    # one as half a win would invent a number the platform never recorded.
+    result["winRate"] = (outcomes_map["win"] / decided) if decided else None
+    return result
 
 
 def _tags(cur, *, problem_id: str, track: str | None,
@@ -525,9 +583,9 @@ def _tags(cur, *, problem_id: str, track: str | None,
         where.append("user_id = ?")
         params.append(player_id)
     cur.execute(
-        f"SELECT tag, SUM(count) AS n FROM player_tags"
+        f"SELECT tag, SUM(count) FROM player_tags"
         f" WHERE {' AND '.join(where)}"
-        f" GROUP BY tag ORDER BY n DESC, tag",
+        f" GROUP BY tag",
         params,
     )
-    return [{"tag": tag, "count": n} for tag, n in cur.fetchall()]
+    return dict(cur.fetchall())

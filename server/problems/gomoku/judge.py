@@ -209,20 +209,19 @@ _RESULT_WORD = {
 def _tags(result, black):
     """`(aTags, bTags)` for one finished game.
 
-    Two phrases per side: the colour it played and how it ended. `aTags`
-    always describes side a, whatever that side happened to be -- the
+    **One compound phrase per side**: `"black win"`, `"white lose"`. The whole
+    fact in one string, which is what the platform counts and what a reader
+    sees without combining anything (L61).
+
+    `aTags` always describes side a, whatever that side happened to be -- the
     platform credits each list to the player on that side, so a reversed
     orientation would credit the wrong person.
-
-    The pair is written as two independent phrases rather than one compound
-    (`"black"`, `"win"`) because the platform lists and counts them
-    separately; a reader wanting "black wins" filters on both.
     """
     # `black` is the side that had black stones; the other side had white.
     a_colour = "black" if black == "a" else "white"
     b_colour = "white" if black == "a" else "black"
     a_word, b_word = _RESULT_WORD.get(result, ("unknown", "unknown"))
-    return [a_colour, a_word], [b_colour, b_word]
+    return [f"{a_colour} {a_word}"], [f"{b_colour} {b_word}"]
 
 
 def play(handles, black, seed):
