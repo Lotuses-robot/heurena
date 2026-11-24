@@ -211,7 +211,7 @@ answers `401`.
 | `GET …/tracks/{track}/games` | 登录 | 对局流，最多 100/页（L52/L54） |
 | `GET …/tracks/{track}/history?by=<name>` | 登录 | **某人**的完整时间线，不分页（L64） |
 | `GET …/stats` | — | 整题/整赛道/某人的计数（L60） |
-| `GET …/stats?submission=<id>` | — | **单份提交**的完整统计（L64） |
+| `GET …/submissions/{submissionId}` | — | **一份提交**：身份 + 完整战绩（L64）；裸 `/submissions` 不存在 |
 | **提交与匹配** |||
 | `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码（GET 只给元数据 + `codeHash`，不给源码）|
 | `GET/POST/DELETE …/tracks/{track}/match` | 登录 | 我的匹配 |

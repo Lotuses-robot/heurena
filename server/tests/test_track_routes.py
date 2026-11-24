@@ -424,8 +424,7 @@ class TestSubmissionStats(TrackRouteCase):
     def test_a_fresh_submission_reports_zeros(self):
         created = self.submit()
         body = self.client().get(
-            "/api/problems/gomoku/stats",
-            params={"submission": created["id"]}).json()
+            f"/api/problems/gomoku/submissions/{created['id']}").json()
         self.assertEqual(body["submissionId"], created["id"])
         self.assertEqual(body["games"], 0)
         self.assertEqual(body["outcomes"],
@@ -437,19 +436,18 @@ class TestSubmissionStats(TrackRouteCase):
         self.assertEqual(len(body["codeHash"]), 64)
 
     def test_an_unknown_submission_is_404(self):
-        response = self.client().get("/api/problems/gomoku/stats",
-                                     params={"submission": 99999})
+        response = self.client().get(
+            "/api/problems/gomoku/submissions/99999")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"],
                          "submission_not_found")
 
-    def test_it_cannot_be_combined_with_track_or_by(self):
+    def test_a_submission_on_another_problem_is_404(self):
+        """The id space is shared; the problem in the path is the scope."""
         created = self.submit()
-        for params in ({"submission": created["id"], "track": "ai"},
-                       {"submission": created["id"], "by": "alice"}):
-            response = self.client().get("/api/problems/gomoku/stats",
-                                         params=params)
-            self.assertEqual(response.status_code, 400, str(params))
+        response = self.client().get(
+            f"/api/problems/gomoku-reverse/submissions/{created['id']}")
+        self.assertEqual(response.status_code, 404)
 
     def test_the_plain_call_is_unchanged(self):
         """The problem-wide aggregate is still there."""
@@ -457,3 +455,24 @@ class TestSubmissionStats(TrackRouteCase):
         self.assertIn("outcomes", body)
         self.assertIn("reasons", body)
         self.assertNotIn("submissionId", body)
+
+
+class TestBareSubmissionPath(unittest.TestCase):
+    """There is no submission listing, and the path says so."""
+
+    def test_the_bare_collection_is_404(self):
+        """`/submissions` without an id names no resource.
+
+        A listing would either publish every program or return an empty list
+        that looks like "nobody submitted". Neither is true, so the route
+        does not exist.
+        """
+        from test_track_routes import TrackRouteCase
+        # Reuse the fixture through a throwaway subclass.
+        case = type("_T", (TrackRouteCase,), {})("runTest")
+        case.setUp()
+        try:
+            response = case.client().get("/api/problems/gomoku/submissions")
+        finally:
+            case.tearDown()
+        self.assertEqual(response.status_code, 404)

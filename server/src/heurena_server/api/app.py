@@ -450,30 +450,32 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     @app.get("/api/problems/{problem_id}/stats")
     async def problem_stats(problem_id: str, track: str | None = None,
-                            by: str | None = None,
-                            submission: int | None = None):
-        """Counts: over a problem, a track, a player -- or one program.
-
-        **`submission=<id>` is the odd one out, and the useful one.** The
-        other three answer "how are these games going"; it answers "how did
-        this program do", which is the question that tells you whether a
-        rewrite helped (L64). It reports its own `outcomes`, `tags` and
-        first/last game time; `track` and `by` do not apply to it.
+                            by: str | None = None):
+        """Counts over finished games: the whole problem, one track, or one
+        player's share of it.
 
         Not login-gated: the numbers summarise the same games the ladder
         shows, and the ladder is public.
         """
-        if submission is not None and (track is not None or by is not None):
-            raise errors.ApiError(
-                400, "bad_request",
-                "submission cannot be combined with track or by")
         with db.transaction(app.state.conn) as cur:
-            if submission is not None:
-                return versus_api.submission_stats(
-                    cur, problem_id=problem_id, submission_id=submission)
             return versus_api.stats(
                 cur, problem_id=problem_id, track=track, by=by
             )
+
+    @app.get("/api/problems/{problem_id}/submissions/{submission_id}")
+    async def submission_detail(problem_id: str, submission_id: int):
+        """One program: its identity and its complete record (L64).
+
+        The path *is* the resource. `/submissions` without an id is not a
+        listing endpoint -- there is no such listing, because a submission is
+        reached by its id or through a player's history, and a bare
+        collection would either leak everyone's programs or return nothing
+        useful. FastAPI answers 404 for the bare path; that is the intended
+        answer, not a gap.
+        """
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.submission_stats(
+                cur, problem_id=problem_id, submission_id=submission_id)
 
     @app.get("/api/problems/{problem_id}/record/{record_id}")
     async def game_detail(problem_id: str, record_id: int, request: Request):
