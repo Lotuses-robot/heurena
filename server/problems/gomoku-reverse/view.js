@@ -78,8 +78,14 @@ function ensureStyle(doc) {
  * computed -- using it avoids replaying 200 moves to draw a board nobody is
  * scrubbing through.
  */
+/** The board's own cell values are "b" / "w"; the CSS classes are
+ * "black" / "white". Translating here keeps the two vocabularies in one
+ * place -- the replay path below already speaks in colours, and the final
+ * position must speak the same language or only one of them draws. */
+const CELL_COLOUR = { b: "black", w: "white" };
+
 function stoneAt(board, moves, upto, r, c) {
-  if (upto === null) return board[r][c] || "";
+  if (upto === null) return CELL_COLOUR[board[r][c]] || "";
   // Replay: walk the first `upto` plies and take the last one at this point.
   // `findIndex` only finds the first placement, and a point can only be
   // played once, so the index *is* the ply number.
