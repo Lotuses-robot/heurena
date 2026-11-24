@@ -221,7 +221,7 @@ answers `401`.
 | `GET /api/sandbox/work` | token | 长轮询取任务 |
 | `POST /api/sandbox/result` | token | 交结果 |
 
-**榜单行**：`rank` / `username` / `rating` / 全部历史的 `wins`·`losses`·`draws` / `current`（当前提交的 `submissionId`·`codeHash`·战绩）/ `forfeits`·`matchesPlayed`·`lastGameAt`·`lastSubmitAt`。**没有 `winRate`**——前端自己算。
+**榜单行**：`rank` / `username` / `rating` / 全部历史的 `wins`·`losses`·`draws` / `current`（当前提交的 `submissionId`·`codeHash`·战绩）/ `forfeits`·`matchesPlayed`·`lastGameAt`·`lastSubmitAt`。**没有 `winRate` / `drawRate`**：后端只给计数，比例是前端按自己的分母算的（L64）。
 
 **凡返回 submission 的地方都带 `codeHash`**（完整 sha256）：榜单 `current`、时间线的提交事件和对局事件、对局流（`codeHashA`/`codeHashB`）、单局详情。
 

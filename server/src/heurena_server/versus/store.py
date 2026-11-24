@@ -256,9 +256,11 @@ def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
 
     `gamesPlayed` is summed here rather than stored: it is the three counted
     results and nothing else, so a voided game is in none of them (L24) and the
-    total is exactly "games that counted". `winRate` is `null` rather than 0
-    when no game counted, so a player with only voided games is not shown as a
-    loser.
+    total is exactly "games that counted".
+
+    **No derived rates.** A win rate is `wins / gamesPlayed`; sending it would
+    mean choosing a denominator (draws? voids? no-contests?) on the client's
+    behalf. The counts are here; the ratio is the client's to define.
     """
     played = wins + losses + draws
     return {
@@ -269,7 +271,6 @@ def _ladder_row(rank, name, rating, wins, losses, draws, forfeits,
         "wins": wins,
         "losses": losses,
         "draws": draws,
-        "winRate": (wins / played) if played else None,
         "forfeits": forfeits,
         "matchesPlayed": matches,
         "lastGameAt": last_game,
@@ -654,11 +655,6 @@ def stats(cur, *, problem_id: str, track: str | None,
         "tags": _tags(cur, problem_id=problem_id, track=track,
                       player_id=player_id, vocabulary=tag_vocabulary),
     }
-    decided = outcomes_map["win"] + outcomes_map["loss"]
-    # Draws and no-contests are excluded from the denominator: neither says
-    # anything about the strength of the side being measured, and counting
-    # one as half a win would invent a number the platform never recorded.
-    result["winRate"] = (outcomes_map["win"] / decided) if decided else None
     return result
 
 
@@ -844,7 +840,6 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
     )
     first_game, last_game, played = cur.fetchone()
 
-    decided = outcomes["win"] + outcomes["loss"]
     return {
         "submissionId": sid,
         "username": cur.execute(
@@ -857,7 +852,6 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
         "frozen": frozen_at is not None,
         "games": games,
         "outcomes": outcomes,
-        "winRate": (outcomes["win"] / decided) if decided else None,
         # Whatever the pack's judge named, with the platform's five removed:
         # those are `outcomes` above, and repeating them here would make a
         # client render "win" twice.

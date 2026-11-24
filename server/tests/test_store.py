@@ -426,17 +426,21 @@ class TestLadderRecord(StoreCase):
             " wins,losses,draws,frozen_at) VALUES ('gomoku',?,'main',1500,1,"
             " 0,0,0,?)", (a, NOW))
         rows = self.rows()
-        self.assertIsNone(rows["a"]["winRate"],
-                          "0/0 must not read as 0% -- nobody lost anything")
+        self.assertEqual((rows["a"]["wins"], rows["a"]["losses"],
+                          rows["a"]["draws"]), (0, 0, 0))
 
-    def test_win_rate_is_a_fraction_of_counted_games(self):
+    def test_the_row_carries_counts_and_no_derived_rate(self):
+        """A ratio means choosing a denominator; the client chooses (L64)."""
         a, b = self.user("a"), self.user("b")
         self.submitted(a)
         self.submitted(b)
         self.game(a, b, verdict="a_win")
         self.game(a, b, verdict="a_win")
         self.game(a, b, verdict="b_win")
-        self.assertAlmostEqual(self.rows()["a"]["winRate"], 2 / 3)
+        row = self.rows()["a"]
+        self.assertEqual((row["wins"], row["losses"]), (2, 1))
+        self.assertNotIn("winRate", row)
+        self.assertNotIn("drawRate", row)
 
     def test_last_game_is_the_newest_finished_one(self):
         a, b = self.user("a"), self.user("b")

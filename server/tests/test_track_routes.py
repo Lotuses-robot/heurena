@@ -409,7 +409,8 @@ class TestSubmissionStats(TrackRouteCase):
         self.assertEqual(body["outcomes"],
                          {"win": 0, "loss": 0, "draw": 0,
                           "violation": 0, "no_contest": 0})
-        self.assertIsNone(body["winRate"])
+        self.assertNotIn("winRate", body,
+                         "the API sends counts, not ratios (L64)")
         self.assertIsNone(body["firstGameAt"])
         self.assertEqual(len(body["codeHash"]), 64)
 
