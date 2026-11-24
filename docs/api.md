@@ -213,7 +213,7 @@ answers `401`.
 | `GET …/stats` | — | 整题/整赛道/某人的计数（L60） |
 | `GET …/stats?submission=<id>` | — | **单份提交**的完整统计（L64） |
 | **提交与匹配** |||
-| `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码 |
+| `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码（GET 只给元数据 + `codeHash`，不给源码）|
 | `GET/POST/DELETE …/tracks/{track}/match` | 登录 | 我的匹配 |
 | **对局** |||
 | `GET /api/problems/{id}/record/{recordId}` | 登录 | 一局详情（平台字段 + 题包 `data`） |

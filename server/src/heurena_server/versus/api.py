@@ -90,7 +90,17 @@ def track_status(cur, problem_id: str, track: str) -> str:
 
 
 def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
-    """My code for this track. Login required; the only place code is returned."""
+    """My fighting code's metadata on this track.
+
+    **No source.** The response identifies the program -- id, digest, size,
+    when it was submitted, whether it is frozen -- and nothing else. A
+    client that wants to edit has to keep its own copy: the server will not
+    hand the code back (L64).
+
+    `codeHash` is what makes the id useful: two submissions with the same
+    hash are the same program, so a client can tell "unchanged" from
+    "different" without seeing either.
+    """
     row = store.active_submission(
         cur, user_id=user_id, problem_id=problem_id, track=track
     )
@@ -98,7 +108,7 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
         raise ApiError(404, "no_submission", "你还没有提交过代码")
     return {
         "id": row["id"],
-        "code": row["code"],
+        "codeHash": store.code_hash(row["code"]),
         "submittedAt": row["submitted_at"],
         "sizeBytes": len(row["code"].encode("utf-8")),
         "frozen": row["frozen"],

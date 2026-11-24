@@ -9,6 +9,7 @@ things can only be checked here:
   anonymous visitor gets `null` for the whole thing.
 """
 
+import json
 import os
 import sqlite3
 import unittest
@@ -153,12 +154,33 @@ class TestSubmissions(TrackRouteCase):
             f"/api/problems/gomoku/tracks/{track}/submission",
             json={"code": code})
 
-    def test_each_track_accepts_and_stores_its_own_code(self):
+    def test_each_track_accepts_and_identifies_its_own_code(self):
+        """The response names the program without returning it (L64)."""
         self.assertEqual(self.put("ai", "ai code").status_code, 200)
         self.assertEqual(self.put("human", "human code").status_code, 200)
         ai = self.client().get(
             "/api/problems/gomoku/tracks/ai/submission").json()
-        self.assertEqual(ai["code"], "ai code")
+        human = self.client().get(
+            "/api/problems/gomoku/tracks/human/submission").json()
+        self.assertNotIn("code", ai, "the source is not handed back")
+        # Different programs, different digests.
+        self.assertNotEqual(ai["codeHash"], human["codeHash"])
+        self.assertEqual(len(ai["codeHash"]), 64)
+
+    def test_the_source_is_never_returned(self):
+        """L64: the server identifies programs, it does not hand them back.
+
+        The old response carried `code`, which made this endpoint the one way
+        to recover a submission. That is gone: a client keeps its own copy,
+        and the hash is enough to tell "unchanged" from "different".
+        """
+        self.put("ai", "print('secret algorithm')")
+        body = self.client().get(
+            "/api/problems/gomoku/tracks/ai/submission").json()
+        self.assertNotIn("code", body)
+        self.assertNotIn("secret algorithm", json.dumps(body))
+        self.assertEqual(set(body), {"id", "codeHash", "submittedAt",
+                                     "sizeBytes", "frozen"})
 
     def test_an_unknown_track_is_404(self):
         response = self.put("nope")

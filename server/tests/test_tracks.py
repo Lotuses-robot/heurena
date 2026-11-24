@@ -82,17 +82,22 @@ class TrackCase(unittest.TestCase):
 
 class TestSubmissionsAreSeparate(TrackCase):
     def test_each_track_keeps_its_own_code(self):
+        """Separate tracks, separate programs -- told apart by digest."""
         alice = self.user("alice")
         self.submit(alice, "ai", "ai code")
         self.submit(alice, "human", "hand written")
-        self.assertEqual(
-            versus_api.get_submission(self.cur, user_id=alice,
-                                      problem_id="gomoku", track="ai")["code"],
-            "ai code")
-        self.assertEqual(
-            versus_api.get_submission(self.cur, user_id=alice,
-                                      problem_id="gomoku", track="human")["code"],
-            "hand written")
+        ai = versus_api.get_submission(self.cur, user_id=alice,
+                                       problem_id="gomoku", track="ai")
+        human = versus_api.get_submission(self.cur, user_id=alice,
+                                          problem_id="gomoku", track="human")
+        self.assertNotIn("code", ai)
+        self.assertNotEqual(ai["codeHash"], human["codeHash"],
+                            "two tracks hold two different programs")
+        self.assertEqual(ai["codeHash"],
+                         versus_api.get_submission(
+                             self.cur, user_id=alice, problem_id="gomoku",
+                             track="ai")["codeHash"],
+                         "the same program digests the same twice")
 
     def test_resubmitting_one_track_leaves_the_other_active(self):
         alice = self.user("alice")
