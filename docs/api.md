@@ -773,13 +773,18 @@ neutral rows.
 | 404 | `track_not_found` | The problem does not declare this track |
 | 404 | `user_not_found` | `by` names a username nobody has |
 
-### GET `/api/problems/{id}/tracks/{track}/games/{recordId}`
+### GET `/api/problems/{id}/record/{recordId}`
 
 **login** · One finished game: the platform's identity block, plus whatever
 the pack's judge bundled for a viewer.
 
-The id is the `recordId` from the games list. A record that is not a
-**finished** game on this track is `404 game_not_found`.
+The id is the `recordId` from the games list. **No track segment**: a record
+id is globally unique and belongs to exactly one game, so the track is derived
+rather than checked against a second source (L59). The response carries
+`track` for a client that wants to know which contest it was.
+
+A record that is not a **finished** game on this problem is
+`404 game_not_found`.
 
 **200**
 

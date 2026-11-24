@@ -319,21 +319,27 @@ class TestPackView(TrackRouteCase):
 
 
 class TestGameDetailRoute(TrackRouteCase):
-    BASE = "/api/problems/gomoku/tracks/ai/games"
+    """`/problems/{id}/record/{rid}` -- the id alone names the game (L59)."""
 
     def test_an_unknown_record_is_404(self):
-        response = self.client().get(self.BASE + "/99999")
+        response = self.client().get("/api/problems/gomoku/record/99999")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"], "game_not_found")
 
-    def test_an_unknown_track_is_404(self):
-        response = self.client().get(
-            "/api/problems/gomoku/tracks/nope/games/1")
+    def test_an_unknown_problem_is_404(self):
+        response = self.client().get("/api/problems/ghost/record/1")
         self.assertEqual(response.status_code, 404)
 
     def test_anonymous_is_401(self):
-        response = self.client(login=False).get(self.BASE + "/1")
+        response = self.client(login=False).get(
+            "/api/problems/gomoku/record/1")
         self.assertEqual(response.status_code, 401)
+
+    def test_the_track_segment_is_gone(self):
+        """Not aliased: the track added nothing the id did not already say."""
+        self.assertEqual(
+            self.client().get(
+                "/api/problems/gomoku/tracks/ai/games/1").status_code, 404)
 
 
 if __name__ == "__main__":

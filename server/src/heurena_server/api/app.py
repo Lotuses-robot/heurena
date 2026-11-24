@@ -427,14 +427,26 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/games/{record_id}")
-    async def game_detail(problem_id: str, track: str, record_id: int,
-                          request: Request):
-        # Login required, like the feed it belongs to (L52).
+    @app.get("/api/problems/{problem_id}/record/{record_id}")
+    async def game_detail(problem_id: str, record_id: int, request: Request):
+        """One finished game, addressed by its record id.
+
+        **No track segment.** A record id is globally unique and a game
+        belongs to exactly one track, so a `{track}` in the path could only
+        agree or 404 -- never add information. The response carries `track`
+        for a client that wants to know which contest it was.
+
+        The problem stays in the path because the response's `data` is the
+        **pack's** shape (L57): "a record of gomoku" and "a record of some
+        other problem" are different resources even though the id space is
+        shared.
+
+        Login required, like the feed it belongs to (L52).
+        """
         require_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.game_detail(
-                cur, problem_id=problem_id, track=track, record_id=record_id
+                cur, problem_id=problem_id, record_id=record_id
             )
 
     @app.get("/api/sandbox/work")

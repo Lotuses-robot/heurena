@@ -494,11 +494,13 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **记录里没有颜色。** 平台不知道这一局谁执黑——那是 Judge 用这一局的种子决定的（见 `docs/server-数据模型.md` §4.2）。
 
-### GET `/api/problems/{id}/tracks/{track}/games/{recordId}`
+### GET `/api/problems/{id}/record/{recordId}`
 
 一局已结束的对局：平台的身份字段 + 题包自己打包的 `data`。
 
-`recordId` 来自对局列表。不是本赛道已结束的对局 → 404 `game_not_found`。
+`recordId` 来自对局列表。**路径里没有赛道**：record id 全局唯一，一局只属于一条赛道，赛道是从 id 推出来的，不是拿来和第二个来源核对的（L59）。响应里带 `track`，想知道是哪条赛道就看它。
+
+不是**本题目**已结束的对局 → 404 `game_not_found`。
 
 **成功** `200`
 

@@ -294,20 +294,21 @@ def _user_by_name(cur, name: str) -> int:
     return row[0]
 
 
-def game_detail(cur, *, problem_id: str, track: str, record_id: int) -> dict:
+def game_detail(cur, *, problem_id: str, record_id: int) -> dict:
     """One finished game, for a viewer.
 
-    The track is checked like every other per-track resource (L54): the id
-    names a game that either is or is not on this problem's track, and
-    guessing which is what produces an id that leaks across contests.
+    **No track parameter.** A record id is globally unique and belongs to
+    exactly one game, so the track is derived, never checked against a second
+    source. Two ways to say which game is two ways to be inconsistent.
 
-    404 for an id that is not a finished game on this track. Not 403: a
-    client has no business knowing whether the record exists elsewhere.
+    404 for an id that is not a finished game **on this problem**. Not 403: a
+    client has no business knowing whether the record exists under another
+    problem, and the shared id space makes "wrong problem" and "no such
+    game" the same answer from the caller's side.
     """
     _require_problem(cur, problem_id)
-    require_track(cur, problem_id, track)
     detail = store.game_detail(cur, problem_id=problem_id, record_id=record_id)
-    if detail is None or detail["track"] != track:
+    if detail is None:
         raise ApiError(404, "game_not_found", "对局不存在")
     return detail
 
