@@ -371,45 +371,36 @@ def stats(cur, *, problem_id: str, track: str | None,
                        tag_vocabulary=core_api.pack_of(cur, problem_id).stats_tags)
 
 
-def submissions_of(cur, *, problem_id: str, track: str, username: str,
-                   viewer_id: int | None) -> dict:
-    """One player's submission history on a track.
+def history(cur, *, problem_id: str, track: str, by: str) -> dict:
+    """One player's timeline on a track: submissions and games, merged.
 
-    **The source is returned only to its author.** Anyone logged in may see
-    that a submission exists, when it was made, and how it did -- that is
-    public on the ladder already. The code is not: reading another player's
-    program is the one thing the contest is supposed to reward you for
-    writing yourself.
+    **Shaped for a chart, not for a table.** Every event carries the timestamp
+    and the few numbers a curve needs; the identity fields a list view would
+    also want are left out on purpose, so a 1250-event response stays around
+    200 KB.
+
+    Two event types:
+
+        submit   {at, submissionId, sizeBytes}
+        game     {at, recordId, result, ratingBefore, ratingAfter,
+                  submissionId}
+
+    `result` is from **this player's** side -- `win` / `loss` / `draw` /
+    `no_contest` -- not the feed's neutral `a_win` / `b_win`: a timeline has
+    one subject, so it can afford to say whose game it was.
+
+    `submissionId` on a game is the program *this player* ran, which is what
+    makes "did the new code do better" a grouping rather than a guess.
+
+    A player with no submissions and no games gets two empty lists, not a
+    404 -- an unknown username is the error case, and `_user_by_name` raises
+    it.
     """
     _require_problem(cur, problem_id)
     require_track(cur, problem_id, track)
-    subject = _user_by_name(cur, username)
-    return {
-        "username": username,
-        "items": store.submissions_of(
-            cur, user_id=subject, problem_id=problem_id, track=track,
-            include_code=(viewer_id is not None and viewer_id == subject),
-        ),
-    }
-
-
-def player_games(cur, *, problem_id: str, track: str, username: str,
-                 page: int, limit: int) -> dict:
-    """One player's finished games on a track, newest first.
-
-    The same rows the track feed returns, narrowed with `by` (L52) -- one
-    query, not a second implementation of "a player's games".
-
-    Those rows already carry the rating before and after for both sides, so a
-    rating curve is derived from this list rather than stored: each game says
-    what the rating was on either side of it, and the difference is a
-    subtraction.
-    """
-    _require_problem(cur, problem_id)
-    require_track(cur, problem_id, track)
-    subject = _user_by_name(cur, username)
-    return store.games(cur, problem_id=problem_id, track=track, page=page,
-                       limit=limit, by=subject)
+    subject = _user_by_name(cur, by)
+    return store.history(cur, user_id=subject, problem_id=problem_id,
+                         track=track)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────

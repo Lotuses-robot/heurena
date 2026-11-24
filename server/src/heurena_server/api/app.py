@@ -427,35 +427,25 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/players/{username}/submissions")
-    async def player_submissions(problem_id: str, track: str, username: str,
-                                 request: Request):
-        """A player's submission history (L64).
+    @app.get("/api/problems/{problem_id}/tracks/{track}/history")
+    async def track_history(problem_id: str, track: str, request: Request,
+                            by: str):
+        """One player's timeline on a track: submissions and games, merged.
 
-        Login required. The **code** is included only when the caller is that
-        player; everyone else gets the metadata (when, how big, how it did).
-        """
-        viewer_id = require_user(request)      # an int, not a user object
-        with db.transaction(app.state.conn) as cur:
-            return versus_api.submissions_of(
-                cur, problem_id=problem_id, track=track, username=username,
-                viewer_id=viewer_id,
-            )
+        **Every event a chart needs, nothing else.** No pagination: the whole
+        series is what a curve is drawn from, and the largest player here has
+        1250 events -- about 200 KB.
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/players/{username}/games")
-    async def player_games(problem_id: str, track: str, username: str,
-                           request: Request, page: int = 1,
-                           limit: int = 20):
-        """A player's games on a track, newest first.
+        `result` is stated from the player's side (`win` / `loss`), unlike the
+        track feed's neutral `a_win` / `b_win`: a timeline has one subject.
 
-        The rows carry both sides' ratings before and after, so a client can
-        draw a rating curve without a second endpoint.
+        **`by` is required.** A timeline belongs to one player; a merged feed
+        of everybody's events is not a thing anyone plots.
         """
         require_user(request)
         with db.transaction(app.state.conn) as cur:
-            return versus_api.player_games(
-                cur, problem_id=problem_id, track=track, username=username,
-                page=page, limit=limit,
+            return versus_api.history(
+                cur, problem_id=problem_id, track=track, by=by,
             )
 
     @app.get("/api/problems/{problem_id}/stats")

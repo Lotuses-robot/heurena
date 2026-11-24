@@ -669,58 +669,85 @@ def _tags(cur, *, problem_id: str, track: str | None,
 # ── one player's history on a track ──────────────────────────────────────────
 
 
-def submissions_of(cur, *, user_id: int, problem_id: str, track: str,
-                   include_code: bool) -> list[dict]:
-    """Every program this player submitted on this track, newest first.
+def history(cur, *, user_id: int, problem_id: str, track: str) -> dict:
+    """One player's submissions and games on a track, as one sorted timeline.
 
-    `include_code` decides whether the source is returned. **The caller
-    decides** -- that is the one place a policy lives, not here: a catalog
-    listing other people's submissions must not carry their code, and their
-    own must.
+    Two indexed reads, then a merge in Python: SQLite has no clean way to
+    UNION two differently-shaped rows and keep them stably ordered, and the
+    row counts here are in the hundreds.
 
-    Each row carries that program's record (L64): how many games it played
-    and how they went. A submission with no games reports zeros, which is the
-    honest answer for a program nobody has played against yet.
+    The rows are deliberately narrow. A timeline is drawn, not read as a
+    table, so `playerA` / `playerB` / `track` -- constant for the whole
+    response -- are not repeated on every event.
     """
     cur.execute(
         """
-        SELECT s.id, s.submitted_at, s.is_active, s.frozen_at,
-               LENGTH(s.code),
-               COALESCE(SUM(CASE WHEN st.tag='win'  THEN st.count END), 0),
-               COALESCE(SUM(CASE WHEN st.tag='loss' THEN st.count END), 0),
-               COALESCE(SUM(CASE WHEN st.tag='draw' THEN st.count END), 0)
-          FROM submissions s
-          LEFT JOIN submission_stats st ON st.submission_id = s.id
-         WHERE s.user_id = ? AND s.problem_id = ? AND s.track = ?
-         GROUP BY s.id
-         ORDER BY s.submitted_at DESC, s.id DESC
+        SELECT id, submitted_at, LENGTH(code)
+          FROM submissions
+         WHERE user_id = ? AND problem_id = ? AND track = ?
         """,
         (user_id, problem_id, track),
     )
-    rows = cur.fetchall()
+    submissions = [
+        {"type": "submit", "at": submitted_at, "submissionId": sid,
+         "sizeBytes": size}
+        for sid, submitted_at, size in cur.fetchall()
+    ]
 
-    code_by_id = {}
-    if include_code and rows:
-        marks = ",".join("?" * len(rows))
-        cur.execute(f"SELECT id, code FROM submissions WHERE id IN ({marks})",
-                    [row[0] for row in rows])
-        code_by_id = dict(cur.fetchall())
+    # `result` is this player's, so the verdict is translated against which
+    # side they were on. `no_contest` covers the opponent of a violator:
+    # the game happened, it counted for nothing.
+    cur.execute(
+        """
+        SELECT v.record_id, rec.finished_at,
+               CASE WHEN v.player_a = :me THEN 'a' ELSE 'b' END AS side,
+               v.verdict,
+               CASE WHEN v.player_a = :me THEN v.rating_a_before
+                    ELSE v.rating_b_before END,
+               CASE WHEN v.player_a = :me THEN v.rating_a_after
+                    ELSE v.rating_b_after END,
+               CASE WHEN v.player_a = :me THEN v.submission_a
+                    ELSE v.submission_b END
+          FROM versus_records v
+          JOIN records rec ON rec.id = v.record_id
+          JOIN matches m ON m.id = v.match_id
+         WHERE m.problem_id = :problem AND m.track = :track
+           AND (v.player_a = :me OR v.player_b = :me)
+           AND rec.state = 'finished'
+           AND v.verdict IS NOT NULL
+        """,
+        {"me": user_id, "problem": problem_id, "track": track},
+    )
+    games = []
+    for (record_id, finished_at, side, verdict, before, after,
+         submission) in cur.fetchall():
+        games.append({
+            "type": "game",
+            "at": finished_at,
+            "recordId": record_id,
+            "result": _own_result(verdict, side),
+            "ratingBefore": before,
+            "ratingAfter": after,
+            "submissionId": submission,
+        })
 
-    out = []
-    for (sid, submitted_at, is_active, frozen_at, size,
-         wins, losses, draws) in rows:
-        item = {
-            "id": sid,
-            "submittedAt": submitted_at,
-            "isActive": bool(is_active),
-            "frozen": frozen_at is not None,
-            "sizeBytes": size,
-            "games": wins + losses + draws,
-            "wins": wins,
-            "losses": losses,
-            "draws": draws,
-        }
-        if include_code:
-            item["code"] = code_by_id.get(sid, "")
-        out.append(item)
-    return out
+    # Ties keep submissions first: a submission that lands in the same second
+    # as a game should read as "the code was there before the game".
+    items = submissions + games
+    items.sort(key=lambda e: (e["at"], 0 if e["type"] == "submit" else 1))
+    return {"items": items, "total": len(items)}
+
+
+#: A verdict, from one side's point of view.
+_OWN_RESULT = {
+    ("a_win", "a"): "win", ("a_win", "b"): "loss",
+    ("b_win", "a"): "loss", ("b_win", "b"): "win",
+    ("draw", "a"): "draw", ("draw", "b"): "draw",
+    ("a_violation", "a"): "violation", ("a_violation", "b"): "no_contest",
+    ("b_violation", "a"): "no_contest", ("b_violation", "b"): "violation",
+}
+
+
+def _own_result(verdict: str, side: str) -> str:
+    """`win` / `loss` / `draw` / `violation` / `no_contest` for one side."""
+    return _OWN_RESULT.get((verdict, side), "unknown")

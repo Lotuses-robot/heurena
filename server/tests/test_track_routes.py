@@ -346,62 +346,46 @@ if __name__ == "__main__":
     unittest.main()
 
 class TestPlayerHistory(TrackRouteCase):
-    """L64: a player's submissions and games, per track.
+    """L64: one player's timeline -- submissions and games, sorted."""
 
-    The one rule worth its own test is the code: a player may read their own
-    program, nobody may read anyone else's.
-    """
-
-    BASE = "/api/problems/gomoku/tracks/ai/players"
+    BASE = "/api/problems/gomoku/tracks/ai/history"
 
     def submit(self, code="print(1)"):
-        self.client().put(
-            "/api/problems/gomoku/tracks/ai/submission", json={"code": code})
+        return self.client().put(
+            "/api/problems/gomoku/tracks/ai/submission",
+            json={"code": code}).json()
 
-    def test_my_own_submissions_include_the_code(self):
+    def test_the_timeline_has_both_event_types(self):
         self.submit("# mine")
-        body = self.client().get(f"{self.BASE}/alice/submissions").json()
-        self.assertEqual(len(body["items"]), 1)
-        self.assertEqual(body["items"][0]["code"], "# mine")
-        self.assertTrue(body["items"][0]["isActive"])
+        body = self.client().get(self.BASE, params={"by": "alice"}).json()
+        self.assertEqual(body["total"], 1)
+        event = body["items"][0]
+        self.assertEqual(event["type"], "submit")
+        self.assertIn("submissionId", event)
+        self.assertIn("sizeBytes", event)
 
-    def test_someone_elses_submissions_have_no_code(self):
-        self.submit("# mine")
-        with db.transaction(self.conn) as cur:
-            cur.execute("INSERT INTO users (username,password_hash,created_at)"
-                        " VALUES ('bob','x',?)", (NOW,))
-            bob = cur.lastrowid
-            cur.execute("INSERT INTO sessions (token_hash,user_id,created_at,"
-                        " last_seen_at,expires_at) VALUES (?,?,?,?,?)",
-                        (accounts.hash_token("c" * 43), bob, NOW, NOW,
-                         "2027-11-19T00:00:00Z"))
-        bob_client = TestClient(self.app)
-        bob_client.__enter__()
-        self.addCleanup(bob_client.__exit__, None, None, None)
-        bob_client.cookies.set("heurena_session", "c" * 43)
-
-        body = bob_client.get(f"{self.BASE}/alice/submissions").json()
-        self.assertEqual(len(body["items"]), 1)
-        self.assertNotIn("code", body["items"][0],
-                         "someone else's program is not readable")
+    def test_by_is_required(self):
+        """A timeline has one subject; there is no merged feed of everyone."""
+        self.assertEqual(self.client().get(self.BASE).status_code, 422)
 
     def test_an_unknown_user_is_404(self):
-        response = self.client().get(f"{self.BASE}/ghost/submissions")
+        response = self.client().get(self.BASE, params={"by": "ghost"})
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"], "user_not_found")
 
     def test_anonymous_is_401(self):
-        for suffix in ("submissions", "games"):
-            self.assertEqual(
-                self.client(login=False).get(
-                    f"{self.BASE}/alice/{suffix}").status_code, 401)
+        self.assertEqual(
+            self.client(login=False).get(
+                self.BASE, params={"by": "alice"}).status_code, 401)
 
-    def test_a_player_with_no_games_gets_an_empty_feed(self):
-        # The rows themselves carry both sides' before/after (L64), so a
-        # rating curve is a subtraction over this feed, not a second endpoint.
+    def test_another_players_timeline_is_readable(self):
+        """Rating and submission times are public; the code is not, and it is
+        not in this payload at all."""
         with db.transaction(self.conn) as cur:
             cur.execute("INSERT INTO users (username,password_hash,created_at)"
                         " VALUES ('bob','x',?)", (NOW,))
-        body = self.client().get(f"{self.BASE}/alice/games").json()
-        self.assertEqual(body["items"], [])
-        self.assertEqual(body["total"], 0)
+        response = self.client().get(self.BASE, params={"by": "bob"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["items"], [])
+
+
