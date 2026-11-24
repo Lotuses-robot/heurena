@@ -489,6 +489,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                     dispatch = dispatch_api.work(
                         cur, token=token, now=clock.now(),
                         grace_seconds=cfg.key_grace_seconds,
+                        # A record may store submission ids rather than code
+                        # (L63); this is where the two halves meet, which is
+                        # why the resolver is injected here and not imported.
+                        resolve_files=versus_api.resolve_files,
                     )
                 if dispatch is not None:
                     # The Date header is the dispatch moment, not now (S80).

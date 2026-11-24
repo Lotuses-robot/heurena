@@ -125,7 +125,8 @@ class Dispatch:
     dispatched_at: str
 
 
-def work(cur, *, token: str, now: str, grace_seconds: int) -> Dispatch | None:
+def work(cur, *, token: str, now: str, grace_seconds: int,
+         resolve_files=None) -> Dispatch | None:
     """Claim one evaluation for this sandbox, or None if there is nothing."""
     digest = _authenticate(cur, token)
 
@@ -166,7 +167,13 @@ def work(cur, *, token: str, now: str, grace_seconds: int) -> Dispatch | None:
         # judge-less pack.
         raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
 
-    files = {**pack_files, **claimed.files}
+    # `claimed.files` may hold references rather than code (L63). The
+    # resolver is injected by the composition point: dispatch must not import
+    # `versus` (docs/server-模块划分.md §五), and a problem type that stores
+    # literal files needs no resolver at all.
+    player_files = (resolve_files(cur, claimed.files) if resolve_files
+                    else claimed.files)
+    files = {**pack_files, **player_files}
     files["heurena.json"] = json.dumps({"seed": claimed.seed})
 
     return Dispatch(

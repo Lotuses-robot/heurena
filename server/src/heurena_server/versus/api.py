@@ -294,6 +294,41 @@ def _user_by_name(cur, name: str) -> int:
     return row[0]
 
 
+def resolve_files(cur, files: dict) -> dict:
+    """Turn a record's stored `files` into the real map the sandbox needs.
+
+    Since L63 `records.files` holds `{"player_a.py": {"submissionId": 42}}`
+    rather than the code itself. This is where the code is read back.
+
+    **The id is a snapshot.** `submissions` keeps every row forever, so the
+    submission a game was created from is the submission the game runs --
+    even if the player resubmitted while it was queued. That is the property
+    the old per-game copy bought with 121 MB of duplicated text; a foreign key
+    buys it with an index lookup.
+
+    Anything that is not a reference is passed through unchanged. That keeps
+    the function usable on records written before this change, whose `files`
+    already hold code, and on a problem type that supplies literal files.
+    """
+    resolved: dict[str, str] = {}
+    for name, value in files.items():
+        if isinstance(value, dict) and "submissionId" in value:
+            cur.execute("SELECT code FROM submissions WHERE id=?",
+                        (value["submissionId"],))
+            row = cur.fetchone()
+            if row is None:
+                # Cannot happen through the write path (the id came from the
+                # same transaction), but a hand-edited row must fail loudly
+                # rather than hand the sandbox an empty player.
+                raise KeyError(
+                    f"record refers to submission {value['submissionId']},"
+                    f" which does not exist")
+            resolved[name] = row[0]
+        else:
+            resolved[name] = value
+    return resolved
+
+
 def game_detail(cur, *, problem_id: str, record_id: int) -> dict:
     """One finished game, for a viewer.
 

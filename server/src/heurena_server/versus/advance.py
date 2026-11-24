@@ -279,15 +279,20 @@ def _start_one(cur, *, match_id, user_id, problem_id, track, now, rng) -> None:
         # over by ending the match early.
         return
 
-    code_a = _active_code(cur, user_id, problem_id, track)
-    code_b = _active_code(cur, opponent.user_id, problem_id, track)
+    submission_a = _active_submission_id(cur, user_id, problem_id, track)
+    submission_b = _active_submission_id(cur, opponent.user_id, problem_id, track)
     game_index = _next_game_index(cur, match_id)
 
     record_id = records.create(
         cur,
         problem_id=problem_id,
         seed=secrets.token_hex(16),
-        files={"player_a.py": code_a, "player_b.py": code_b},
+        # A reference, not the code (L63). `versus_api.resolve_files` turns
+        # this into the real file map at dispatch time.
+        files={
+            "player_a.py": {"submissionId": submission_a},
+            "player_b.py": {"submissionId": submission_b},
+        },
         players=PLAYERS,
         now=now,
     )
@@ -430,9 +435,18 @@ def _rating(cur, user_id: int, problem_id: str, track: str) -> int:
     return row[0]
 
 
-def _active_code(cur, user_id: int, problem_id: str, track: str) -> str:
+def _active_submission_id(cur, user_id: int, problem_id: str,
+                          track: str) -> int:
+    """The id of this player's fighting code on this track.
+
+    The **id**, not the code: `records.files` stores a reference and the code
+    is read back at dispatch time (L63). Submissions are never deleted, so the
+    row a game was created from is still there when the game runs -- even if
+    the player resubmitted in between, which is exactly the case the old
+    copy-every-game approach was paying 121 MB for.
+    """
     cur.execute(
-        "SELECT code FROM submissions"
+        "SELECT id FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
         (user_id, problem_id, track),
     )

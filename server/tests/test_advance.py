@@ -231,7 +231,15 @@ class TestStartingGames(VersusCase):
         ]
         self.assertEqual(indexes, [1, 2])
 
-    def test_the_game_carries_both_players_code(self):
+    def test_the_game_records_which_submission_each_side_plays(self):
+        """The record stores a reference; the code is read at dispatch (L63).
+
+        The old shape copied both programs into every game -- 121 MB of
+        duplicated text across 2190 games. What a game needs to remember is
+        *which* submission it started from, not a second copy of it.
+        """
+        from heurena_server.versus import api as versus_api
+
         alice, bob = self.user("alice"), self.user("bob")
         self.cur.execute("UPDATE submissions SET code='# alice' WHERE user_id=?", (alice,))
         self.cur.execute("UPDATE submissions SET code='# bob' WHERE user_id=?", (bob,))
@@ -239,8 +247,38 @@ class TestStartingGames(VersusCase):
         advance.run(self.cur, now=NOW, gate=1)
         (record_id,) = self.records_of(m)[0]
         files = rec.get(self.cur, record_id).files
-        self.assertEqual(files["player_a.py"], "# alice")
-        self.assertEqual(files["player_b.py"], "# bob")
+
+        # Stored: references, not code.
+        self.assertEqual(set(files), {"player_a.py", "player_b.py"})
+        for value in files.values():
+            self.assertEqual(set(value), {"submissionId"})
+
+        # Resolved: the code the players had when the game was created.
+        resolved = versus_api.resolve_files(self.cur, files)
+        self.assertEqual(resolved["player_a.py"], "# alice")
+        self.assertEqual(resolved["player_b.py"], "# bob")
+
+    def test_a_resubmission_does_not_change_a_game_already_created(self):
+        """The reference is a snapshot, and it holds because rows are never deleted."""
+        from heurena_server.versus import api as versus_api
+
+        alice, bob = self.user("alice"), self.user("bob")
+        self.cur.execute("UPDATE submissions SET code='# old' WHERE user_id=?", (alice,))
+        m = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)
+        (record_id,) = self.records_of(m)[0]
+
+        # Alice resubmits while the game is queued.
+        self.cur.execute("UPDATE submissions SET is_active=0 WHERE user_id=?", (alice,))
+        self.cur.execute(
+            "INSERT INTO submissions (user_id, problem_id, track, code,"
+            " submitted_at, is_active) VALUES (?, 'gomoku', 'main', '# new', ?, 1)",
+            (alice, NOW))
+
+        resolved = versus_api.resolve_files(
+            self.cur, rec.get(self.cur, record_id).files)
+        self.assertEqual(resolved["player_a.py"], "# old",
+                         "the game plays the code it was created with")
 
     def test_the_match_owner_is_player_a(self):
         alice, bob = self.user("alice"), self.user("bob")
@@ -683,3 +721,37 @@ class TestSnapshots(VersusCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestFileReferences(unittest.TestCase):
+    """L63: `records.files` holds submission ids; dispatch expands them."""
+
+    def test_a_literal_file_is_passed_through(self):
+        """An older record (or another problem type) may still store code."""
+        import sqlite3
+        from heurena_server.versus import api as versus_api
+
+        c = sqlite3.connect(":memory:", isolation_level=None)
+        try:
+            resolved = versus_api.resolve_files(
+                c.cursor(), {"player_a.py": "code", "config.json": "{}"})
+        finally:
+            c.close()
+        self.assertEqual(resolved, {"player_a.py": "code", "config.json": "{}"})
+
+    def test_a_dangling_reference_raises(self):
+        """A record pointing at a submission that is gone must fail loudly.
+
+        Handing the sandbox an empty player would produce a game that looks
+        like a crash rather than the bookkeeping error it is.
+        """
+        import sqlite3
+        from heurena_server.versus import api as versus_api
+
+        c = sqlite3.connect(":memory:", isolation_level=None)
+        c.execute("CREATE TABLE submissions (id INTEGER PRIMARY KEY, code TEXT)")
+        try:
+            with self.assertRaises(KeyError):
+                versus_api.resolve_files(
+                    c.cursor(), {"player_a.py": {"submissionId": 999}})
+        finally:
+            c.close()
