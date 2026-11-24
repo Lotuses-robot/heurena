@@ -577,6 +577,45 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **`404 submission_not_found`** —— 没有这个 id，或者它属于另一道题。
 
+### GET / PUT `/api/problem/{id}/tracks/{track}/mysubmission`
+
+**要求登录** · 我在这条赛道的出战程序。GET 标识它，PUT 替换它。
+
+一个人在一个（题，赛道）上**只有一份** active 提交，所以路径不带 id——
+「我的那份」是确定的（L2）。
+
+**GET 成功** `200`
+
+```json
+{
+  "id": 26,
+  "codeHash": "0d751acf6cf4e3fd47b38b9fd446f333633a05420b7d69f7d3e9831c104dbc5c",
+  "submittedAt": "2026-11-23T06:22:04Z",
+  "sizeBytes": 2007,
+  "frozen": false
+}
+```
+
+**PUT** 请求体 `{"code": "…"}`，响应：
+
+```json
+{
+  "id": 27,
+  "codeHash": "5694d08a2e53ffcae0c3103e5ad6f1b2…",
+  "submittedAt": "2026-11-24T20:30:00Z",
+  "sizeBytes": 2048,
+  "track": "ai",
+  "frozen": false,
+  "replacedId": 26
+}
+```
+
+**两个都不返回 `code`。** 哈希标识程序；要把源码读回来，作者用
+`GET …/submission/{id}`（L64）。PUT 回显刚存进去的摘要，客户端不用再发一次
+请求就能确认服务器存的和它发的一致。
+
+匹配进行中 PUT 会被拒（`409 match_active`，L19），超长也被拒。
+
 ### GET `/api/problem/{id}/record/{recordId}`
 
 一局已结束的对局：平台的身份字段 + 题包自己打包的 `data`。

@@ -140,6 +140,10 @@ def put_submission(
     )
     return {
         "id": submission_id,
+        # The digest of what was just stored, so a client can confirm the
+        # server holds the program it sent without fetching it back -- and
+        # so this response has the same identity fields a GET would give.
+        "codeHash": store.code_hash(code),
         "submittedAt": now,
         "sizeBytes": len(code.encode("utf-8")),
         "track": track,

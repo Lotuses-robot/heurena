@@ -907,6 +907,48 @@ reads this endpoint with its own submission id.
 
 **404 `submission_not_found`** — no such id, or it belongs to another problem.
 
+### GET / PUT `/api/problem/{id}/tracks/{track}/mysubmission`
+
+**login** · My fighting program on this track. GET identifies it; PUT
+replaces it.
+
+A player has exactly one active submission per (problem, track), so the
+path needs no id -- "my submission" is unambiguous (L2).
+
+**GET 200**
+
+```json
+{
+  "id": 26,
+  "codeHash": "0d751acf6cf4e3fd47b38b9fd446f333633a05420b7d69f7d3e9831c104dbc5c",
+  "submittedAt": "2026-11-23T06:22:04Z",
+  "sizeBytes": 2007,
+  "frozen": false
+}
+```
+
+**PUT** body `{"code": "…"}`, response:
+
+```json
+{
+  "id": 27,
+  "codeHash": "5694d08a2e53ffcae0c3103e5ad6f1b2…",
+  "submittedAt": "2026-11-24T20:30:00Z",
+  "sizeBytes": 2048,
+  "track": "ai",
+  "frozen": false,
+  "replacedId": 26
+}
+```
+
+**Neither returns `code`.** The hash identifies the program; to read the
+source back, the author calls `GET …/submission/{id}` (L64). PUT echoes the
+digest of what was stored, so a client can confirm the server holds what it
+sent without a second request.
+
+PUT is refused while a match is active (`409 match_active`, L19) and when the
+code exceeds the byte limit.
+
 ### GET `/api/problem/{id}/record/{recordId}`
 
 **login** · One finished game: the platform's identity block, plus whatever

@@ -536,3 +536,23 @@ class TestSubmissionCodeIsForItsAuthor(TrackRouteCase):
         body = self.client().get(
             "/api/problem/gomoku/tracks/ai/mysubmission").json()
         self.assertNotIn("code", body)
+
+
+class TestSubmissionIdentityFields(TrackRouteCase):
+    """PUT and GET must describe the same program the same way."""
+
+    BASE = "/api/problem/gomoku/tracks/ai/mysubmission"
+
+    def test_put_returns_the_hash_it_stored(self):
+        put = self.client().put(self.BASE, json={"code": "print('x')"}).json()
+        self.assertEqual(len(put["codeHash"]), 64)
+        get = self.client().get(self.BASE).json()
+        self.assertEqual(put["id"], get["id"])
+        self.assertEqual(put["codeHash"], get["codeHash"])
+        self.assertEqual(put["sizeBytes"], get["sizeBytes"])
+
+    def test_a_different_program_hashes_differently(self):
+        first = self.client().put(self.BASE, json={"code": "a"}).json()
+        second = self.client().put(self.BASE, json={"code": "b"}).json()
+        self.assertNotEqual(first["codeHash"], second["codeHash"])
+        self.assertEqual(second["replacedId"], first["id"])
