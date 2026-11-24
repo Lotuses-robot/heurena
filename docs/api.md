@@ -195,6 +195,36 @@ answers `401`.
 
 ## 2. Problems
 
+## 接口总览
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| **题目** |||
+| `GET /api/problems` | — | 题目列表（含 `kind`、赛道） |
+| `GET /api/problems/{id}` | — | 题面、赛道声明、状态（对所有人生成相同字节，L53） |
+| `GET /api/problems/{id}/resources` | 登录 | 资源文件列表 |
+| `GET /api/problems/{id}/resources/{name}` | 登录 | 资源文件原字节 |
+| `GET /api/problems/{id}/view.js` | 登录 | 题包自己的渲染器（L57） |
+| **赛道** |||
+| `GET …/tracks/{track}/ladder` | — | 榜单：结束后是快照，否则实时 |
+| `GET …/tracks/{track}/ladder/live` | — | 永远实时榜（L47） |
+| `GET …/tracks/{track}/games` | 登录 | 对局流，最多 100/页（L52/L54） |
+| `GET …/tracks/{track}/history?by=<name>` | 登录 | **某人**的完整时间线，不分页（L64） |
+| `GET …/stats` | — | 整题/整赛道/某人的计数（L60） |
+| `GET …/stats?submission=<id>` | — | **单份提交**的完整统计（L64） |
+| **提交与匹配** |||
+| `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码 |
+| `GET/POST/DELETE …/tracks/{track}/match` | 登录 | 我的匹配 |
+| **对局** |||
+| `GET /api/problems/{id}/record/{recordId}` | 登录 | 一局详情（平台字段 + 题包 `data`） |
+| **判题机** |||
+| `GET /api/sandbox/work` | token | 长轮询取任务 |
+| `POST /api/sandbox/result` | token | 交结果 |
+
+**榜单行**：`rank` / `username` / `rating` / 全部历史的 `wins`·`losses`·`draws` / `current`（当前提交的 `submissionId`·`codeHash`·战绩）/ `forfeits`·`matchesPlayed`·`lastGameAt`·`lastSubmitAt`。**没有 `winRate`**——前端自己算。
+
+**凡返回 submission 的地方都带 `codeHash`**（完整 sha256）：榜单 `current`、时间线的提交事件和对局事件、对局流（`codeHashA`/`codeHashB`）、单局详情。
+
 ### GET `/api/problems`
 
 **public** · Every loaded problem, with its phase.
@@ -609,11 +639,11 @@ and can be drawn as an opponent by someone else.
   "items": [
     { "rank": 1, "username": "bob", "rating": 1620,
       "gamesPlayed": 47, "wins": 30, "losses": 15, "draws": 2,
-      "winRate": 0.638, "forfeits": 0, "matchesPlayed": 6,
+      "forfeits": 0, "matchesPlayed": 6,
       "lastGameAt": "2026-11-22T07:19:35Z" },
     { "rank": 2, "username": "alice", "rating": 1544,
       "gamesPlayed": 10, "wins": 4, "losses": 6, "draws": 0,
-      "winRate": 0.4, "forfeits": 1, "matchesPlayed": 2,
+      "forfeits": 1, "matchesPlayed": 2,
       "lastGameAt": "2026-11-21T18:02:11Z" }
   ],
   "me": { "rank": 2, "rating": 1544 }
@@ -625,7 +655,6 @@ and can be drawn as an opponent by someone else.
 | `status` | The **track's** status: `upcoming` always returns an empty list; `ongoing` is the live table; `ended` is the frozen snapshot. |
 | `gamesPlayed` | `wins + losses + draws`. **Effective** games on this track — a voided game is in none of the three (L24). |
 | `wins` / `losses` / `draws` | Counted games. The side names in `a_win` / `b_win` are the game's sides, not "who started". |
-| `winRate` | `wins / gamesPlayed`, or **`null`** when nothing counted. `null` is not `0`: a player whose only games were voided lost nothing. |
 | `forfeits` | Games **this player was blamed for**, not games they were in. The opponent's violation is not your forfeit. |
 | `matchesPlayed` | Matches this player **started** on this track (queued them) and that are running, finished or aborted. A match drawn passively — someone else's, where this player was only the opponent — is not counted. Cancelled matches never started, so they are not either. |
 | `lastGameAt` | When this player last finished a game on this track, or `null`. |

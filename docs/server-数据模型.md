@@ -8,6 +8,49 @@
 
 ---
 
+## 零、一张图：数据怎么连
+
+```
+users ─┬─ sessions           登录凭据
+       │
+       ├─ submissions        「一份代码」= id + user + problem + track + code
+       │     └─ submission_stats   这份代码的战绩（按 tag 计数）
+       │
+       ├─ ratings            这个人在这一题这一赛道的分（L1：分属于人）
+       │
+       ├─ matches            这个人发起的一次 10 局挑战
+       │     └─ versus_records      一局：双方、胜负、双方赛前赛后分
+       │            └─ records      派发状态（dispatch 的地盘）
+       │
+       ├─ rating_snapshots   赛道结束时冻的那张榜
+       └─ player_tags        ← 已删除（L64 换成 submission_stats）
+
+problems ── 题包（judge.py / renju.py / view.js / statement.md）
+```
+
+**三条线索要不要混：**
+
+| 概念 | 属于谁 | 存在哪 | 会不会变 |
+|---|---|---|---|
+| **rating** | 人 | `ratings` | 每局变，换代码不变（L1、L8） |
+| **战绩** | 代码 | `submission_stats` | 累积，不重算 |
+| **标签** | 代码 | `submission_stats` 同一张表 | 同上，词汇由题包定 |
+
+## 零·补、为什么战绩属于代码
+
+`rating` 属于人是老决定的（L1）。但「这份代码赢了多少」是另一个问题——
+一个人换了五次代码，他的 500 局是五份代码混着的，看不出哪份强。
+
+所以 L64 把统计从 `(user, problem, track, tag)` 改成 `(submission_id, tag)`：
+
+```
+bob 的历史     = SUM(他所有 submission 的计数)
+bob 这份代码   = 单个 submission 的计数
+```
+
+榜单同时给两个（`total` 和 `current`），因为「我多少分」和「我这份代码怎么样」
+是两个都会被问的问题。
+
 ## 零、两条贯穿全文的原则
 
 这个模型按两条原则组织，后面每一处删减都是它们的结果。

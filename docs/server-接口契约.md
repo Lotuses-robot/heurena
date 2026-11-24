@@ -387,11 +387,11 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
   "items": [
     { "rank": 1, "username": "bob", "rating": 1620,
       "gamesPlayed": 47, "wins": 30, "losses": 15, "draws": 2,
-      "winRate": 0.638, "forfeits": 0, "matchesPlayed": 6,
+      "forfeits": 0, "matchesPlayed": 6,
       "lastGameAt": "2026-11-22T07:19:35Z" },
     { "rank": 2, "username": "alice", "rating": 1544,
       "gamesPlayed": 10, "wins": 4, "losses": 6, "draws": 0,
-      "winRate": 0.4, "forfeits": 1, "matchesPlayed": 2,
+      "forfeits": 1, "matchesPlayed": 2,
       "lastGameAt": "2026-11-21T18:02:11Z" }
   ],
   "me": { "rank": 2, "rating": 1544 }
@@ -405,7 +405,6 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 | `status` | **这条赛道的**状态：`upcoming` 返回空列表（还没人打过）；`ongoing` 显示实时榜；`ended` 显示冻结快照 |
 | `gamesPlayed` | `wins + losses + draws`。**有效**局数，作废局不在任何一项里（L24）。实时榜和冻结快照都有，快照里的值是冻结那一刻抄下来的 |
 | `wins` / `losses` / `draws` | 计分的胜、负、平。`a_win` / `b_win` 里的 a/b 是对局的两侧，不是「谁先手」 |
-| `winRate` | `wins / gamesPlayed`；一局都没计分时是 **`null`**，不是 0。只有作废局的人没输过任何一局 |
 | `forfeits` | **这个人被判罚**的局数，不是「他在场但作废」的局数——对手违规不算你的 forfeit |
 | `matchesPlayed` | 这个人在本赛道**发起过**的 match 数（running / finished / aborted）。被别人抽中去打的局不算——`matches.user_id` 是发起人。排队时取消的没开始过，也不算 |
 | `lastGameAt` | 这条赛道上最后一次打完一局的时间；没有则是 `null` |
