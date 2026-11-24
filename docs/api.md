@@ -850,6 +850,51 @@ neutral rows.
 
 **Cost.** Both histograms are indexed generated columns (`versus_records_verdict`, `versus_records_reason`); the query is flat in the number of games.
 
+### GET `/api/problem/{id}/submission/{submissionId}`
+
+**public** · One program: its identity, and everything it did.
+
+Reached by id. There is no collection endpoint — a bare `/submission` is a
+404 — because a submission is either named or found through a player's
+history (L64).
+
+**200**
+
+```json
+{
+  "submissionId": 110,
+  "username": "why",
+  "track": "ai",
+  "codeHash": "f48cc11d018dfdf8e83677074894c298c087f9723c125c1f3c1b5e057fae29f1",
+  "sizeBytes": 32794,
+  "submittedAt": "2026-11-24T10:26:34Z",
+  "isActive": true,
+  "frozen": false,
+
+  "games": 20,
+  "outcomes": { "win": 15, "loss": 5, "draw": 0,
+                "violation": 0, "no_contest": 0 },
+  "tags": { "black_win": 7, "black_lose": 2,
+            "white_win": 8, "white_lose": 3 },
+  "firstGameAt": "2026-11-24T10:28:18Z",
+  "lastGameAt": "2026-11-24T10:31:31Z",
+  "gamesOnRecord": 20
+}
+```
+
+| Field | Notes |
+|---|---|
+| `outcomes` | The platform's five ways a game can end, **from this program's side**. `violation` means the game was voided against it. |
+| `tags` | The pack's own vocabulary, with the five above removed — they are the same facts in different words, and repeating them would make a client render "win" twice. |
+| `games` | `sum(outcomes)`. Accumulated at settlement. |
+| `gamesOnRecord` | A `COUNT(*)` over `versus_records` for this submission. **Equal to `games` when the counts are healthy**; a gap means the accumulated counts and the games themselves disagree, which is worth being able to see. |
+| `firstGameAt` / `lastGameAt` | `null` when the program has not played. |
+
+**No source code.** The response identifies the program by digest; the code
+itself is never returned by any endpoint (L64).
+
+**404 `submission_not_found`** — no such id, or it belongs to another problem.
+
 ### GET `/api/problem/{id}/record/{recordId}`
 
 **login** · One finished game: the platform's identity block, plus whatever

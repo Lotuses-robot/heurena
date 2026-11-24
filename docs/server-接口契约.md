@@ -530,6 +530,43 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **成本。** 两个直方图都走索引生成列（`versus_records_verdict`、`versus_records_reason`），查询耗时与对局数无关。
 
+### GET `/api/problem/{id}/submission/{submissionId}`
+
+**公开** · 一份提交：身份 + 它打过的全部对局统计。
+
+按 id 取。**没有列表端点**——裸 `/submission` 是 404；一份提交要么按 id 指名，要么经由某个玩家的时间线找到（L64）。
+
+**成功** `200`
+
+```json
+{
+  "submissionId": 110, "username": "why", "track": "ai",
+  "codeHash": "f48cc11d018dfdf8e83677074894c298c087f9723c125c1f3c1b5e057fae29f1",
+  "sizeBytes": 32794,
+  "submittedAt": "2026-11-24T10:26:34Z",
+  "isActive": true, "frozen": false,
+
+  "games": 20,
+  "outcomes": {"win": 15, "loss": 5, "draw": 0, "violation": 0, "no_contest": 0},
+  "tags": {"black_win": 7, "black_lose": 2, "white_win": 8, "white_lose": 3},
+  "firstGameAt": "2026-11-24T10:28:18Z",
+  "lastGameAt": "2026-11-24T10:31:31Z",
+  "gamesOnRecord": 20
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `outcomes` | 平台五值，**从这份代码的视角**。`violation` 表示这局被判罚作废在它头上 |
+| `tags` | 题包词汇，已剔除上面五个——同一批事实的另一种说法，重复给会让前端把「赢」渲染两次 |
+| `games` | `sum(outcomes)`，结算时累加 |
+| `gamesOnRecord` | 直接 `COUNT(*)` `versus_records`。**计数健康时等于 `games`**；不等说明累加的数和实际局数对不上——能看出这一点是有用的 |
+| `firstGameAt` / `lastGameAt` | 没打过就是 `null` |
+
+**不返回源码。** 用哈希标识程序，任何端点都不返回代码原文（L64）。
+
+**`404 submission_not_found`** —— 没有这个 id，或者它属于另一道题。
+
 ### GET `/api/problem/{id}/record/{recordId}`
 
 一局已结束的对局：平台的身份字段 + 题包自己打包的 `data`。
