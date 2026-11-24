@@ -89,7 +89,8 @@ class Base(unittest.TestCase):
         self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (record_id,))
         from heurena_server.versus import settle
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": result}, now=now)
+                     outcome={"result": result, "reason": "test",
+                         "aTags": [], "bTags": []}, now=now)
 
     def running_match_with_one_game(self, target=10):
         alice, bob = self.user("alice"), self.user("bob")

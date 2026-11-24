@@ -33,13 +33,43 @@ class TestParsing(unittest.TestCase):
             "b_violation",
         ):
             with self.subTest(value=value):
-                outcome, verdict = parse_outcome({"result": value})
+                outcome, verdict = parse_outcome(
+                    {"result": value, "reason": "test",
+                     "aTags": [], "bTags": []})
                 self.assertEqual(verdict, value)
 
     def test_extra_fields_are_stored_untouched(self):
-        payload = {"result": "a_win", "reason": "five_in_a_row", "moves": [1, 2, 3]}
+        payload = {"result": "a_win", "reason": "five_in_a_row",
+                   "aTags": ["black", "win"], "bTags": ["white", "lose"],
+                   "moves": [1, 2, 3]}
         outcome, _ = parse_outcome(payload)
         self.assertEqual(outcome, payload)
+
+
+class TestReasonIsRequired(unittest.TestCase):
+    """L60: the platform counts `reason`, so a judge must supply one.
+
+    Optional would mean the histogram is silently incomplete for whichever
+    pack forgot it -- an organiser reading "five_in_a_row: 1781" would have
+    no way to tell that 600 games went uncounted.
+    """
+
+    def test_a_missing_reason_is_rejected(self):
+        with self.assertRaises(OutcomeError):
+            parse_outcome({"result": "a_win", "aTags": [], "bTags": []})
+
+    def test_a_non_string_reason_is_rejected(self):
+        for bad in (None, 1, ["x"], {"r": "x"}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(OutcomeError):
+                    parse_outcome({"result": "a_win", "reason": bad,
+                           "aTags": [], "bTags": []})
+
+    def test_an_empty_reason_is_allowed(self):
+        """Empty is a value a pack can choose; the platform does not judge it."""
+        outcome, _ = parse_outcome(
+            {"result": "a_win", "reason": "", "aTags": [], "bTags": []})
+        self.assertEqual(outcome["reason"], "")
 
 
 class TestRejections(unittest.TestCase):
@@ -70,11 +100,14 @@ class TestRejections(unittest.TestCase):
 class TestSize(unittest.TestCase):
     def test_over_the_limit_is_rejected(self):
         with self.assertRaises(OutcomeError):
-            parse_outcome({"result": "draw", "blob": "x" * MAX_BYTES})
+            parse_outcome({"result": "draw", "reason": "test",
+                           "aTags": [], "bTags": [],
+                           "blob": "x" * MAX_BYTES})
 
     def test_just_under_the_limit_is_accepted(self):
         # The check is on the serialised size, not a guess about it.
-        payload = {"result": "draw", "blob": ""}
+        payload = {"result": "draw", "reason": "test",
+                   "aTags": [], "bTags": [], "blob": ""}
         overhead = len(json.dumps(payload).encode("utf-8"))
         payload["blob"] = "x" * (MAX_BYTES - overhead - 1)
         outcome, _ = parse_outcome(payload)

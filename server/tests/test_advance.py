@@ -175,7 +175,7 @@ class TestStartingGames(VersusCase):
                          (record_id,))
         self.cur.execute(
             "UPDATE versus_records SET outcome=? WHERE record_id=?",
-            ('{"result":"a_win"}', record_id))
+            ('{"result": "a_win", "reason": "test", "aTags": [], "bTags": []}', record_id))
         self._fail_games(m, 2)
         advance.run(self.cur, now=NOW, gate=1)
         self.assertEqual(self.status_of(m), "running",
@@ -205,7 +205,7 @@ class TestStartingGames(VersusCase):
             "UPDATE versus_records SET outcome=?, rating_a_before=1500,"
             " rating_a_after=1516, rating_b_before=1500, rating_b_after=1484"
             " WHERE record_id=?",
-            ('{"result":"a_win"}', record_id),
+            ('{"result": "a_win", "reason": "test", "aTags": [], "bTags": []}', record_id),
         )
         advance.run(self.cur, now=NOW, gate=1)
         self.assertEqual(len(self.records_of(m)), 2)
@@ -219,7 +219,7 @@ class TestStartingGames(VersusCase):
         self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (first,))
         self.cur.execute(
             "UPDATE versus_records SET outcome=? WHERE record_id=?",
-            ('{"result":"b_violation"}', first),
+            ('{"result": "b_violation", "reason": "test", "aTags": [], "bTags": []}', first),
         )
         advance.run(self.cur, now=NOW, gate=1)
         indexes = [
@@ -262,7 +262,7 @@ class TestStartingGames(VersusCase):
         self.cur.execute("UPDATE records SET state='finished' WHERE id=?", (first,))
         self.cur.execute(
             "UPDATE versus_records SET outcome=? WHERE record_id=?",
-            ('{"result":"a_win"}', first),
+            ('{"result": "a_win", "reason": "test", "aTags": [], "bTags": []}', first),
         )
         advance.run(self.cur, now=NOW, gate=1)
         seeds = [
@@ -296,7 +296,7 @@ class TestMatchEnd(VersusCase):
             "UPDATE versus_records SET outcome=?, rating_a_before=1500,"
             " rating_a_after=1516, rating_b_before=1500, rating_b_after=1484"
             " WHERE record_id=?",
-            ('{"result":"a_win"}', record_id),
+            ('{"result": "a_win", "reason": "test", "aTags": [], "bTags": []}', record_id),
         )
         advance.run(self.cur, now=NOW, gate=1)
         self.assertEqual(self.status_of(m), "finished")
@@ -553,7 +553,7 @@ class TestSnapshots(VersusCase):
         self.cur.execute(
             "INSERT INTO versus_records (record_id,match_id,game_index,"
             " player_a,player_b,outcome)"
-            " VALUES (?,?,2,?,?,'{\"result\":\"a_win\"}')",
+            " VALUES (?,?,2,?,?,'{\"result\": \"a_win\", \"reason\": \"test\", \"aTags\": [], \"bTags\": []}')",
             (record_id, match_id, alice, opponent))
         self.cur.execute(
             "UPDATE records SET state='finished' WHERE id=?", (record_id,))

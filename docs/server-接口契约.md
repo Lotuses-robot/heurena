@@ -494,6 +494,44 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 **记录里没有颜色。** 平台不知道这一局谁执黑——那是 Judge 用这一局的种子决定的（见 `docs/server-数据模型.md` §4.2）。
 
+### GET `/api/problems/{id}/stats`
+
+**公开** · 已结束对局的统计。
+
+**参数**
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `track` | 所有赛道 | 只看一条赛道；不传就是整道题合计 |
+| `by` | 所有人 | 用户名，只看这个人参与的对局（他在哪一侧都算）|
+
+**成功** `200`
+
+```json
+{
+  "total": 2151, "games": 2143, "noVerdict": 8,
+  "verdicts": {"a_win": 1090, "b_win": 1048, "draw": 10,
+               "a_violation": 7, "b_violation": 4},
+  "decided": 2138, "draws": 10, "voids": 11, "aWinRate": 0.5098,
+  "reasons": [{"reason": "five_in_a_row", "count": 1781},
+              {"reason": "illegal_move", "count": 201}]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `verdicts` | **五个键永远都在**，没有就是 0——画图的前端不用先问有哪些键 |
+| `reasons` | 列表，按次数排序。值是**题包自己的词汇**（`five_in_a_row`、`reversed:foul`），平台只数不解释 |
+| `tags` | 按人累计的标签次数（L61）。不带 `by` 是全部玩家合计，带 `by` 是那个人的。每个标签是 judge 写的**完整短语**（`black win`、`white lose`）|
+| `noVerdict` | 评测失败、judge 没给结果的对局。计入 `total`，不计入任何直方图 |
+| `decided` | `a_win + b_win`。`aWinRate` 的分母不含平局和作废——两者都不说明任何一方的强弱 |
+
+**`verdict` 和 `reason` 来自平台契约**，不是 `data`——所以这个请求对每个 versus 题都成立，数字可以横向比较。
+
+**`tags` 正相反，而且是有意的**：短语是题包的，平台只数不解释。两道题的词汇会不一样。标签记在**提供它的那一侧的玩家**头上——`aTags` 给 `playerA`，`bTags` 给 `playerB`——所以「这个人执黑多少次」是 `?by=<用户>` 再加上过滤 `black` 标签。
+
+**成本。** 两个直方图都走索引生成列（`versus_records_verdict`、`versus_records_reason`），查询耗时与对局数无关。
+
 ### GET `/api/problems/{id}/record/{recordId}`
 
 一局已结束的对局：平台的身份字段 + 题包自己打包的 `data`。

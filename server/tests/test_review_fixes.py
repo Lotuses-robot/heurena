@@ -98,14 +98,14 @@ class TestAbortedMatchDoesNotMoveRatings(SettleCase):
     def test_an_aborted_match_leaves_ratings_alone(self):
         record_id = self.game("aborted")
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_win"}, now=NOW)
+                     outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.assertEqual(self.rating(self.alice), 1500)
         self.assertEqual(self.rating(self.bob), 1500)
 
     def test_the_result_is_still_stored_for_diagnosis(self):
         record_id = self.game("aborted")
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_win"}, now=NOW)
+                     outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         outcome, verdict = self.cur.execute(
             "SELECT outcome, verdict FROM versus_records WHERE record_id=?",
             (record_id,),
@@ -121,13 +121,13 @@ class TestAbortedMatchDoesNotMoveRatings(SettleCase):
     def test_a_cancelled_match_also_leaves_ratings_alone(self):
         record_id = self.game("cancelled")
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "b_win"}, now=NOW)
+                     outcome={"result": "b_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.assertEqual(self.rating(self.alice), 1500)
 
     def test_a_running_match_still_rates_normally(self):
         record_id = self.game("running")
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_win"}, now=NOW)
+                     outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.assertGreater(self.rating(self.alice), 1500)
 
 

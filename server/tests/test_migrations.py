@@ -105,7 +105,7 @@ class UpgradeCase(unittest.TestCase):
             " VALUES (30,'gomoku','s','{}',2,'finished',?)", (NOW,))
         c.execute(
             "INSERT INTO versus_records (record_id,match_id,game_index,player_a,"
-            " player_b,outcome) VALUES (30,20,1,1,2,'{\"result\":\"a_win\"}')")
+            " player_b,outcome) VALUES (30,20,1,1,2,'{\"result\": \"a_win\", \"reason\": \"test\", \"aTags\": [], \"bTags\": []}')")
         c.execute(
             "INSERT INTO rating_snapshots (problem_id,user_id,rating,rank,frozen_at)"
             " VALUES ('gomoku',1,1620,1,?)", (NOW,))

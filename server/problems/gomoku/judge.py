@@ -187,6 +187,44 @@ def ask(handle, side, opponent_last):
         raise Forfeit(side, "unreadable", repr(line)) from None
 
 
+#: Phrases a side's outcome produces, as whole facts the platform counts
+#: without interpreting (L61).
+#:
+#: The colour comes from `black`; the outcome from `result`. A pack that
+#: wanted a different vocabulary would change this function, not the platform.
+#: The platform verdict, from **one side's** point of view.
+#:
+#: `a_win` is a win for side a and a loss for side b -- mapping both to
+#: "win" would tag the loser as a winner, which is the mistake this table
+#: exists to make impossible.
+_RESULT_WORD = {
+    "a_win": ("win", "lose"),
+    "b_win": ("lose", "win"),
+    "draw": ("draw", "draw"),
+    "a_violation": ("violation", "no-contest"),
+    "b_violation": ("no-contest", "violation"),
+}
+
+
+def _tags(result, black):
+    """`(aTags, bTags)` for one finished game.
+
+    Two phrases per side: the colour it played and how it ended. `aTags`
+    always describes side a, whatever that side happened to be -- the
+    platform credits each list to the player on that side, so a reversed
+    orientation would credit the wrong person.
+
+    The pair is written as two independent phrases rather than one compound
+    (`"black"`, `"win"`) because the platform lists and counts them
+    separately; a reader wanting "black wins" filters on both.
+    """
+    # `black` is the side that had black stones; the other side had white.
+    a_colour = "black" if black == "a" else "white"
+    b_colour = "white" if black == "a" else "black"
+    a_word, b_word = _RESULT_WORD.get(result, ("unknown", "unknown"))
+    return [a_colour, a_word], [b_colour, b_word]
+
+
 def play(handles, black, seed):
     """Run one game. Returns the outcome dict, ready to send.
 
@@ -210,6 +248,7 @@ def play(handles, black, seed):
     current = black
 
     def outcome(result, reason, *, foul=None, extra=None):
+        a_tags, b_tags = _tags(result, black)
         snapshot = [["" if cell is None else
                      ("b" if cell == renju.BLACK else "w") for cell in row]
                     for row in board]
@@ -239,6 +278,8 @@ def play(handles, black, seed):
             "timing": {side: {"moves": per_side[side]["moves"]}
                        for side in ("a", "b")},
             "board": snapshot,
+            "aTags": a_tags,
+            "bTags": b_tags,
         }
         if foul is not None:
             collected["foul"] = foul

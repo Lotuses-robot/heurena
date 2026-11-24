@@ -79,6 +79,10 @@ CREATE TABLE versus_records (
   outcome        TEXT,                      -- the judge's answer, verbatim, <= 1 MB
   verdict        TEXT GENERATED ALWAYS AS
                    (json_extract(outcome, '$.result')) VIRTUAL,
+  -- L60: `reason` is required in the outcome, and counting it is how an
+  -- organiser sees whether games end by play or by failure. Indexed below.
+  reason         TEXT GENERATED ALWAYS AS
+                   (json_extract(outcome, '$.reason')) VIRTUAL,
 
   -- Ratings at the moment of settlement. Not derivable afterwards: later games
   -- move the rating, so "what was he on then" has to be recorded now.
@@ -94,6 +98,7 @@ CREATE TABLE versus_records (
 
 CREATE INDEX versus_records_by_match ON versus_records(match_id, record_id);
 CREATE INDEX versus_records_verdict ON versus_records(verdict);
+CREATE INDEX versus_records_reason ON versus_records(reason);
 CREATE INDEX versus_records_by_player_a ON versus_records(player_a, record_id);
 CREATE INDEX versus_records_by_player_b ON versus_records(player_b, record_id);
 
@@ -124,3 +129,27 @@ CREATE TABLE rating_snapshots (
   frozen_at    TEXT    NOT NULL,
   PRIMARY KEY (problem_id, user_id, track)
 );
+-- L61: per-player tag counts. Each game's outcome carries `aTags` and
+-- `bTags`; the platform credits side a's list to the player on side a and
+-- counts every phrase.
+--
+-- Stored, not derived: the alternative is a JSON scan over every finished
+-- game (`json_each` on two paths), which grows with the table. The counter
+-- is written in the same transaction as the settlement, so it can never be
+-- ahead of `versus_records` -- and a rebuild is one GROUP BY if it drifts.
+--
+-- `tag` is the pack's whole phrase ("black win"), not a parsed pair: the
+-- platform lists and counts, it does not interpret (L57's rule, applied to
+-- statistics).
+CREATE TABLE player_tags (
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  problem_id  TEXT    NOT NULL REFERENCES problems(id),
+  track       TEXT    NOT NULL DEFAULT 'main',
+  tag         TEXT    NOT NULL,
+  count       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, problem_id, track, tag)
+);
+
+-- The read path: "this player's tags on this track", and "what tags exist
+-- on this track at all".
+CREATE INDEX player_tags_by_problem ON player_tags(problem_id, track, tag);

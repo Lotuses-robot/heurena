@@ -773,6 +773,54 @@ neutral rows.
 | 404 | `track_not_found` | The problem does not declare this track |
 | 404 | `user_not_found` | `by` names a username nobody has |
 
+### GET `/api/problems/{id}/stats`
+
+**public** · Counts over finished games.
+
+**Query**
+
+| Parameter | Default | Notes |
+|---|---|---|
+| `track` | every track | One declared track id. Omitted sums the whole problem. |
+| `by` | every player | A username. Narrows to the games that player was in, either side. |
+
+**200**
+
+```json
+{
+  "total": 2151,
+  "games": 2143,
+  "noVerdict": 8,
+  "verdicts": {
+    "a_win": 1090, "b_win": 1048, "draw": 10,
+    "a_violation": 7, "b_violation": 4
+  },
+  "decided": 2138,
+  "draws": 10,
+  "voids": 11,
+  "aWinRate": 0.5098,
+  "reasons": [
+    { "reason": "five_in_a_row", "count": 1781 },
+    { "reason": "illegal_move", "count": 201 },
+    { "reason": "reversed:foul", "count": 90 }
+  ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `verdicts` | **Always all five keys**, zero included — a chart should not have to know which exist. |
+| `reasons` | A list, sorted by count. The values are **the pack's own vocabulary** (`five_in_a_row`, `reversed:foul`); the platform counts them and does not interpret them. |
+| `tags` | Per-player tag counts (L61). Without `by`, summed over every player; with `by`, that player's own. Each tag is a **whole phrase** the judge wrote (`black win`, `white lose`). |
+| `noVerdict` | Games whose evaluation failed before a judge answered. In `total`, in neither histogram. |
+| `decided` | `a_win + b_win`. Draws and voids are excluded from `aWinRate`: neither says anything about either side's strength. |
+
+**`verdict` and `reason` come from the platform's contract**, not from `data` — so the same request works on every versus problem, and the numbers are comparable across them.
+
+**`tags` is the opposite**, and deliberately: the phrases are the pack's, the platform only counts them. Two packs will use different vocabularies. A tag is credited to the **player on the side whose list it came from** — `aTags` to `playerA`, `bTags` to `playerB` — so "how often was this player black" is `?by=<user>` plus filtering on the `black` tag.
+
+**Cost.** Both histograms are indexed generated columns (`versus_records_verdict`, `versus_records_reason`); the query is flat in the number of games.
+
 ### GET `/api/problems/{id}/record/{recordId}`
 
 **login** · One finished game: the platform's identity block, plus whatever

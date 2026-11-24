@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 
-from heurena_server.versus.rules import membership
+from heurena_server.versus.rules import membership, outcomes
 
 INITIAL_RATING = 1500
 
@@ -375,3 +375,159 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
     if isinstance(data, dict):
         detail["data"] = data
     return detail
+
+
+# ── statistics ───────────────────────────────────────────────────────────────
+#
+# Everything here reads **platform fields only**: `verdict`, `reason`,
+# `player_a/b` and `matches`. The judge's `outcome.data` is a pack's private
+# shape -- gomoku puts a board in it, the next problem may put something else
+# -- so no statistic may depend on it.
+#
+# `reason` is the one field a pack chooses that the platform counts (L60).
+# The values differ per pack (`five_in_a_row`, `reversed:foul`, …) and the
+# platform does not interpret them; it reports a histogram. `verdict` is the
+# fixed five-value contract, so its keys are always all five.
+#
+# Both are indexed generated columns (schedule: `versus_records_verdict`,
+# `versus_records_reason`), which is what keeps these queries flat as the
+# table grows.
+
+
+def _stats_where(problem_id: str, track: str | None,
+                 player_id: int | None, *, records: bool = False
+                 ) -> tuple[str, list]:
+    """The shared filter, optionally narrowed.
+
+    `records=True` adds `rec.state = 'finished'` and must match
+    `_STATS_FROM_RECORDS`; without it the caller uses `_STATS_FROM`, where
+    "finished" is implied by the histogram key being non-null.
+    """
+    clauses = ["m.problem_id = ?"]
+    if records:
+        clauses.append("rec.state = 'finished'")
+    params: list = [problem_id]
+    if track is not None:
+        clauses.append("m.track = ?")
+        params.append(track)
+    if player_id is not None:
+        clauses.append("(v.player_a = ? OR v.player_b = ?)")
+        params += [player_id, player_id]
+    return " AND ".join(clauses), params
+
+
+#: The histograms join `versus_records` to `matches` and nothing else.
+#:
+#: Joining `records` as well cost 171 ms against 18 ms on 2180 games: the
+#: query plan then walked `matches_by_track`, looked up every match's records
+#: by match id, and touched `records` once per row -- so the index on `reason`
+#: was never used.
+#:
+#: Dropping it is exact, not an approximation: both histogram keys are
+#: `IS NOT NULL` filters on columns generated from `outcome`, and `outcome` is
+#: only written when a result is settled. The one thing `records` still
+#: answers is "finished with no result", which is why `noVerdict` keeps it.
+_STATS_FROM = """
+  FROM versus_records v
+  JOIN matches m ON m.id = v.match_id
+"""
+
+#: `noVerdict` needs the record's state: the 8 games whose evaluation failed
+#: have a finished record and no outcome.
+_STATS_FROM_RECORDS = """
+  FROM versus_records v
+  JOIN records rec ON rec.id = v.record_id
+  JOIN matches m ON m.id = v.match_id
+"""
+
+
+def stats(cur, *, problem_id: str, track: str | None,
+          player_id: int | None) -> dict:
+    """Counts over finished games.
+
+    Two histograms and a few sums, each one indexed GROUP BY. Nothing here
+    scales with the number of games beyond the index scan.
+
+    `verdicts` always carries all five contract values, zero included: a
+    client drawing a bar chart should not have to know which keys exist.
+
+    `reasons` is a list, not a map: the values are a pack's vocabulary and
+    the client should render whatever arrives. Sorted by count, ties by name,
+    so two identical requests return the same order.
+
+    `noVerdict` counts games whose evaluation failed before a judge answered.
+    They are in `total` but in neither histogram -- a fact about the platform,
+    not about a player.
+    """
+    where, params = _stats_where(problem_id, track, player_id)
+
+    cur.execute(
+        f"SELECT v.verdict, COUNT(*) {_STATS_FROM} WHERE {where}"
+        f" AND v.verdict IS NOT NULL GROUP BY v.verdict",
+        params,
+    )
+    counted = dict(cur.fetchall())
+    verdicts = {value: counted.get(value, 0) for value in outcomes.RESULTS}
+
+    cur.execute(
+        f"SELECT v.reason, COUNT(*) {_STATS_FROM} WHERE {where}"
+        f" AND v.reason IS NOT NULL GROUP BY v.reason",
+        params,
+    )
+    reasons = [{"reason": r, "count": n}
+               for r, n in sorted(cur.fetchall(), key=lambda x: (-x[1], x[0]))]
+
+    nv_where, nv_params = _stats_where(problem_id, track, player_id,
+                                       records=True)
+    no_verdict = cur.execute(
+        f"SELECT COUNT(*) {_STATS_FROM_RECORDS}"
+        f" WHERE {nv_where} AND v.verdict IS NULL",
+        nv_params,
+    ).fetchone()[0]
+
+    games = sum(verdicts.values())
+    decided = verdicts["a_win"] + verdicts["b_win"]
+    return {
+        "total": games + no_verdict,
+        "games": games,
+        "noVerdict": no_verdict,
+        "verdicts": verdicts,
+        # Excludes draws and voids: neither says anything about either
+        # player's strength, and counting them as half a win would invent a
+        # number the platform never recorded.
+        "decided": decided,
+        "draws": verdicts["draw"],
+        "voids": verdicts["a_violation"] + verdicts["b_violation"],
+        "aWinRate": (verdicts["a_win"] / decided) if decided else None,
+        "reasons": reasons,
+        "tags": _tags(cur, problem_id=problem_id, track=track,
+                      player_id=player_id),
+    }
+
+
+def _tags(cur, *, problem_id: str, track: str | None,
+          player_id: int | None) -> list[dict]:
+    """Tag counts, summed over the players in scope.
+
+    Without `player_id` this is "how many times was `black win` credited on
+    this problem" -- the sum over everybody, which is what the whole-problem
+    view wants. With one, it is that player's own counts.
+
+    Either way it is one indexed GROUP BY over `player_tags`, whose scope is
+    (problem, track) -- not a scan of the games.
+    """
+    where = ["problem_id = ?"]
+    params: list = [problem_id]
+    if track is not None:
+        where.append("track = ?")
+        params.append(track)
+    if player_id is not None:
+        where.append("user_id = ?")
+        params.append(player_id)
+    cur.execute(
+        f"SELECT tag, SUM(count) AS n FROM player_tags"
+        f" WHERE {' AND '.join(where)}"
+        f" GROUP BY tag ORDER BY n DESC, tag",
+        params,
+    )
+    return [{"tag": tag, "count": n} for tag, n in cur.fetchall()]

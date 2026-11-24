@@ -101,7 +101,9 @@ class VersusCase(unittest.TestCase):
         record_id, key = self.start_game(a, b, match_id)
         self.finish(key)
         settle.apply(
-            self.cur, record_id=record_id, outcome={"result": verdict}, now=NOW
+            self.cur, record_id=record_id,
+            outcome={"result": verdict, "reason": "test",
+                     "aTags": [], "bTags": []}, now=NOW
         )
         return record_id
 
@@ -154,7 +156,8 @@ class TestNormalResult(VersusCase):
         settle.apply(
             self.cur,
             record_id=record_id,
-            outcome={"result": "a_win", "reason": "five_in_a_row", "moves": 23},
+            outcome={"result": "a_win", "reason": "five_in_a_row",
+                     "aTags": [], "bTags": [], "moves": 23},
             now=NOW,
         )
         outcome = self.row(record_id)[0]
@@ -200,7 +203,9 @@ class TestMatchCompletion(VersusCase):
         else:
             claimed = rec.get(self.cur, record_id)
         rec.finish(self.cur, key=claimed.key, now=NOW)
-        settle.apply(self.cur, record_id=record_id, outcome={"result": verdict}, now=NOW)
+        settle.apply(self.cur, record_id=record_id,
+                     outcome={"result": verdict, "reason": "test",
+                     "aTags": [], "bTags": []}, now=NOW)
 
     def setUp(self):
         super().setUp()
@@ -405,14 +410,14 @@ class TestRefusals(VersusCase):
         # The route only reaches settle after `finish` said ok, so this is a
         # caller bug rather than a user-visible path. Loud is right.
         with self.assertRaises(KeyError):
-            settle.apply(self.cur, record_id=999999, outcome={"result": "a_win"}, now=NOW)
+            settle.apply(self.cur, record_id=999999, outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
 
     def test_a_bad_outcome_changes_nothing(self):
         record_id, key = self.start_game()
         self.finish(key)
         with self.assertRaises(ValueError):
             settle.apply(
-                self.cur, record_id=record_id, outcome={"result": "black_win"}, now=NOW
+                self.cur, record_id=record_id, outcome={"result": "black_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW
             )
         self.assertEqual(self.rating(self.alice), 1500)
         self.assertIsNone(self.row(record_id)[1], "no verdict was written")
@@ -420,3 +425,44 @@ class TestRefusals(VersusCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestTagsAreCredited(VersusCase):
+    """L61: `aTags` go to player a, `bTags` to player b, counted per phrase."""
+
+    def _tags(self, user):
+        return dict(self.cur.execute(
+            "SELECT tag, count FROM player_tags WHERE user_id=?",
+            (user,)).fetchall())
+
+    def test_each_side_gets_its_own_list(self):
+        record_id, key = self.start_game()
+        self.finish(key)
+        settle.apply(
+            self.cur, record_id=record_id, now=NOW,
+            outcome={"result": "a_win", "reason": "five_in_a_row",
+                     "aTags": ["black", "win"], "bTags": ["white", "lose"]})
+        self.assertEqual(self._tags(self.alice), {"black": 1, "win": 1})
+        self.assertEqual(self._tags(self.bob), {"white": 1, "lose": 1})
+
+    def test_counts_accumulate_across_games(self):
+        for _ in range(3):
+            record_id, key = self.start_game()
+            self.finish(key)
+            settle.apply(
+                self.cur, record_id=record_id, now=NOW,
+                outcome={"result": "a_win", "reason": "five_in_a_row",
+                         "aTags": ["black", "win"],
+                         "bTags": ["white", "lose"]})
+        self.assertEqual(self._tags(self.alice), {"black": 3, "win": 3})
+
+    def test_a_voided_game_still_credits_tags(self):
+        """The rating is untouched (L24); the fact is still a fact."""
+        record_id, key = self.start_game()
+        self.finish(key)
+        settle.apply(
+            self.cur, record_id=record_id, now=NOW,
+            outcome={"result": "a_violation", "reason": "crashed",
+                     "aTags": ["black", "violation"],
+                     "bTags": ["white", "no-contest"]})
+        self.assertEqual(self._tags(self.alice), {"black": 1, "violation": 1})
+        self.assertEqual(self._tags(self.bob), {"white": 1, "no-contest": 1})

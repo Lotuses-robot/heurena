@@ -525,7 +525,7 @@ class TestGameHistory(StoreCase):
         self.cur.execute(
             "INSERT INTO versus_records (record_id,match_id,game_index,player_a,"
             " player_b,outcome) VALUES (?,?,1,?,?,?)",
-            (record_id, match_id, alice, bob, '{"result":"a_violation"}'),
+            (record_id, match_id, alice, bob, '{"result": "a_violation", "reason": "test", "aTags": [], "bTags": []}'),
         )
         row = self.feed()[0]
         self.assertIsNone(row["ratingAAfter"])
@@ -597,13 +597,13 @@ class TestGameDetail(StoreCase):
         a, b = self.user("a"), self.user("b")
         payload = {"board": [[""]], "moves": [[0, 0]],
                    "somethingNew": {"nested": True}}
-        rid = self.play(a, b, outcome={"result": "a_win", "data": payload})
+        rid = self.play(a, b, outcome={"result": "a_win", "reason": "test", "data": payload})
         self.assertEqual(self.detail(rid)["data"], payload)
 
     def test_nothing_outside_data_is_exposed(self):
         """`seed`, `players` and `stderrTail` stay in the database."""
         a, b = self.user("a"), self.user("b")
-        outcome = {"result": "a_win", "seed": "s3cret",
+        outcome = {"result": "a_win", "reason": "test", "seed": "s3cret",
                    "players": {"a": {"stderrTail": "boom", "exitCode": 1}},
                    "stderrTail": "boom",
                    "data": {"moves": []}}
@@ -615,13 +615,13 @@ class TestGameDetail(StoreCase):
     def test_a_judge_without_data_yields_no_data(self):
         """An older pack (or a failed evaluation) has no `data` key."""
         a, b = self.user("a"), self.user("b")
-        d = self.detail(self.play(a, b, outcome={"result": "a_win",
+        d = self.detail(self.play(a, b, outcome={"result": "a_win", "reason": "test",
                                                  "moves": [[1, 1]]}))
         self.assertNotIn("data", d)
 
     def test_data_of_the_wrong_type_is_dropped(self):
         a, b = self.user("a"), self.user("b")
-        d = self.detail(self.play(a, b, outcome={"result": "a_win",
+        d = self.detail(self.play(a, b, outcome={"result": "a_win", "reason": "test",
                                                  "data": "not an object"}))
         self.assertNotIn("data", d)
 

@@ -232,7 +232,7 @@ class TestRatingsAreSeparate(TrackCase):
         record_id = self.cur.execute(
             "SELECT record_id FROM versus_records").fetchone()[0]
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_win"}, now=NOW)
+                     outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.cur.execute(
             "INSERT INTO ratings (user_id,problem_id,track,value,updated_at)"
             " VALUES (?,?,?,1500,?)", (alice, "gomoku", "human", NOW))
@@ -287,7 +287,7 @@ class TestFreezingIsSeparate(TrackCase):
         record_id = self.finish_a_game(match_id, verdict="a_violation")
         from heurena_server.versus import settle
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_violation"}, now=NOW)
+                     outcome={"result": "a_violation", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.assertTrue(store.active_submission(
             self.cur, user_id=alice, problem_id="gomoku", track="ai")["frozen"])
         human = store.active_submission(
@@ -310,7 +310,7 @@ class TestFreezingIsSeparate(TrackCase):
         record_id = self.finish_a_game(match_id, verdict="a_violation")
         from heurena_server.versus import settle
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_violation"}, now=NOW)
+                     outcome={"result": "a_violation", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.assertEqual(self.status(alice, "ai"), "aborted")
         self.assertEqual(self.status(alice, "human"), "queued",
                          "the human-track match must survive")
@@ -338,12 +338,12 @@ class TestFreezingIsSeparate(TrackCase):
         self.finish_a_game(human_match)
         from heurena_server.versus import settle
         settle.apply(self.cur, record_id=record_id,
-                     outcome={"result": "a_win"}, now=NOW)
+                     outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         human_record = self.cur.execute(
             "SELECT record_id FROM versus_records WHERE match_id=?",
             (human_match,)).fetchone()[0]
         settle.apply(self.cur, record_id=human_record,
-                     outcome={"result": "a_win"}, now=NOW)
+                     outcome={"result": "a_win", "reason": "test", "aTags": [], "bTags": []}, now=NOW)
         self.cur.execute(
             "UPDATE submissions SET frozen_at=? WHERE user_id=? AND track='ai'",
             (NOW, alice))
@@ -483,7 +483,7 @@ class TestTheGamesFeed(TrackCase):
             "UPDATE records SET state='finished', finished_at=? WHERE id=?",
             (NOW, record_id))
         self.cur.execute(
-            "UPDATE versus_records SET outcome='{\"result\":\"a_win\"}'"
+            "UPDATE versus_records SET outcome='{\"result\": \"a_win\", \"reason\": \"test\", \"aTags\": [], \"bTags\": []}'"
             " WHERE record_id=?", (record_id,))
         self.cur.execute("UPDATE matches SET status='finished' WHERE id=?",
                          (match_id,))

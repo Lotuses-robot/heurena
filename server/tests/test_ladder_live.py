@@ -57,7 +57,7 @@ class LadderCase(unittest.TestCase):
             self.cur, problem_id="gomoku", seed="s", files={}, players=2, now=NOW)
         self.cur.execute(
             "INSERT INTO versus_records (record_id,match_id,game_index,"
-            " player_a,player_b,outcome) VALUES (?,?,1,?,?,'{\"result\":\"a_win\"}')",
+            " player_a,player_b,outcome) VALUES (?,?,1,?,?,'{\"result\": \"a_win\", \"reason\": \"test\", \"aTags\": [], \"bTags\": []}')",
             (record_id, match_id, a, b))
         self.cur.execute(
             "UPDATE records SET state='finished' WHERE id=?", (record_id,))

@@ -65,12 +65,44 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
         (_encode(outcome), record_id),
     )
 
+    # Tags are credited before the verdict branches, and on purpose: a voided
+    # game moves nobody's rating, but "this player was in a game that ended
+    # this way" is still a fact about the player (L61). A violation tags the
+    # violator `violation` and the opponent `no-contest`; dropping that would
+    # make the tag counts disagree with the number of games played.
+    _credit_tags(cur, record_id=record_id, outcome=outcome,
+                 match_id=match_id, player_a=player_a, player_b=player_b)
+
     if outcomes.is_violation(verdict):
         _void(cur, record_id=record_id, verdict=verdict, match_id=match_id,
               player_a=player_a, player_b=player_b, now=now)
     else:
         _score(cur, record_id=record_id, verdict=verdict, match_id=match_id,
                player_a=player_a, player_b=player_b, now=now)
+
+
+def _credit_tags(cur, *, record_id: int, outcome: dict, match_id: int,
+                 player_a: int, player_b: int) -> None:
+    """Add one to each tag the judge gave each side, for its own player.
+
+    Idempotent in the same way `settle.apply` is: a second settlement of the
+    same record does not reach here, because `finish` refuses a key that is
+    no longer dispatched. The comment on `_encode` above says the same thing
+    about the outcome itself.
+
+    The problem and track come from the match, not from the caller: a tag
+    row must be scoped exactly like the rating it sits beside.
+    """
+    problem_id, track = _track_of(cur, match_id)
+    for side, user_id in (("aTags", player_a), ("bTags", player_b)):
+        for tag in outcome.get(side) or ():
+            cur.execute(
+                "INSERT INTO player_tags (user_id, problem_id, track, tag, count)"
+                " VALUES (?,?,?,?,1)"
+                " ON CONFLICT(user_id, problem_id, track, tag)"
+                " DO UPDATE SET count = count + 1",
+                (user_id, problem_id, track, tag),
+            )
 
 
 def _encode(outcome: dict) -> str:

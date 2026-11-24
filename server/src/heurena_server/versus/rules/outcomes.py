@@ -15,6 +15,19 @@ import json
 MAX_BYTES = 1024 * 1024  # S51
 
 RESULTS = ("a_win", "b_win", "draw", "a_violation", "b_violation")
+
+#: The per-side label lists a judge must supply (L61).
+#:
+#: `aTags` describes the player on side **a**, `bTags` the one on side b. The
+#: platform credits each list to the user on that side and counts the phrases;
+#: it never interprets them. A pack writes whole facts -- `"black win"`,
+#: `"white lose"` -- so a spectator can read one string and know the story,
+#: and the histogram needs no second lookup to be meaningful.
+#:
+#: Required, like `reason`: a pack that omits them would leave its players
+#: with silently empty tag statistics, and nothing downstream could tell that
+#: apart from "this pack has no tags".
+TAGS_FIELDS = ("aTags", "bTags")
 VIOLATIONS = ("a_violation", "b_violation")
 
 
@@ -25,8 +38,20 @@ class OutcomeError(ValueError):
 def parse_outcome(raw: object) -> tuple[dict, str]:
     """Validate a judge's answer and return (outcome, verdict).
 
-    `raw` is the decoded `finish` payload. It must be a JSON object carrying a
-    `result` field from RESULTS, and must serialise to at most MAX_BYTES.
+    `raw` is the decoded `finish` payload. It must be a JSON object carrying
+    a `result` field from RESULTS **and a `reason` string**, and must
+    serialise to at most MAX_BYTES.
+
+    **`reason` is required (L60).** It is the only field a pack chooses that
+    the platform can count across packs: `result` says who won, `reason` says
+    how, and a histogram of "how" is what tells an organiser whether games
+    end by play or by crashes. Leaving it optional would make that histogram
+    silently incomplete for whichever pack forgot it, which is worse than
+    refusing the outcome.
+
+    The value is still the pack's own vocabulary -- `five_in_a_row` and
+    `reversed:foul` are both legal. The platform counts them, it does not
+    interpret them.
 
     The error message names the problem and is meant to become the
     `error.detail` reported back to the sandbox, so it must not dump the whole
@@ -45,6 +70,24 @@ def parse_outcome(raw: object) -> tuple[dict, str]:
         raise OutcomeError(
             f"'result' is {verdict!r}; must be one of {', '.join(RESULTS)}"
         )
+
+    reason = raw.get("reason")
+    if not isinstance(reason, str):
+        raise OutcomeError(
+            f"outcome has no 'reason' string, got {type(reason).__name__}"
+        )
+
+    for field in TAGS_FIELDS:
+        tags = raw.get(field)
+        if not isinstance(tags, list):
+            raise OutcomeError(
+                f"outcome has no '{field}' array, got {type(tags).__name__}"
+            )
+        for tag in tags:
+            if not isinstance(tag, str) or not tag:
+                raise OutcomeError(
+                    f"'{field}' must hold non-empty strings, got {tag!r}"
+                )
 
     size = len(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
     if size > MAX_BYTES:

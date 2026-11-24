@@ -427,6 +427,23 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
 
+    @app.get("/api/problems/{problem_id}/stats")
+    async def problem_stats(problem_id: str, track: str | None = None,
+                            by: str | None = None):
+        """Aggregate counts over finished games (L60).
+
+        **Not login-gated.** The numbers summarise the same games the ladder
+        shows, and the ladder is public. `by=<username>` narrows to one
+        player, which is the same information that player's ladder row
+        already carries.
+
+        `track` omitted sums every declared track.
+        """
+        with db.transaction(app.state.conn) as cur:
+            return versus_api.stats(
+                cur, problem_id=problem_id, track=track, by=by
+            )
+
     @app.get("/api/problems/{problem_id}/record/{record_id}")
     async def game_detail(problem_id: str, record_id: int, request: Request):
         """One finished game, addressed by its record id.

@@ -68,7 +68,9 @@ class RecentCase(unittest.TestCase):
         self.cur.execute(
             "INSERT INTO versus_records (record_id,match_id,game_index,"
             " player_a,player_b,outcome) VALUES (?,?,?,?,?,?)",
-            (record_id, match_id, 1, a, b, '{"result": "%s"}' % result))
+            (record_id, match_id, 1, a, b,
+             '{"result": "%s", "reason": "test",'
+             ' "aTags": [], "bTags": []}' % result))
         self.cur.execute(
             "UPDATE records SET state='finished', finished_at=? WHERE id=?",
             (finished_at or NOW, record_id))
