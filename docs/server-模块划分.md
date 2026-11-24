@@ -40,7 +40,7 @@ src/heurena_server/
 │   ├── schema.sql        users / invites / sessions / problems / sandboxes / refusals
 │   ├── accounts.py       邀请码、scrypt、cookie
 │   ├── packs.py          扫目录、校验 meta.json、算指纹、读题目文件
-│   └── api.py            /api/auth/*、/api/problem*、/resources
+│   └── api.py            /api/auth/*、/api/problems*、/resources
 │
 ├── dispatch/
 │   ├── schema.sql        records

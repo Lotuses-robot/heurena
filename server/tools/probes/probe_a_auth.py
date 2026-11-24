@@ -133,7 +133,7 @@ def main():
                                             cookie="heurena_session=deadbeef")
         check("unknown session reads as anonymous",
               payload.get("user") is None, str(payload))
-        status, _, _, _ = client.call("GET", "/api/problem/gomoku/tracks/main/submission",
+        status, _, _, _ = client.call("GET", "/api/problems/gomoku/tracks/main/submission",
                                       cookie="heurena_session=deadbeef")
         check("but a login-only endpoint is 401", status == 401, str(status))
 

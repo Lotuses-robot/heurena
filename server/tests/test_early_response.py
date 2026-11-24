@@ -80,7 +80,7 @@ class RealServerCase(unittest.TestCase):
             if cls.server.poll() is not None:
                 raise RuntimeError("server exited; see the log")
             try:
-                with urllib.request.urlopen(cls.base + "/api/problem",
+                with urllib.request.urlopen(cls.base + "/api/problems",
                                             timeout=2) as r:
                     if r.status == 200:
                         break
@@ -107,7 +107,7 @@ class RealServerCase(unittest.TestCase):
             cls.server.kill()
         cls.log.close()
 
-    def write_with(self, *, ctype, body, path="/api/problem/gomoku/submission",
+    def write_with(self, *, ctype, body, path="/api/problems/gomoku/submission",
                    method="PUT", cookie=True):
         """Return (status, note). `note` is "ok" or the exception type.
 
@@ -161,7 +161,7 @@ class TestTheResponseSurvives(RealServerCase):
         import urllib.error
 
         request = urllib.request.Request(
-            self.base + "/api/problem/gomoku/submission",
+            self.base + "/api/problems/gomoku/submission",
             data=json.dumps({"code": "x"}).encode(),
             headers={"Content-Type": "text/plain", "Cookie": self.cookie},
             method="PUT")

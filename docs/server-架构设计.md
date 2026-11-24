@@ -34,7 +34,7 @@
 │                                                                             │
 │   HTTP 路由（组装见 api/app.py）                                              │
 │   ├── /api/auth/*        用户认证                                             │
-│   ├── /api/problem*     题目、提交、匹配、榜单                                │
+│   ├── /api/problems*     题目、提交、匹配、榜单                                │
 │   ├── /api/sandbox/*     判题机（长轮询 + 交结果）                             │
 │   └── /*                 前端静态文件 + SPA 兜底                               │
 │                                                                             │

@@ -102,7 +102,7 @@ def main():
                      "UPDATE problems SET ends_at=? WHERE id=?",
                      ("2026-11-19T00:00:01Z", "gomoku"))
         sandbox_mod.wait_until(
-            lambda: client.call("GET", "/api/problem/gomoku")[1]["status"] == "ended",
+            lambda: client.call("GET", "/api/problems/gomoku")[1]["status"] == "ended",
             timeout=20, label="the snapshot")
 
         status, frozen, _, _ = client.ladder("gomoku", people["holder"])

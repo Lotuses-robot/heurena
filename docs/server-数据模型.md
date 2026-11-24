@@ -225,7 +225,7 @@ CREATE TABLE ratings (
 2. 他不在任何人的候选池里 → 没人能抽到他
 3. 他永远打不了第一局 → `ratings` 行永远不会被创建
 
-所以 `PUT /api/problem/{id}/tracks/{track}/submission` 成功时，同一个事务里：
+所以 `PUT /api/problems/{id}/tracks/{track}/submission` 成功时，同一个事务里：
 
 ```sql
 INSERT INTO ratings (user_id, problem_id, value, updated_at)
@@ -1101,7 +1101,7 @@ SELECT :problem_id, r.user_id, r.track, r.value,
 
 **零行快照检测不出来。** 「题目已结束」的判定是「`rating_snapshots` 里有没有这题的行」（L14）。如果结束瞬间所有上榜的人都被冻结，INSERT 写入零行，下一秒后台任务还会重试，题目一直读作 `ongoing`，直到有人重新提交。可见榜单两种情况下都为空，差别只有 `status`。要彻底修得加一个独立标记（新表或 `problems` 新列），那需要一次 schema 迁移——记为接受的限制。轨道之间独立，一条赛道卡在 `ongoing` 不影响另一条。
 
-**实时榜另有一个接口**（L47）：`GET /api/problem/{id}/tracks/{track}/ladder/live` 永远返回实时榜，`/ladder` 仍在结束后返回快照。两个接口共用同一套成员规则，只是一个读 `ratings`、一个读 `rating_snapshots`。
+**实时榜另有一个接口**（L47）：`GET /api/problems/{id}/tracks/{track}/ladder/live` 永远返回实时榜，`/ladder` 仍在结束后返回快照。两个接口共用同一套成员规则，只是一个读 `ratings`、一个读 `rating_snapshots`。
 
 **「打过」看的是 `versus_records.player_a / player_b`，不是 `matches.user_id`。** 这两者不是一回事：`matches.user_id` 是**发起这一局 match 的人**，而一局里的另一方只是被抽中的对手。一个从没排过队、但被反复抽中打满全场的人，在 `versus_records` 里每一局都有他，在 `matches` 里却一行都没有。
 

@@ -79,7 +79,7 @@ def main():
     try:
         for _ in range(100):
             try:
-                call("GET", "/api/problem")
+                call("GET", "/api/problems")
                 break
             except Exception:                          # noqa: BLE001
                 time.sleep(0.2)
@@ -104,7 +104,7 @@ def main():
         for index in range(ROUNDS):
             try:
                 status, payload = call(
-                    "PUT", "/api/problem/gomoku/tracks/main/submission",
+                    "PUT", "/api/problems/gomoku/tracks/main/submission",
                     body={"code": "x"}, cookie=cookie, ctype="text/plain")
                 if status != 415:
                     failures.append((index, f"status {status}"))

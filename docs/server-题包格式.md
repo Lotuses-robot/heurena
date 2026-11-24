@@ -183,7 +183,7 @@ problem chess: in database but not on disk; left untouched
 
 理由：可能是你临时把目录移走了（想删题、或者改名），不该让 Server 顺手把数据和 rating 全删掉。真要删，手动处理。
 
-**后果**：`GET /api/problem` 会列出它，但题目页打不开（没有题面）。这是个不一致状态，日志里明确说了。
+**后果**：`GET /api/problems` 会列出它，但题目页打不开（没有题面）。这是个不一致状态，日志里明确说了。
 
 如果要避免这种不一致，一种做法是在 `problems` 表加一个 `available` 列。**v1 不加**——题目数量是个位数，看日志就够了。
 

@@ -78,7 +78,7 @@ def _wait_healthy(port, process, log_path, timeout=60):
             raise AssertionError(
                 f"server exited with {process.returncode}:\n" + _tail(log_path))
         try:
-            with opener.open(f"http://127.0.0.1:{port}/api/problem", timeout=2) as r:
+            with opener.open(f"http://127.0.0.1:{port}/api/problems", timeout=2) as r:
                 if r.status == 200:
                     return
         except Exception:                     # noqa: BLE001
