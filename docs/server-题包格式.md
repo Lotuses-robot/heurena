@@ -61,6 +61,7 @@ problems/
 | `estimatedDurationMs` | integer | ✅ | 预估一次评测要多久（E11）。Server 据此算 `killLimits.wallMs = 2 × 这个值`（E9） |
 | `totalMemoryMb` | integer | ✅ | 整个评测的内存上限（E11a）。**原样传给判题机，不乘余量** |
 | `resources` | array of string | ❌ | 资源包文件列表（B3a）。不写就是没有资源 |
+| `statsTags` | array of string | ❌ | 本题 judge 可能打出的标签词汇（L61）。统计接口用它做零填充，让每个声明的标签都出现在响应里。不写就不填充 |
 | `view` | string | ❌ | 前端渲染脚本（L57）。一个 JavaScript 模块，导出 `render(data, options)`。经 `GET /problems/{id}/view.js` 发出；不写就是这道题没有可视化 |
 | `tracks` | array of object | ❌ | 赛道列表（L48）。不写就是一条 `{"id":"main","name":"默认"}` |
 

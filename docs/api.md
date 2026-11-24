@@ -811,7 +811,7 @@ neutral rows.
 |---|---|
 | `verdicts` | **Always all five keys**, zero included — a chart should not have to know which exist. |
 | `reasons` | A list, sorted by count. The values are **the pack's own vocabulary** (`five_in_a_row`, `reversed:foul`); the platform counts them and does not interpret them. |
-| `tags` | Per-player tag counts (L61). Without `by`, summed over every player; with `by`, that player's own. Each tag is a **whole phrase** the judge wrote (`black win`, `white lose`). |
+| `tags` | Per-player tag counts (L61). Without `by`, summed over every player; with `by`, that player's own. Each tag is **one compound phrase** the judge wrote (`black_win`, `white_lose`, `white_no_contest`). **Every tag the pack declares in `meta.json`'s `statsTags` is present, zero included** — a client renders a fixed set of rows. |
 | `noVerdict` | Games whose evaluation failed before a judge answered. In `total`, in neither histogram. |
 | `decided` | `a_win + b_win`. Draws and voids are excluded from `aWinRate`: neither says anything about either side's strength. |
 

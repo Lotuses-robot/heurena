@@ -201,17 +201,21 @@ _RESULT_WORD = {
     "a_win": ("win", "lose"),
     "b_win": ("lose", "win"),
     "draw": ("draw", "draw"),
-    "a_violation": ("violation", "no-contest"),
-    "b_violation": ("no-contest", "violation"),
+    "a_violation": ("violation", "no_contest"),
+    "b_violation": ("no_contest", "violation"),
 }
 
 
 def _tags(result, black):
     """`(aTags, bTags)` for one finished game.
 
-    **One compound phrase per side**: `"black win"`, `"white lose"`. The whole
+    **One compound phrase per side**: `black_win`, `white_lose`. The whole
     fact in one string, which is what the platform counts and what a reader
     sees without combining anything (L61).
+
+    Underscore rather than a space: a tag is a key in a JSON object, and the
+    platform's other vocabularies (`five_in_a_row`, `no-contest`) never carry
+    whitespace. One spelling rule for everything a judge names.
 
     `aTags` always describes side a, whatever that side happened to be -- the
     platform credits each list to the player on that side, so a reversed
@@ -221,7 +225,7 @@ def _tags(result, black):
     a_colour = "black" if black == "a" else "white"
     b_colour = "white" if black == "a" else "black"
     a_word, b_word = _RESULT_WORD.get(result, ("unknown", "unknown"))
-    return [f"{a_colour} {a_word}"], [f"{b_colour} {b_word}"]
+    return [f"{a_colour}_{a_word}"], [f"{b_colour}_{b_word}"]
 
 
 def play(handles, black, seed):

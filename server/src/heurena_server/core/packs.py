@@ -74,6 +74,13 @@ class Pack:
     fingerprint: str
     directory: str
     tracks: tuple[dict, ...] = DEFAULT_TRACKS
+    #: The tag vocabulary the pack's judge emits, if it declares one.
+    #:
+    #: Used to zero-fill the statistics so every declared tag is present even
+    #: when it has never occurred. Empty means "do not zero-fill": a pack that
+    #: has not declared a vocabulary gets exactly what the counts say.
+    stats_tags: tuple[str, ...] = ()
+
     #: The pack's own renderer, if it ships one. Served like a resource; the
     #: frontend loads it and calls its `render(data)` with what the judge put
     #: in `outcome.data` (L57). The platform does not interpret it.
@@ -131,6 +138,11 @@ def load_pack(directory: str) -> Pack:
     for name in resources:
         _check_filename("resources", name)
 
+    stats_tags = raw.get("statsTags", [])
+    if not isinstance(stats_tags, list) or not all(
+            isinstance(t, str) and t for t in stats_tags):
+        raise LoadError("statsTags must be a list of non-empty strings")
+
     view = raw.get("view")
     if view is not None:
         _check_filename("view", view)
@@ -171,6 +183,7 @@ def load_pack(directory: str) -> Pack:
         total_memory_mb=raw["totalMemoryMb"],
         resources=list(raw.get("resources", [])),
         view=view,
+        stats_tags=tuple(stats_tags),
         fingerprint=fingerprint(directory),
         directory=directory,
         tracks=_tracks(raw.get("tracks")),

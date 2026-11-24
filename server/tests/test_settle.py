@@ -440,9 +440,9 @@ class TestTagsAreCredited(VersusCase):
         settle.apply(
             self.cur, record_id=record_id, now=NOW,
             outcome={"result": "a_win", "reason": "five_in_a_row",
-                     "aTags": ["black win"], "bTags": ["white lose"]})
-        self.assertEqual(self._tags(self.alice), {"black win": 1})
-        self.assertEqual(self._tags(self.bob), {"white lose": 1})
+                     "aTags": ["black_win"], "bTags": ["white_lose"]})
+        self.assertEqual(self._tags(self.alice), {"black_win": 1})
+        self.assertEqual(self._tags(self.bob), {"white_lose": 1})
 
     def test_counts_accumulate_across_games(self):
         for _ in range(3):
@@ -451,9 +451,9 @@ class TestTagsAreCredited(VersusCase):
             settle.apply(
                 self.cur, record_id=record_id, now=NOW,
                 outcome={"result": "a_win", "reason": "five_in_a_row",
-                         "aTags": ["black win"],
-                         "bTags": ["white lose"]})
-        self.assertEqual(self._tags(self.alice), {"black win": 3})
+                         "aTags": ["black_win"],
+                         "bTags": ["white_lose"]})
+        self.assertEqual(self._tags(self.alice), {"black_win": 3})
 
     def test_a_voided_game_still_credits_tags(self):
         """The rating is untouched (L24); the fact is still a fact."""
@@ -462,7 +462,7 @@ class TestTagsAreCredited(VersusCase):
         settle.apply(
             self.cur, record_id=record_id, now=NOW,
             outcome={"result": "a_violation", "reason": "crashed",
-                     "aTags": ["black violation"],
-                     "bTags": ["white no-contest"]})
-        self.assertEqual(self._tags(self.alice), {"black violation": 1})
-        self.assertEqual(self._tags(self.bob), {"white no-contest": 1})
+                     "aTags": ["black_violation"],
+                     "bTags": ["white_no_contest"]})
+        self.assertEqual(self._tags(self.alice), {"black_violation": 1})
+        self.assertEqual(self._tags(self.bob), {"white_no_contest": 1})

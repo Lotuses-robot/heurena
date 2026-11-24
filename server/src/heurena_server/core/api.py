@@ -228,7 +228,7 @@ def get_resources(cur, *, problem_id: str) -> dict:
     The judge and the statement are not resources even though they sit in the
     same directory: `meta.json` names what is shared, and that is the list.
     """
-    pack = _pack_of(cur, problem_id)
+    pack = pack_of(cur, problem_id)
     media = pack.files()
     return {
         "files": [
@@ -249,7 +249,7 @@ def get_view(cur, *, problem_id: str) -> dict:
     A pack without one is not an error the caller caused: it just has no
     renderer, and the frontend falls back to showing the raw `data`.
     """
-    pack = _pack_of(cur, problem_id)
+    pack = pack_of(cur, problem_id)
     if pack.view is None:
         raise ApiError(404, "no_view", "这道题没有提供渲染脚本")
     media = pack.files()
@@ -266,7 +266,7 @@ def get_resource(cur, *, problem_id: str, name: str) -> dict:
     directory -- unreachable through this endpoint, and what makes traversal
     attempts a plain 404 instead of a filesystem question.
     """
-    pack = _pack_of(cur, problem_id)
+    pack = pack_of(cur, problem_id)
     if name not in pack.resources:
         raise ApiError(404, "resource_not_found", "没有这个资源文件")
 
@@ -284,7 +284,7 @@ def get_resource(cur, *, problem_id: str, name: str) -> dict:
     }
 
 
-def _pack_of(cur, problem_id: str) -> packs.Pack:
+def pack_of(cur, problem_id: str) -> packs.Pack:
     cur.execute("SELECT 1 FROM problems WHERE id=?", (problem_id,))
     if cur.fetchone() is None:
         raise ApiError(404, "problem_not_found", "题目不存在")

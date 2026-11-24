@@ -492,7 +492,7 @@ def _outcome_sql(player_id: int | None) -> tuple[str, list]:
 
 
 def stats(cur, *, problem_id: str, track: str | None,
-          player_id: int | None) -> dict:
+          player_id: int | None, tag_vocabulary: tuple[str, ...] = ()) -> dict:
     """Counts over finished games, from one point of view.
 
     Three things, each one indexed GROUP BY:
@@ -553,7 +553,7 @@ def stats(cur, *, problem_id: str, track: str | None,
         "outcomes": outcomes_map,
         "reasons": reasons,
         "tags": _tags(cur, problem_id=problem_id, track=track,
-                      player_id=player_id),
+                      player_id=player_id, vocabulary=tag_vocabulary),
     }
     decided = outcomes_map["win"] + outcomes_map["loss"]
     # Draws and no-contests are excluded from the denominator: neither says
@@ -564,7 +564,8 @@ def stats(cur, *, problem_id: str, track: str | None,
 
 
 def _tags(cur, *, problem_id: str, track: str | None,
-          player_id: int | None) -> list[dict]:
+          player_id: int | None,
+          vocabulary: tuple[str, ...] = ()) -> dict:
     """Tag counts, summed over the players in scope.
 
     Without `player_id` this is "how many times was `black win` credited on
@@ -588,4 +589,10 @@ def _tags(cur, *, problem_id: str, track: str | None,
         f" GROUP BY tag",
         params,
     )
-    return dict(cur.fetchall())
+    counted = dict(cur.fetchall())
+    # The pack declares the tags its judge can emit; every one of them is
+    # present, zero included, so a client can render a fixed set of rows
+    # without first asking which tags exist (the same rule `outcomes` uses).
+    # Tags the counts know but the declaration does not are still reported --
+    # a judge that emits an undeclared tag should be visible, not hidden.
+    return {tag: counted.get(tag, 0) for tag in vocabulary} | counted

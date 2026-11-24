@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 
+from heurena_server.core import api as core_api
 from heurena_server.core.errors import ApiError
 from heurena_server.versus import store
 from heurena_server.versus.rules import outcomes
@@ -366,7 +367,8 @@ def stats(cur, *, problem_id: str, track: str | None,
         require_track(cur, problem_id, track)
     subject = None if by is None else _user_by_name(cur, by)
     return store.stats(cur, problem_id=problem_id, track=track,
-                       player_id=subject)
+                       player_id=subject,
+                       tag_vocabulary=core_api.pack_of(cur, problem_id).stats_tags)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
