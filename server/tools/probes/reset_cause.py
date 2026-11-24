@@ -96,7 +96,7 @@ def main():
         ready = False
         for _ in range(150):
             try:
-                with urllib.request.urlopen(BASE + "/api/problems", timeout=2) as r:
+                with urllib.request.urlopen(BASE + "/api/problem", timeout=2) as r:
                     if r.status == 200:
                         ready = True
                         break
@@ -119,32 +119,32 @@ def main():
 
         print("415, request body present (the failing case):")
         trial("PUT submission, text/plain, body {\"code\":\"x\"}",
-              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
+              method="PUT", path="/api/problem/gomoku/tracks/main/mysubmission",
               body={"code": "x"}, cookie=cookie, ctype="text/plain")
 
         print("415, no request body at all:")
         trial("POST match, text/plain, no body",
-              method="POST", path="/api/problems/gomoku/tracks/main/match",
+              method="POST", path="/api/problem/gomoku/tracks/main/match",
               body=None, cookie=cookie, ctype="text/plain")
 
         print("415, a much larger body:")
         trial("PUT submission, text/plain, 200 KB body",
-              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
+              method="PUT", path="/api/problem/gomoku/tracks/main/mysubmission",
               body={"code": "x" * 200_000}, cookie=cookie, ctype="text/plain")
 
         print("400 from inside the handler (body was read first):")
         trial("PUT submission, JSON, empty code",
-              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
+              method="PUT", path="/api/problem/gomoku/tracks/main/mysubmission",
               body={"code": ""}, cookie=cookie, ctype="application/json")
 
         print("401 from a dependency (no body read either):")
         trial("PUT submission, JSON, no cookie",
-              method="PUT", path="/api/problems/gomoku/tracks/main/mysubmission",
+              method="PUT", path="/api/problem/gomoku/tracks/main/mysubmission",
               body={"code": "x"}, cookie=None, ctype="application/json")
 
         print("200, the happy path:")
         trial("GET problems",
-              method="GET", path="/api/problems", body=None, cookie=None,
+              method="GET", path="/api/problem", body=None, cookie=None,
               ctype="application/json")
     finally:
         server.terminate()

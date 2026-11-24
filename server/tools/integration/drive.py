@@ -100,18 +100,18 @@ def main() -> int:
     demo = open(os.path.join(ROOT, "problems", "gomoku", "demo.py"),
                 encoding="utf-8").read()
     for name, cookie in players.items():
-        status, _, _ = call(args.base, "PUT", "/api/problems/gomoku/tracks/ai/mysubmission",
+        status, _, _ = call(args.base, "PUT", "/api/problem/gomoku/tracks/ai/mysubmission",
                             {"code": demo}, cookie)
         print(f"{name}: submit {status}")
 
     first_name, first_cookie = next(iter(players.items()))
-    status, payload, _ = call(args.base, "POST", "/api/problems/gomoku/tracks/ai/match",
+    status, payload, _ = call(args.base, "POST", "/api/problem/gomoku/tracks/ai/match",
                               {}, first_cookie)
     print(f"{first_name}: match {status} {payload}")
 
     for tick in range(60):
         time.sleep(1)
-        _, payload, _ = call(args.base, "GET", "/api/problems/gomoku/tracks/ai/match",
+        _, payload, _ = call(args.base, "GET", "/api/problem/gomoku/tracks/ai/match",
                              cookie=first_cookie)
         match = (payload or {}).get("match")
         if match is None:
@@ -122,7 +122,7 @@ def main() -> int:
         if match["gamesCompleted"] >= args.games:
             break
 
-    _, payload, _ = call(args.base, "GET", "/api/problems/gomoku/games",
+    _, payload, _ = call(args.base, "GET", "/api/problem/gomoku/games",
                          cookie=first_cookie)
     print("games:", json.dumps(payload, ensure_ascii=False, indent=2)[:1200])
     return 0

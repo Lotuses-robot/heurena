@@ -234,7 +234,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     # ── problems ─────────────────────────────────────────────────────────────
 
-    @app.get("/api/problems")
+    @app.get("/api/problem")
     async def problems_list():
         with db.transaction(app.state.conn) as cur:
             # "ended" is the versus answer, per track: a frozen ladder exists
@@ -244,7 +244,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, now=clock.now(), tracks_of=versus_api.is_ended
             )
 
-    @app.get("/api/problems/{problem_id}")
+    @app.get("/api/problem/{problem_id}")
     async def problem_detail(problem_id: str):
         """The problem and nothing else (L53).
 
@@ -264,13 +264,13 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 tracks_of=versus_api.is_ended
             )
 
-    @app.get("/api/problems/{problem_id}/resources")
+    @app.get("/api/problem/{problem_id}/resources")
     async def problem_resources(problem_id: str, request: Request):
         require_user(request)
         with db.transaction(app.state.conn) as cur:
             return core_api.get_resources(cur, problem_id=problem_id)
 
-    @app.get("/api/problems/{problem_id}/resources/{name}")
+    @app.get("/api/problem/{problem_id}/resources/{name}")
     async def problem_resource(problem_id: str, name: str, request: Request):
         """One resource file, as the file itself.
 
@@ -293,7 +293,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             headers={"Content-Disposition": f'inline; filename="{name}"'},
         )
 
-    @app.get("/api/problems/{problem_id}/view.js")
+    @app.get("/api/problem/{problem_id}/view.js")
     async def problem_view(problem_id: str, request: Request):
         """The pack's own renderer, as JavaScript.
 
@@ -317,7 +317,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     # ── versus: submissions and matches ──────────────────────────────────────
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/mysubmission")
+    @app.get("/api/problem/{problem_id}/tracks/{track}/mysubmission")
     async def get_submission(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         with db.transaction(app.state.conn) as cur:
@@ -334,7 +334,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         versus_advance.push_queue(
             cur, now=now, gate=cfg.max_running_per_problem)
 
-    @app.put("/api/problems/{problem_id}/tracks/{track}/mysubmission")
+    @app.put("/api/problem/{problem_id}/tracks/{track}/mysubmission")
     async def put_submission(problem_id: str, track: str, request: Request):
         require_json(request)
         user_id = require_user(request)
@@ -353,7 +353,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             nudge(cur, now)
         return result
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/match")
+    @app.get("/api/problem/{problem_id}/tracks/{track}/match")
     async def get_match(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         with db.transaction(app.state.conn) as cur:
@@ -361,7 +361,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, user_id=user_id, problem_id=problem_id, track=track
             )
 
-    @app.post("/api/problems/{problem_id}/tracks/{track}/match", status_code=201)
+    @app.post("/api/problem/{problem_id}/tracks/{track}/match", status_code=201)
     async def post_match(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         now = clock.now()
@@ -379,7 +379,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             return versus_api.get_match(
                 cur, user_id=user_id, problem_id=problem_id, track=track)
 
-    @app.delete("/api/problems/{problem_id}/tracks/{track}/match")
+    @app.delete("/api/problem/{problem_id}/tracks/{track}/match")
     async def delete_match(problem_id: str, track: str, request: Request):
         user_id = require_user(request)
         now = clock.now()
@@ -391,7 +391,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             nudge(cur, now)
         return Response(status_code=204)
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/ladder")
+    @app.get("/api/problem/{problem_id}/tracks/{track}/ladder")
     async def ladder(problem_id: str, track: str, request: Request):
         user_id = current_user(request)
         with db.transaction(app.state.conn) as cur:
@@ -399,7 +399,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, problem_id=problem_id, track=track, user_id=user_id
             )
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/ladder/live")
+    @app.get("/api/problem/{problem_id}/tracks/{track}/ladder/live")
     async def ladder_live(problem_id: str, track: str, request: Request):
         user_id = current_user(request)
         with db.transaction(app.state.conn) as cur:
@@ -407,7 +407,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, problem_id=problem_id, track=track, user_id=user_id
             )
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/games")
+    @app.get("/api/problem/{problem_id}/tracks/{track}/games")
     async def games(problem_id: str, track: str, request: Request,
                     page: int = 1, limit: int = 20, by: str | None = None):
         # Login required (L52): the feed is not public, even though `by` is
@@ -427,7 +427,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
 
-    @app.get("/api/problems/{problem_id}/tracks/{track}/history")
+    @app.get("/api/problem/{problem_id}/tracks/{track}/history")
     async def track_history(problem_id: str, track: str, request: Request,
                             by: str):
         """One player's timeline on a track: submissions and games, merged.
@@ -448,7 +448,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, problem_id=problem_id, track=track, by=by,
             )
 
-    @app.get("/api/problems/{problem_id}/stats")
+    @app.get("/api/problem/{problem_id}/stats")
     async def problem_stats(problem_id: str, track: str | None = None):
         """Counts over finished games: the whole problem, or one track.
 
@@ -466,7 +466,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 cur, problem_id=problem_id, track=track
             )
 
-    @app.get("/api/problems/{problem_id}/submission/{submission_id}")
+    @app.get("/api/problem/{problem_id}/submission/{submission_id}")
     async def submission_detail(problem_id: str, submission_id: int):
         """One program: its identity and its complete record (L64).
 
@@ -481,7 +481,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             return versus_api.submission_stats(
                 cur, problem_id=problem_id, submission_id=submission_id)
 
-    @app.get("/api/problems/{problem_id}/record/{record_id}")
+    @app.get("/api/problem/{problem_id}/record/{record_id}")
     async def game_detail(problem_id: str, record_id: int, request: Request):
         """One finished game, addressed by its record id.
 

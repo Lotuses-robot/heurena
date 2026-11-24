@@ -50,13 +50,13 @@ def run(workdir, port, packs_dir):
     server, log = fixtures.start_server(workdir, port=port, problems_dir=packs_dir)
     try:
         print("1. a good pack serves")
-        status, problems, _, _ = client.call("GET", "/api/problems")
+        status, problems, _, _ = client.call("GET", "/api/problem")
         ids = [p["id"] for p in problems["items"]]
         check("the good pack is listed", "good" in ids, str(ids))
         check("the broken pack is not", "broken" not in ids, str(ids))
         check("the traversal pack is not", "traversal" not in ids, str(ids))
 
-        status, page, _, _ = client.call("GET", "/api/problems/good")
+        status, page, _, _ = client.call("GET", "/api/problem/good")
         check("statement is present", "五子棋" in page.get("statement", ""),
               page.get("statement", "")[:80])
 
@@ -65,7 +65,7 @@ def run(workdir, port, packs_dir):
         status, _, cookie, _ = client.register("dave", invites[0])
         check("registered", status == 201, str(status))
         status, payload, _, _ = client.call(
-            "GET", "/api/problems/good/resources", cookie=cookie)
+            "GET", "/api/problem/good/resources", cookie=cookie)
         check("200", status == 200, str(payload))
         names = [f["name"] for f in payload["files"]]
         check("exactly template.py", names == ["template.py"], str(names))
@@ -80,7 +80,7 @@ def run(workdir, port, packs_dir):
 
         print("2b. one file at a time")
         status, one, _, headers = client.call(
-            "GET", "/api/problems/good/resources/template.py", cookie=cookie)
+            "GET", "/api/problem/good/resources/template.py", cookie=cookie)
         check("fetching a resource is 200", status == 200, str(one)[:80])
         # The response is the file, not a JSON envelope. `client.call` leaves a
         # non-JSON body as a string, which is what a browser would show too.
@@ -93,32 +93,32 @@ def run(workdir, port, packs_dir):
               headers["content-type"])
 
         status, _, _, _ = client.call(
-            "GET", "/api/problems/good/resources/judge.py", cookie=cookie)
+            "GET", "/api/problem/good/resources/judge.py", cookie=cookie)
         check("the judge is not reachable this way", status == 404, str(status))
 
         status, _, _, _ = client.call(
-            "GET", "/api/problems/good/resources/nope.py", cookie=cookie)
+            "GET", "/api/problem/good/resources/nope.py", cookie=cookie)
         check("an unknown name is 404", status == 404, str(status))
 
-        status, _, _, _ = client.call("GET", "/api/problems/good/resources")
+        status, _, _, _ = client.call("GET", "/api/problem/good/resources")
         check("resources without a cookie is 401", status == 401, str(status))
 
         status, _, _, _ = client.call(
-            "GET", "/api/problems/good/resources/template.py")
+            "GET", "/api/problem/good/resources/template.py")
         check("and single-file without a cookie is 401", status == 401, str(status))
 
         print("3. the problem page never carries the judge")
-        status, page, _, _ = client.call("GET", "/api/problems/good", cookie=cookie)
+        status, page, _, _ = client.call("GET", "/api/problem/good", cookie=cookie)
         blob = json.dumps(page, ensure_ascii=False)
         check("no judge source in the page", "rpc_client" not in blob,
               "judge code leaked")
         check("no meta in the page", "estimatedDurationMs" not in blob)
 
         print("4. a missing problem")
-        for path in ("/api/problems/ghost",
-                     "/api/problems/ghost/resources",
-                     "/api/problems/ghost/tracks/main/ladder",
-                     "/api/problems/ghost/games"):
+        for path in ("/api/problem/ghost",
+                     "/api/problem/ghost/resources",
+                     "/api/problem/ghost/tracks/main/ladder",
+                     "/api/problem/ghost/games"):
             status, payload, _, _ = client.call("GET", path, cookie=cookie)
             check(f"{path} is 404", status == 404, f"{status} {payload}")
 
@@ -173,7 +173,7 @@ def main():
     os.environ["PROBE_BASE"] = f"http://127.0.0.1:{base + 1}"
     server, log = fixtures.start_server(workdir, port=base + 1, problems_dir=packs)
     try:
-        _, problems, _, _ = client.call("GET", "/api/problems")
+        _, problems, _, _ = client.call("GET", "/api/problem")
         served = {p["id"]: p for p in problems["items"]}
         check("the problem still serves", "good" in served, str(list(served)))
         check("with the endsAt already in the database",
@@ -198,7 +198,7 @@ def main():
     os.environ["PROBE_BASE"] = f"http://127.0.0.1:{base + 2}"
     server, log = fixtures.start_server(workdir, port=base + 2, problems_dir=packs)
     try:
-        _, problems, _, _ = client.call("GET", "/api/problems")
+        _, problems, _, _ = client.call("GET", "/api/problem")
         titles = {p["id"]: p["title"] for p in problems["items"]}
         check("the pack is served again", "good" in titles, str(titles))
         check("with the new title", titles.get("good") == "五子棋（改过）",

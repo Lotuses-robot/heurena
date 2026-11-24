@@ -103,7 +103,7 @@ class TestExactlyOneDate(DateCase):
     def test_a_response_without_a_dispatch_has_no_date_of_ours(self):
         # Ordinary endpoints must not carry a stale dispatch timestamp.
         with TestClient(self.app) as client:
-            response = client.get("/api/problems")
+            response = client.get("/api/problem")
         self.assertEqual(response.status_code, 200)
         # Zero or one: whatever the framework does, never two.
         self.assertLessEqual(len(response.headers.get_list("date")), 1)

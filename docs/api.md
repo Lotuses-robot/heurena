@@ -200,11 +200,11 @@ answers `401`.
 | 接口 | 鉴权 | 说明 |
 |---|---|---|
 | **题目** |||
-| `GET /api/problems` | — | 题目列表（含 `kind`、赛道） |
-| `GET /api/problems/{id}` | — | 题面、赛道声明、状态（对所有人生成相同字节，L53） |
-| `GET /api/problems/{id}/resources` | 登录 | 资源文件列表 |
-| `GET /api/problems/{id}/resources/{name}` | 登录 | 资源文件原字节 |
-| `GET /api/problems/{id}/view.js` | 登录 | 题包自己的渲染器（L57） |
+| `GET /api/problem` | — | 题目列表（含 `kind`、赛道） |
+| `GET /api/problem/{id}` | — | 题面、赛道声明、状态（对所有人生成相同字节，L53） |
+| `GET /api/problem/{id}/resources` | 登录 | 资源文件列表 |
+| `GET /api/problem/{id}/resources/{name}` | 登录 | 资源文件原字节 |
+| `GET /api/problem/{id}/view.js` | 登录 | 题包自己的渲染器（L57） |
 | **赛道** |||
 | `GET …/tracks/{track}/ladder` | — | 榜单：结束后是快照，否则实时 |
 | `GET …/tracks/{track}/ladder/live` | — | 永远实时榜（L47） |
@@ -216,7 +216,7 @@ answers `401`.
 | `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码（GET 只给元数据 + `codeHash`，不给源码）|
 | `GET/POST/DELETE …/tracks/{track}/match` | 登录 | 我的匹配 |
 | **对局** |||
-| `GET /api/problems/{id}/record/{recordId}` | 登录 | 一局详情（平台字段 + 题包 `data`） |
+| `GET /api/problem/{id}/record/{recordId}` | 登录 | 一局详情（平台字段 + 题包 `data`） |
 | **判题机** |||
 | `GET /api/sandbox/work` | token | 长轮询取任务 |
 | `POST /api/sandbox/result` | token | 交结果 |
@@ -225,7 +225,7 @@ answers `401`.
 
 **凡返回 submission 的地方都带 `codeHash`**（完整 sha256）：榜单 `current`、时间线的提交事件和对局事件、对局流（`codeHashA`/`codeHashB`）、单局详情。
 
-### GET `/api/problems`
+### GET `/api/problem`
 
 **public** · Every loaded problem, with its phase.
 
@@ -275,7 +275,7 @@ just not everywhere.
 
 Sorted by `id`.
 
-### GET `/api/problems/{id}`
+### GET `/api/problem/{id}`
 
 **public** · The problem, and nothing about who is asking.
 
@@ -319,10 +319,10 @@ a client with a session fetches them separately.
 
 | What I want | Where |
 |---|---|
-| My submission on a track | `GET /api/problems/{id}/tracks/{track}/submission` |
-| My active match on a track | `GET /api/problems/{id}/tracks/{track}/match` |
-| My recent games | `GET /api/problems/{id}/tracks/{track}/games?by=<my username>&limit=10` |
-| Who is on the ladder | `GET /api/problems/{id}/tracks/{track}/ladder` |
+| My submission on a track | `GET /api/problem/{id}/tracks/{track}/submission` |
+| My active match on a track | `GET /api/problem/{id}/tracks/{track}/match` |
+| My recent games | `GET /api/problem/{id}/tracks/{track}/games?by=<my username>&limit=10` |
+| Who is on the ladder | `GET /api/problem/{id}/tracks/{track}/ladder` |
 
 The last one is not identical in shape to the old `myGames` — the feed names
 both players and uses the platform's verdict, so a client showing "my recent
@@ -341,9 +341,9 @@ to keep that track's ratings separate, so a broken promise cannot distort
 anyone else's comparison.
 
 **The code is not in this response.** Fetch it from
-`GET /api/problems/{id}/tracks/{track}/submission` (login required).
+`GET /api/problem/{id}/tracks/{track}/submission` (login required).
 
-### GET `/api/problems/{id}/resources`
+### GET `/api/problem/{id}/resources`
 
 **login** · The files the pack declares as resources: a template, a reference
 implementation, a local test harness.
@@ -375,7 +375,7 @@ A problem with no resources returns `{"files": []}`, not `404`.
 | 404 | `problem_not_found` | No such problem |
 | 500 | `internal_error` | The pack's files became unreadable after startup |
 
-### GET `/api/problems/{id}/resources/{name}`
+### GET `/api/problem/{id}/resources/{name}`
 
 **login** · One resource file, **as the file itself**.
 
@@ -420,7 +420,7 @@ replaces it on that track: the old row is kept as history and marked inactive.
 The AI track and the human track hold separate entries, and replacing one
 leaves the other untouched (L48).
 
-### GET `/api/problems/{id}/tracks/{track}/submission`
+### GET `/api/problem/{id}/tracks/{track}/submission`
 
 **login** · My code for this track, for editing.
 
@@ -447,7 +447,7 @@ This is the **only** endpoint that returns `code`.
 | 404 | `track_not_found` | The problem does not declare this track |
 | 404 | `no_submission` | I have never submitted on this track |
 
-### PUT `/api/problems/{id}/tracks/{track}/submission`
+### PUT `/api/problem/{id}/tracks/{track}/submission`
 
 **login** · Submit or replace my code on this track.
 
@@ -523,7 +523,7 @@ The gate is **per problem per track**: `max_running_per_problem` (default 1).
 Different problems, and different tracks of one problem, run at the same time;
 a second match on the same track waits.
 
-### GET `/api/problems/{id}/tracks/{track}/match`
+### GET `/api/problem/{id}/tracks/{track}/match`
 
 **login** · My active match.
 
@@ -557,12 +557,12 @@ a second match on the same track waits.
 
 The lookup is by **user and track**, not by problem. Because a person can have
 only one active match per track anywhere, `GET
-/api/problems/other/tracks/ai/match` returns the same match as
-`GET /api/problems/gomoku/tracks/ai/match` if that is where the AI-track match
+/api/problem/other/tracks/ai/match` returns the same match as
+`GET /api/problem/gomoku/tracks/ai/match` if that is where the AI-track match
 is. The response carries `track` but no `problemId` — a client that needs the
 problem should remember which page it is on, or fetch `/games`.
 
-### POST `/api/problems/{id}/tracks/{track}/match`
+### POST `/api/problem/{id}/tracks/{track}/match`
 
 **login** · Start looking for a match.
 
@@ -605,7 +605,7 @@ cancelled at any time.
 | 409 | `match_already_active` | I already have a queued or running match on **this track**, on any problem |
 | 415 | `unsupported_media_type` | Missing the JSON content type |
 
-### DELETE `/api/problems/{id}/tracks/{track}/match`
+### DELETE `/api/problem/{id}/tracks/{track}/match`
 
 **login** · Cancel a match that has not started.
 
@@ -627,7 +627,7 @@ and can be drawn as an opponent by someone else.
 
 ## 5. Ladder and history
 
-### GET `/api/problems/{id}/tracks/{track}/ladder`
+### GET `/api/problem/{id}/tracks/{track}/ladder`
 
 **optional** · The ranking for one track.
 
@@ -706,7 +706,7 @@ Not paginated. The pool is small by design.
 
 ---
 
-### GET `/api/problems/{id}/tracks/{track}/ladder/live`
+### GET `/api/problem/{id}/tracks/{track}/ladder/live`
 
 **optional** · The same ranking, always recomputed from the live table.
 
@@ -721,7 +721,7 @@ either without branching.
 
 **Errors**: same as `/ladder` — `404 problem_not_found`, `404 track_not_found`.
 
-### GET `/api/problems/{id}/tracks/{track}/games`
+### GET `/api/problem/{id}/tracks/{track}/games`
 
 **login** · One track's finished games, newest first.
 
@@ -802,7 +802,7 @@ neutral rows.
 | 404 | `track_not_found` | The problem does not declare this track |
 | 404 | `user_not_found` | `by` names a username nobody has |
 
-### GET `/api/problems/{id}/stats`
+### GET `/api/problem/{id}/stats`
 
 **public** · Counts over finished games.
 
@@ -850,7 +850,7 @@ neutral rows.
 
 **Cost.** Both histograms are indexed generated columns (`versus_records_verdict`, `versus_records_reason`); the query is flat in the number of games.
 
-### GET `/api/problems/{id}/record/{recordId}`
+### GET `/api/problem/{id}/record/{recordId}`
 
 **login** · One finished game: the platform's identity block, plus whatever
 the pack's judge bundled for a viewer.
@@ -914,7 +914,7 @@ outcome.
 `data` key. The identity block is still there; there is simply nothing to
 render.
 
-### GET `/api/problems/{id}/view.js`
+### GET `/api/problem/{id}/view.js`
 
 **login** · The pack's own renderer, as a JavaScript module.
 
@@ -928,9 +928,9 @@ a pack without a view → `404 no_view`.
 **How a client uses it.**
 
 ```js
-const view = await import(`/api/problems/${id}/view.js`);
+const view = await import(`/api/problem/${id}/view.js`);
 const game = await fetch(
-  `/api/problems/${id}/tracks/${track}/games/${recordId}`
+  `/api/problem/${id}/tracks/${track}/games/${recordId}`
 ).then(r => r.json());
 
 container.append(view.render(game.data, {

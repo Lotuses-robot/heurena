@@ -75,7 +75,7 @@ import sys, urllib.request
 port = sys.argv[1]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 try:
-    with opener.open(f"http://127.0.0.1:{port}/api/problems", timeout=2) as r:
+    with opener.open(f"http://127.0.0.1:{port}/api/problem", timeout=2) as r:
         sys.exit(0 if r.status == 200 else 1)
 except Exception:
     sys.exit(1)
