@@ -39,11 +39,22 @@ import sqlite3
 import sys
 from collections import Counter
 
-#: `result` -> (word for side a, word for side b). Mirrors
-#: `versus.settle.OUTCOME_WORDS`; a violation names the side that caused it.
+#: The **platform's** outcome words. Mirrors `versus.settle.OUTCOME_WORDS`;
+#: a violation names the side that caused it.
 OUTCOME_WORDS = {
     "a_win": ("win", "loss"),
     "b_win": ("loss", "win"),
+    "draw": ("draw", "draw"),
+    "a_violation": ("violation", "no_contest"),
+    "b_violation": ("no_contest", "violation"),
+}
+
+#: The **pack's** words, which are not the same vocabulary. Mirrors
+#: `problems/gomoku/judge.py`'s `_RESULT_WORD` -- note `lose`, not `loss`.
+#: The two are counted side by side and never derived from each other (L64).
+PACK_WORDS = {
+    "a_win": ("win", "lose"),
+    "b_win": ("lose", "win"),
     "draw": ("draw", "draw"),
     "a_violation": ("violation", "no_contest"),
     "b_violation": ("no_contest", "violation"),
@@ -117,10 +128,17 @@ def run(db_path: str, apply: bool) -> int:
         a_word, b_word = OUTCOME_WORDS[verdict]
         counts[(sub_a, a_word)] += 1
         counts[(sub_b, b_word)] += 1
-        for side, submission in (("aTags", sub_a), ("bTags", sub_b)):
-            for tag in outcome.get(side) or ():
-                if isinstance(tag, str) and tag:
-                    counts[(submission, tag)] += 1
+        # The pack's tags are **re-derived**, not copied from `aTags`.
+        # Games played while the format was still moving carry spellings like
+        # `["black", "win"]` and `"black win"`; copying those would rebuild
+        # the table with three spellings of one fact.
+        black = outcome.get("black")
+        if black in ("a", "b"):
+            a_colour = "black" if black == "a" else "white"
+            b_colour = "white" if black == "a" else "black"
+            a_pack, b_pack = PACK_WORDS[verdict]
+            counts[(sub_a, f"{a_colour}_{a_pack}")] += 1
+            counts[(sub_b, f"{b_colour}_{b_pack}")] += 1
 
     print(f"  columns to write      : {len(column_writes)}"
           f"  ({resolved_from_code} by matching code)")

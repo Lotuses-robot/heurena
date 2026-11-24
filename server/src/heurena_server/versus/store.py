@@ -640,21 +640,26 @@ def _tags(cur, *, problem_id: str, track: str | None,
     this problem" -- the sum over everybody, which is what the whole-problem
     view wants. With one, it is that player's own counts.
 
-    Either way it is one indexed GROUP BY over `player_tags`, whose scope is
-    (problem, track) -- not a scan of the games.
+    Either way it is one GROUP BY over `submission_stats`, scoped by joining
+    back through `submissions` -- not a scan of the games (L64).
+
+    The join is cheap in practice: `submissions` holds one row per program
+    ever written (98 today), and `submission_stats` is keyed on it.
     """
-    where = ["problem_id = ?"]
+    where = ["s.problem_id = ?"]
     params: list = [problem_id]
     if track is not None:
-        where.append("track = ?")
+        where.append("s.track = ?")
         params.append(track)
     if player_id is not None:
-        where.append("user_id = ?")
+        where.append("s.user_id = ?")
         params.append(player_id)
     cur.execute(
-        f"SELECT tag, SUM(count) FROM player_tags"
+        f"SELECT st.tag, SUM(st.count)"
+        f"  FROM submission_stats st"
+        f"  JOIN submissions s ON s.id = st.submission_id"
         f" WHERE {' AND '.join(where)}"
-        f" GROUP BY tag",
+        f" GROUP BY st.tag",
         params,
     )
     counted = dict(cur.fetchall())
