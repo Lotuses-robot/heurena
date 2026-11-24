@@ -457,25 +457,19 @@ class TestSubmissionStats(TrackRouteCase):
         self.assertNotIn("submissionId", body)
 
 
-class TestBareSubmissionPath(unittest.TestCase):
+class TestBareSubmissionPath(TrackRouteCase):
     """There is no submission listing, and the path says so."""
 
     def test_the_bare_collection_is_404(self):
-        """`/submissions` without an id names no resource.
+        """`/submission` without an id names no resource.
 
         A listing would either publish every program or return an empty list
         that looks like "nobody submitted". Neither is true, so the route
         does not exist.
         """
-        from test_track_routes import TrackRouteCase
-        # Reuse the fixture through a throwaway subclass.
-        case = type("_T", (TrackRouteCase,), {})("runTest")
-        case.setUp()
-        try:
-            response = case.client().get("/api/problem/gomoku/submission")
-        finally:
-            case.tearDown()
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            self.client().get("/api/problem/gomoku/submission").status_code,
+            404)
 
 
 class TestStatsHasNoPlayerMode(TrackRouteCase):
@@ -490,3 +484,55 @@ class TestStatsHasNoPlayerMode(TrackRouteCase):
             "/api/problem/gomoku/stats", params={"by": "alice"}).json()
         self.assertEqual(plain, with_by,
                          "`by` must not change the answer (L64)")
+
+
+class TestSubmissionCodeIsForItsAuthor(TrackRouteCase):
+    """L64: the source travels with the submission, but only to its author."""
+
+    def submit(self, code="print('mine')"):
+        return self.client().put(
+            "/api/problem/gomoku/tracks/ai/mysubmission",
+            json={"code": code}).json()
+
+    def as_bob(self):
+        with db.transaction(self.conn) as cur:
+            cur.execute("INSERT INTO users (username,password_hash,created_at)"
+                        " VALUES ('bob','x',?)", (NOW,))
+            bob = cur.lastrowid
+            cur.execute("INSERT INTO sessions (token_hash,user_id,created_at,"
+                        " last_seen_at,expires_at) VALUES (?,?,?,?,?)",
+                        (accounts.hash_token("c" * 43), bob, NOW, NOW,
+                         "2027-11-19T00:00:00Z"))
+        bob_client = TestClient(self.app)
+        bob_client.__enter__()
+        self.addCleanup(bob_client.__exit__, None, None, None)
+        bob_client.cookies.set("heurena_session", "c" * 43)
+        return bob_client
+
+    def url(self, sid):
+        return f"/api/problem/gomoku/submission/{sid}"
+
+    def test_the_author_gets_the_code(self):
+        created = self.submit("print('mine')")
+        body = self.client().get(self.url(created["id"])).json()
+        self.assertEqual(body["code"], "print('mine')")
+
+    def test_another_player_does_not(self):
+        created = self.submit("print('mine')")
+        body = self.as_bob().get(self.url(created["id"])).json()
+        self.assertNotIn("code", body)
+        self.assertEqual(body["submissionId"], created["id"],
+                         "the public record is still readable")
+
+    def test_an_anonymous_reader_does_not(self):
+        created = self.submit("print('mine')")
+        body = self.client(login=False).get(self.url(created["id"])).json()
+        self.assertNotIn("code", body)
+
+    def test_mysubmission_still_has_no_code(self):
+        """Two endpoints, two jobs: `mysubmission` identifies, this one
+        hands the source to its author."""
+        self.submit("print('mine')")
+        body = self.client().get(
+            "/api/problem/gomoku/tracks/ai/mysubmission").json()
+        self.assertNotIn("code", body)

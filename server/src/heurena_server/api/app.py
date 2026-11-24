@@ -467,7 +467,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             )
 
     @app.get("/api/problem/{problem_id}/submission/{submission_id}")
-    async def submission_detail(problem_id: str, submission_id: int):
+    async def submission_detail(problem_id: str, submission_id: int,
+                                request: Request):
         """One program: its identity and its complete record (L64).
 
         The path *is* the resource, and it is **singular** like
@@ -477,9 +478,13 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         programs or return nothing useful. FastAPI answers 404 for the bare
         path; that is the intended answer, not a gap.
         """
+        # Optional login: anonymous readers get the public record, the
+        # author also gets `code` (L64).
+        viewer_id = current_user(request)
         with db.transaction(app.state.conn) as cur:
             return versus_api.submission_stats(
-                cur, problem_id=problem_id, submission_id=submission_id)
+                cur, problem_id=problem_id, submission_id=submission_id,
+                viewer_id=viewer_id)
 
     @app.get("/api/problem/{problem_id}/record/{record_id}")
     async def game_detail(problem_id: str, record_id: int, request: Request):

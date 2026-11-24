@@ -563,7 +563,17 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 | `gamesOnRecord` | 直接 `COUNT(*)` `versus_records`。**计数健康时等于 `games`**；不等说明累加的数和实际局数对不上——能看出这一点是有用的 |
 | `firstGameAt` / `lastGameAt` | 没打过就是 `null` |
 
-**不返回源码。** 用哈希标识程序，任何端点都不返回代码原文（L64）。
+**`code` 只给作者本人。** 战绩谁都能看；源码只在请求来自它的作者时附上，
+匿名和其他玩家都拿不到。所以这个端点**不要求登录**——公开部分无会话可用，
+作者那部分需要。
+
+```json
+{ …, "code": "#!/usr/bin/env python3
+……" }
+```
+
+**`GET …/tracks/{track}/mysubmission` 仍然不返回代码**——它只标识当前程序
+（`id` + `codeHash`）。要编辑，客户端用自己提交的 id 读这个端点。
 
 **`404 submission_not_found`** —— 没有这个 id，或者它属于另一道题。
 

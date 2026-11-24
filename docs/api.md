@@ -890,8 +890,20 @@ history (L64).
 | `gamesOnRecord` | A `COUNT(*)` over `versus_records` for this submission. **Equal to `games` when the counts are healthy**; a gap means the accumulated counts and the games themselves disagree, which is worth being able to see. |
 | `firstGameAt` / `lastGameAt` | `null` when the program has not played. |
 
-**No source code.** The response identifies the program by digest; the code
-itself is never returned by any endpoint (L64).
+**`code` — only for its author.** Everyone can read a program's record; the
+source itself is added when the request comes from the player who wrote it.
+Anonymous readers and other players do not get it. That is why this endpoint
+does not require login: the public half works without a session, and the
+author's half needs one.
+
+```json
+{ …, "code": "#!/usr/bin/env python3
+…" }
+```
+
+**`GET …/tracks/{track}/mysubmission` still returns no code** — it identifies
+the current program (`id` + `codeHash`) and that is all. To edit, a client
+reads this endpoint with its own submission id.
 
 **404 `submission_not_found`** — no such id, or it belongs to another problem.
 

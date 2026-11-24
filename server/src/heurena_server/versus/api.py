@@ -359,12 +359,22 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict:
     return detail
 
 
-def submission_stats(cur, *, problem_id: str, submission_id: int) -> dict:
+def submission_stats(cur, *, problem_id: str, submission_id: int,
+                     viewer_id: int | None = None) -> dict:
     """One program's complete record (L64).
 
     Not scoped by track in the path: a submission already belongs to exactly
     one (problem, track), so asking for it there and checking again would be
     the same redundancy L59 removed from the game detail.
+
+    **The source is returned to its author only.** Everything else -- the
+    record, the digest, when it was in play -- is public, because the ladder
+    already publishes the same facts. The program itself is not: reading
+    someone else's engine is the one thing this contest asks you not to do.
+
+    `viewer_id` is the caller's user id, or None for an anonymous request.
+    A client that wants to edit fetches this endpoint for its own submission
+    and gets `code`; the same request from anyone else does not.
     """
     _require_problem(cur, problem_id)
     detail = store.submission_stats(cur, submission_id=submission_id)
@@ -377,7 +387,15 @@ def submission_stats(cur, *, problem_id: str, submission_id: int) -> dict:
                 " WHERE s.id=? AND s.problem_id=?", (submission_id, problem_id))
     if cur.fetchone() is None:
         raise ApiError(404, "submission_not_found", "提交不存在")
+    if (viewer_id is not None
+            and detail.get("username") == _username(cur, viewer_id)):
+        detail["code"] = _code_of(cur, submission_id)
     return detail
+
+
+def _code_of(cur, submission_id: int) -> str:
+    return cur.execute("SELECT code FROM submissions WHERE id=?",
+                       (submission_id,)).fetchone()[0]
 
 
 def stats(cur, *, problem_id: str, track: str | None) -> dict:

@@ -804,6 +804,10 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
     so a chart can be drawn; this answers "how did this program do" in one
     object -- the counts, the reasons, the tags, and when it was in play.
 
+    **No source code here.** Whether the author may see it is decided in
+    `versus.api.submission_stats`, which knows who is asking; this function
+    answers "what did this program do" for anyone (L64).
+
     None when the id names no submission: the caller turns that into a 404.
     """
     cur.execute(
@@ -863,3 +867,4 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
         # is worth being able to see.
         "gamesOnRecord": played,
     }
+
