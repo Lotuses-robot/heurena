@@ -22,116 +22,32 @@ The whole thing is capped at 1 MB by the platform. 225 moves of JSON is a few
 kilobytes, so the cap is only ever reached by `stderr_tail`, which is trimmed
 here before it goes in.
 
-## The three clocks
+## The clocks
 
-The platform's `killLimits.wallMs` is twice the problem's estimate, and it
-bounds the *whole* evaluation. Inside that, each player has its own 10 seconds
-of thinking time, and the judge enforces it by measuring the gap between
-sending a move and reading the reply. The judge's own budget must be smaller
-than the platform's, or a slow game is SIGKILLed from outside before it can
-report anything -- and then the record says `wall_killed` instead of naming
-the player who was slow.
+`meta.json`'s `limits` says what **one player** may use: `cpuMs` of CPU,
+`wallMs` of wall clock, `playerMemMb` of memory, in a box of its own. The
+driver enforces all of them; this judge enforces none and counts no time. It
+learns why a player stopped from that player's facts.
+
+The evaluation's own clock is derived from the same number by the server --
+`2 x limits.wallMs` plus a reporting allowance -- so a hung player's clock
+fires first and this judge still gets to say which side hung.
 """
 
-import glob
 import json
-import os
 import sys
-import time
 
 sys.path.insert(0, ".")
 
-from rpc_client import Sandbox, Violation
-import languages
+from rpc_client import CompileFailed, Sandbox, Violation
 import renju
-
-
-def _load_player(side):
-    """One side's source and its language.
-
-    Dispatch wrote the file as `player_a.<suffix>`, where the suffix is the
-    submission's language. Nothing here is told which language a player used;
-    the file name is the whole answer.
-
-    **Exactly one match is required.** Two would mean dispatch wrote both a
-    `.py` and a `.cpp` for one side, which is a build-up bug -- guessing at it
-    would run whichever the glob returned first. Zero means dispatch did not
-    ship a player at all.
-    """
-    matches = sorted(glob.glob(f"player_{side}.*"))
-    if len(matches) != 1:
-        raise RuntimeError(
-            f"expected exactly one file for side {side}, found {matches}")
-    name = matches[0]
-    with open(name, encoding="utf-8") as f:
-        source = f.read()
-    return source, languages.for_name(name)
 
 SIZE = 15
 
 #: How many players this problem puts on one board.
 MAX_PLAYERS = 2
 
-#: Each player's limits, enforced by unisolate inside the sandbox.
-#:
-#: **`cpuMs` is the thinking time.** It is the resource the statement talks
-#: about when it says "10 seconds": CPU actually consumed by the process, so
-#: waiting on input costs nothing and a slow machine does not eat into it.
-#: Exceeding it kills the process, and the judge reads `cpu_exceeded` from the
-#: facts -- the judge does not count time itself.
-#:
-#: `wallMs` is the internal clock: a per-player hang detector. unisolate
-#: counts it from the moment the process is spawned, so a normal game never
-#: reaches it -- `cpuMs` fires long before, at a fraction of the time.
-#:
-#: `memMb` is per player, and the players' total must leave the judge room
-#: inside `meta.json`'s `totalMemoryMb`. The whole evaluation shares one
-#: cgroup, so a total that the players can consume alone turns "this player
-#: used too much" into `mem_killed` -- a failed evaluation that blames nobody.
-LIMITS = {"cpuMs": 10_000, "wallMs": 60_000, "memMb": 256, "procLimit": 8}
-
-#: The evaluation's own walls, used by the tests to check the arithmetic in
-#: the sandbox documentation:
-#:
-#:     judge overhead + sum(player wallMs) < evaluation wall clock
-#:     sum(player memMb) + judge overhead < evaluation memory total
-#:
-#: The numbers themselves live in `meta.json` (the platform reads them from
-#: there); these two functions just make the relationship testable.
-_WALL_FACTOR = 2          # killLimits.wallMs = 2 x estimatedDurationMs (E9)
-
-
-def _meta() -> dict:
-    import os
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meta.json")
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def total_memory_mb() -> int:
-    """The evaluation's memory total, as declared in `meta.json`."""
-    return _meta()["totalMemoryMb"]
-
-
-def evaluation_wall_ms() -> int:
-    """The evaluation's wall clock, as the platform derives it."""
-    return _WALL_FACTOR * _meta()["estimatedDurationMs"]
-
-
 MAX_LINE_BYTES = 64
-
-#: Files copied into each player's directory besides its own `main.py`.
-#:
-#: The statement offers `renju.py` as a module a player may import to check
-#: its own fouls. Dispatch gives the judge only `player_a.py` and
-#: `player_b.py`, so a file the player is promised has to be forwarded here
-#: explicitly -- the pack's other files sit beside the judge, not beside the
-#: player.
-#:
-#: Keep this list small and side-effect free. A player imports it inside its
-#: own process, under its own CPU and memory limits; a resource with import
-#: side effects would run twice per game.
-PLAYER_RESOURCES = ("renju.py",)
 
 #: How much of a player's stderr goes into the outcome. The platform caps the
 #: whole outcome at 1 MB and two players share it.
@@ -155,19 +71,6 @@ DEATHS = {
     "signaled":       "crashed",
     "internal_error": "crashed",
 }
-
-#: Exit code the compiled-language runner uses for "the build failed".
-#:
-#: **Only the runner can produce this value.** It exits 2 before `execv`; after
-#: a successful build `execv` replaces the runner with the player's program, so
-#: the player's own exit codes arrive with the runner gone. Measured
-#: 2026-11-25: a good build answered `'42'` and exited 0, a broken one exited 2
-#: with g++'s message on stderr, and a program that did `return 3` exited 3.
-#:
-#: A build failure is a **violation**, not a loss: a program that does not
-#: compile cannot play, and leaving it in the pool would cost one evaluation
-#: per game until somebody resubmits.
-COMPILE_FAILED_EXIT = 2
 
 #: Protocol failures that `play` detects itself, without needing the facts.
 #: An unreadable line is the program printing something the protocol does not
@@ -540,15 +443,6 @@ def _refine(outcome):
     if status is not None:
         outcome["deathStatus"] = status
 
-    # A compiled submission whose build failed exits 2 from the runner. Both
-    # halves of the check matter: `signal is None` rules out "killed by a
-    # signal, code inherited", and requiring it here is what makes the value
-    # unambiguous rather than a convention to remember.
-    if facts.get("exitCode") == COMPILE_FAILED_EXIT and facts.get("signal") is None:
-        outcome["compileFailed"] = True
-        _blame(outcome, loser, "compile_failed")
-        return
-
     # Name the specific cause when the facts have one; `crashed` reads better
     # than a generic word, and a player debugging their submission deserves
     # to know it was the CPU limit and not a segfault.
@@ -600,6 +494,52 @@ def _annotate_view(outcome):
         data["compileFailed"] = True
 
 
+def _no_contest(side, black, seed, stderr):
+    """The outcome for a side that never got to play: its code did not build.
+
+    A build failure is a **violation**, not a loss -- a program that does not
+    compile cannot play, and leaving it in the pool would cost one evaluation
+    per game until somebody resubmits. The driver writes the same verdict if
+    this exception is not caught (契约 §2.2); catching it is what lets the
+    outcome carry the tags the platform requires and the compiler's own
+    message, which is the one thing a player can act on without asking anyone.
+
+    **The tags are attached by subscript, not written into the literal.**
+    `checkpack` reads dict literals to find the outcome constructor and the
+    `data` bundle, and a second literal naming `aTags` would look like a
+    second constructor -- the renderer check then loses the real `data` and
+    reports a blank panel that is not there. `_annotate_view` attaches its
+    fields the same way, for the same reason.
+    """
+    result = f"{side}_violation"
+    empty = [["" for _ in range(SIZE)] for _ in range(SIZE)]
+    outcome = {
+        "result": result,
+        "reason": "compile_failed",
+        "black": black,
+        "seed": seed,
+        "moves": [],
+        "board": empty,
+        "data": {
+            "board": empty,
+            "moves": [],
+            "black": black,
+            "endReason": "compile_failed",
+        },
+        "violator": side,
+        "compileFailed": True,
+        "detail": f"{side} did not build",
+        # The compiler's message, trimmed like any other stderr tail. There
+        # are no facts for this side -- nothing ran -- so this is the only
+        # place the reason a person needs can come from.
+        "players": {side: {"stderrTail": (stderr or "")[:STDERR_IN_OUTCOME]}},
+    }
+    a_tags, b_tags = _tags(result, black)
+    outcome["aTags"] = a_tags
+    outcome["bTags"] = b_tags
+    return outcome
+
+
 def main():
     with open("heurena.json", encoding="utf-8") as f:
         seed = json.load(f)["seed"]
@@ -611,61 +551,23 @@ def main():
 
     box = Sandbox()
 
-    # Each player's source, and the language it is written in. Dispatch names
-    # the file after the submission's language (`player_a.py`,
-    # `player_b.cpp`), so the suffix is the answer -- this judge never has to
-    # be told what language a submission used.
-    players = {side: _load_player(side) for side in ("a", "b")}
-
-    # What the player's directory contains, besides its own program.
+    # **One line, and nothing a pack could get wrong.** The driver decides a
+    # player's source, language, command, resources, model and limits from the
+    # `/work` payload and `meta.json` (`契约` §2.1); `spawn` takes the side's
+    # name and nothing else.
     #
-    # The statement tells players they may `import renju` to check a foul
-    # themselves. That promise needs two things this file controls, and for a
-    # while it had neither: `renju.py` has to be *shipped* into the player's
-    # directory (dispatch only gives the judge `player_a.*`/`player_b.*`),
-    # and the interpreter has to be able to see its own directory.
-    #
-    # The second is why the Python command is not `-I`. `-I` implies "do not
-    # put the script's directory on sys.path", so `import renju` failed even
-    # with the file present -- and a player that followed the statement got
-    # `ModuleNotFoundError` during import, which the judge reports as
-    # `forfeit:died`, which `_refine` turns into a **violation**: the
-    # submission is frozen and the match aborted (L22/L25). Measured
-    # 2026-11-25; a documentation promise was costing people their contest.
-    #
-    # `-E -S` keeps everything `-I` was there for -- environment variables
-    # ignored, no `site`, no user site-packages -- and gives up only the
-    # script-directory exclusion, which is exactly the part that broke the
-    # promise. A player shadowing a stdlib module in its own directory harms
-    # only itself: it runs in its own process, and the judge does not import
-    # anything the player writes.
-    #
-    # `renju.py` goes to every player regardless of language: it is a plain
-    # text file, and a C++ submission that wanted the rules would have to port
-    # them anyway. Shipping it costs nothing and keeps the statement honest.
-    resource_files = {
-        name: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
-                   encoding="utf-8").read()
-        for name in PLAYER_RESOURCES
-    }
-
-    # Spawning starts the interpreter; it does not run the player's code yet.
-    # So a failure here is the sandbox's -- no free uid, cgroup trouble -- not
-    # the player's, and letting it propagate is right: the evaluation is
-    # reported as failed and retried, rather than settled against someone who
-    # never got to play.
-    #
-    # A player whose code does not even parse gets *past* this point: the
-    # process starts, dies during import, and the first write to it raises.
-    # That case is handled in `play`, and it is a loss for that player.
-    handles = {}
-    for side in ("a", "b"):
-        source, lang = players[side]
-        handles[side] = box.spawn(
-            name=side,
-            files={**lang.files(source), **resource_files},
-            command=lang.command(),
-            limits=lang.limits(LIMITS))
+    # `CompileFailed` is the one failure that belongs to the *player*: the
+    # submission does not build. Every other exception here -- no box, cgroup
+    # trouble, the channel gone -- is the platform's, and letting it propagate
+    # is right: the evaluation is reported as failed and retried, rather than
+    # settled against someone who never got to play.
+    try:
+        handles = {side: box.spawn(side) for side in ("a", "b")}
+    except CompileFailed as exc:
+        outcome = _no_contest(exc.side, black, seed, exc.stderr)
+        _annotate_view(outcome)
+        box.finish(outcome)
+        return
 
     outcome = play(handles, black, seed)
 
