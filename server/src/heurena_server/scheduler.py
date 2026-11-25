@@ -57,12 +57,39 @@ def _step(conn, name: str, work):
         return None
 
 
-async def run_forever(conn, cfg) -> None:
+async def run_forever(database, cfg) -> None:
+    """Tick forever, on the database thread.
+
+    `database` is a `core.database.Database`, not a connection: the tick does
+    blocking SQLite work and must not run it on the event loop (L66).
+
+    **Three transactions, still.** Each step is awaited separately, so each
+    gets its own transaction on the worker thread -- the isolation the module
+    docstring describes is not lost by moving threads. Combining them into one
+    `database.run` would have made a `KeyError` in versus roll back the reclaim
+    of expired evaluations, which is the exact bug the split exists to prevent.
+    """
     while True:
         try:
-            tick(conn, cfg)
+            moment = clock.now()
+            await _step_async(database, "reclaim", lambda cur: (
+                records.reclaim_expired(cur, now=moment)))
+            await _step_async(database, "advance", lambda cur: (
+                advance.run(cur, now=moment,
+                            gate=cfg.max_running_per_problem)))
+            await _step_async(database, "sessions", lambda cur: (
+                accounts.cleanup_sessions(cur, now=moment)))
         except Exception:
             # Each step already guards itself; this catches the bookkeeping
             # around them, which must not kill the loop either.
             log.exception("scheduler tick failed")
         await asyncio.sleep(cfg.tick_seconds)
+
+
+async def _step_async(database, name: str, work):
+    """One step on the database thread, its failure isolated from the rest."""
+    try:
+        return await database.run(work)
+    except Exception:
+        log.exception("scheduler step %r failed; continuing", name)
+        return None

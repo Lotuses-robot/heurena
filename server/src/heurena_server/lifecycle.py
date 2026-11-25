@@ -32,6 +32,9 @@ def open_and_prepare(db_path: str, *, problems_dir: str, schemas) -> "object":
     with db.transaction(conn) as cur:
         loaded = problems.load_all(cur, root=problems_dir, now=clock.now())
         invalidated = records.invalidate_all_on_restart(cur)
+        filled = _backfill_submission_digests(cur)
+    if filled:
+        log.info("filled digests for %d submission(s) from before v8", filled)
     if invalidated:
         log.warning(
             "invalidated %d in-flight evaluation(s) from the previous run",
@@ -40,3 +43,32 @@ def open_and_prepare(db_path: str, *, problems_dir: str, schemas) -> "object":
     if not loaded:
         log.error("no problems loaded from %s; the platform will be empty", problems_dir)
     return conn
+
+
+def _backfill_submission_digests(cur) -> int:
+    """Give every pre-v8 submission its `code_hash` and `size_bytes`.
+
+    Lives here rather than in a migration file because both values are sha256
+    and a UTF-8 byte count -- SQLite can do neither. It runs inside the same
+    transaction as the rest of startup preparation, so a crash leaves the
+    database with no rows half-filled.
+
+    It is a no-op after the first start: the partial index
+    `submissions_missing_digest` covers exactly the rows this selects, so on a
+    database that has been started once the scan finds nothing.
+    """
+    # Imported here, not at module level: `core` must not depend on `versus`
+    # (the whole point of the module boundaries), and startup is where the
+    # two halves are allowed to meet.
+    from heurena_server.versus import store
+
+    cur.execute(
+        "SELECT id, code FROM submissions WHERE code_hash IS NULL"
+    )
+    rows = cur.fetchall()
+    for submission_id, code in rows:
+        cur.execute(
+            "UPDATE submissions SET code_hash=?, size_bytes=? WHERE id=?",
+            (store.code_hash(code), store.size_bytes(code), submission_id),
+        )
+    return len(rows)

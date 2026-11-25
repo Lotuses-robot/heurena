@@ -1,0 +1,22 @@
+-- v9 -> v10: carry the language through every place a submission is reported.
+--
+-- The submission itself learned its language in v9, and the ladder's *live*
+-- rows read it from `submissions`. Two other paths did not:
+--
+--   * `rating_snapshots` copies the current program's identity at the freeze,
+--     so a frozen ladder can answer "what did this player end on" without
+--     touching `submissions` at all. The language belongs in that copy for
+--     the same reason the digest does.
+--   * the games feed joins `submissions` for each side, so it needs no column
+--     of its own -- only the query change.
+--
+-- ## A bug this migration fixes on the way past
+--
+-- `rating_snapshots.code_hash` has been written as a literal `NULL` since it
+-- was added: the inner SELECT in `advance._freeze_ended_tracks` selects
+-- `NULL AS code_hash` instead of the submission's digest, so a frozen ladder
+-- has always reported `codeHash: null`. Nothing asserted it, so nothing
+-- noticed. The same subquery now selects both columns from `submissions`,
+-- which fixes the digest and supplies the language in one change.
+
+ALTER TABLE rating_snapshots ADD COLUMN language TEXT;

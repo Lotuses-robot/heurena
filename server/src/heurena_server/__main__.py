@@ -23,7 +23,11 @@ from heurena_server.api.app import create_app
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="heurena-server")
+    p = argparse.ArgumentParser(
+        prog="heurena-server",
+        epilog="Run with --check-pack to validate a pack without starting the "
+               "server. Everything else starts it.",
+    )
     p.add_argument("--db", default="heurena.db", help="SQLite file (not on /mnt)")
     p.add_argument("--problems-dir", default="problems")
     p.add_argument("--static-dir", default=None, help="built frontend (optional)")
@@ -32,6 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--secure-cookies", action="store_true",
                    help="set Secure on the login cookie (required in production)")
     p.add_argument("--log-level", default="INFO")
+    p.add_argument("--check-pack", metavar="DIR", nargs="+", default=None,
+                   help="validate problem pack directories and exit; "
+                        "no server, no database")
     return p
 
 
@@ -53,6 +60,10 @@ def main(argv: list[str] | None = None) -> int:
         print("refusing to use a database on /mnt: SQLite locking is unreliable on 9p",
               file=sys.stderr)
         return 2
+
+    if args.check_pack:
+        from heurena_server.core import checkpack
+        return checkpack.main(args.check_pack)
 
     cfg = config_module.Config(secure_cookies=args.secure_cookies)
     app = create_app(db_path=args.db, cfg=cfg, problems_dir=args.problems_dir,

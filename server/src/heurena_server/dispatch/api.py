@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass
 
 from heurena_server.core import clock, packs
-from heurena_server.core.errors import ApiError
+from heurena_server.core.errors import ApiError, UnusableOutcome
 from heurena_server.dispatch import record as records
 
 log = logging.getLogger(__name__)
@@ -240,7 +240,33 @@ def result(cur, *, token: str, body: dict, now: str) -> str:
     if handler is None:
         raise ApiError(500, "internal_error", f"no handler for kind {kind!r}")
 
-    handler(cur, record_id=record.id, outcome=body.get("outcome"), now=now)
+    try:
+        handler(cur, record_id=record.id, outcome=body.get("outcome"), now=now)
+    except UnusableOutcome as exc:
+        # The judge ran and said something this platform cannot settle.
+        #
+        # **Do not raise.** `records.finish` already flipped the record to
+        # 'finished' inside this transaction; raising would roll that back and
+        # leave the record 'dispatched' with a live key. The sandbox retries
+        # the same bad payload five times, gives up, and the reclaim timer
+        # hands the *same judge* the *same record* again -- forever. Measured
+        # 2026-11-25: a judge whose outcome lacked `reason` wedged its match
+        # permanently, and `_failure_streak` could not help because it counts
+        # finished records with no verdict, which this one never became.
+        #
+        # Settling it as a failed evaluation is the truth: the evaluation ran
+        # and produced nothing usable. It is also the shape the match logic
+        # already understands -- no verdict, so the game does not count, and
+        # three in a row abort the match with a reason an operator can read.
+        #
+        # Nothing the handler wrote is rolled back here, because a handler
+        # that raises this has not written anything: every problem type parses
+        # the outcome before its first write (versus/settle.py:62).
+        log.warning(
+            "evaluation %s produced an unusable outcome: %s", record.id, exc)
+        outcome_error = exc
+    else:
+        outcome_error = None
 
     # The type's own work is done; now let it act on what the result makes
     # possible -- the next game, a finished match. Same transaction, so a
@@ -249,9 +275,16 @@ def result(cur, *, token: str, body: dict, now: str) -> str:
     # Separate from the handler rather than part of it: "what this result
     # means" and "what this match does next" are two jobs, and a type may need
     # only the first. A missing advancer is therefore normal, not an error.
+    #
+    # **Runs on the unusable-outcome path too**, and that is what makes the
+    # failure recoverable: the advancer sees a finished game with no verdict,
+    # starts a replacement, and aborts the match once the streak is long
+    # enough, instead of the record sitting there waiting for nobody.
     advancer = _advancers.get(kind)
     if advancer is not None:
         advancer(cur, record_id=record.id, now=now, gate=_gate)
+    if outcome_error is not None:
+        return "unusable"
     return "ok"
 
 

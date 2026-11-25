@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 
+from heurena_server.core.errors import UnusableOutcome
+
 MAX_BYTES = 1024 * 1024  # S51
 
 RESULTS = ("a_win", "b_win", "draw", "a_violation", "b_violation")
@@ -31,8 +33,20 @@ TAGS_FIELDS = ("aTags", "bTags")
 VIOLATIONS = ("a_violation", "b_violation")
 
 
-class OutcomeError(ValueError):
-    """The judge's answer does not satisfy the platform's contract."""
+class OutcomeError(UnusableOutcome, ValueError):
+    """The judge's answer does not satisfy the platform's contract.
+
+    **Both bases, and each one is load-bearing.**
+
+    `ValueError` is what this has always been, and every existing test and
+    caller catches it by that name.
+
+    `UnusableOutcome` is what makes the failure *survivable*: `dispatch.api`
+    catches it and settles the record as a failed evaluation, so the match
+    advances to its next game (or aborts after three) instead of the record
+    being stranded in `dispatched` forever. Before this base existed, a judge
+    that omitted `reason` reliably wedged its match.
+    """
 
 
 def parse_outcome(raw: object) -> tuple[dict, str]:

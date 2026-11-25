@@ -18,6 +18,15 @@ CREATE TABLE submissions (
   problem_id   TEXT    NOT NULL REFERENCES problems(id),
   track        TEXT    NOT NULL DEFAULT 'main',
   code         TEXT    NOT NULL,
+  -- sha256 of `code`, and its length in UTF-8 bytes. Both are functions of a
+  -- column that never changes, so storing them cannot drift; they exist so
+  -- the games feed can name a program without reading its source (v8).
+  code_hash    TEXT,
+  size_bytes   INTEGER,
+  -- The language the source is written in (v9). Every row before v9 is
+  -- Python, which is what the default states. Read by name only: the server
+  -- never interprets the source itself.
+  language     TEXT    NOT NULL DEFAULT 'python',
   submitted_at TEXT    NOT NULL,
   is_active    INTEGER NOT NULL DEFAULT 1,
   frozen_at    TEXT
@@ -27,6 +36,11 @@ CREATE TABLE submissions (
 -- unique index is what enforces it; the application never has to check.
 CREATE UNIQUE INDEX submissions_one_active
   ON submissions(user_id, problem_id, track) WHERE is_active = 1;
+
+-- The rows the startup backfill has not filled in yet (v8). Partial, so a
+-- database with no NULLs pays nothing to keep it.
+CREATE INDEX submissions_missing_digest
+  ON submissions(id) WHERE code_hash IS NULL;
 
 -- One person's rating on one problem in one track (L37, L48).
 CREATE TABLE ratings (
@@ -136,6 +150,10 @@ CREATE TABLE rating_snapshots (
   -- The program that was current at the freeze, and its own record (L64).
   submission_id INTEGER,
   code_hash     TEXT,
+  -- The language of the program that was current at the freeze (v10). Copied
+  -- rather than joined for the same reason `code_hash` is: the snapshot has
+  -- to answer "what did this player end on" from itself.
+  language      TEXT,
   cur_wins      INTEGER NOT NULL DEFAULT 0,
   cur_losses    INTEGER NOT NULL DEFAULT 0,
   cur_draws     INTEGER NOT NULL DEFAULT 0,

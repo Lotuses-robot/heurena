@@ -229,7 +229,93 @@ def in_pool_sql(rating_alias: str = "r") -> str:
     )
 
 
-def has_effective_game_sql(rating_alias: str = "r") -> str:
+def record_totals_sql() -> str:
+    """Every player's record on one track, as **one pass** grouped by player.
+
+    Returns a subquery producing one row per player who finished a game:
+
+        user_id | wins | losses | draws | forfeits | last_game
+
+    Intended to be joined, not called per row:
+
+        LEFT JOIN ( record_totals_sql() ) tot ON tot.user_id = r.user_id
+
+    It takes two named parameters, `:tot_problem` and `:tot_track`, rather
+    than positional `?` -- a caller may reference them twice in the same
+    statement (the live ladder does), and bound parameters repeat for free
+    while positional ones would have to be listed again.
+
+    **Why this shape.** The scalar form above (`wins_sql()` and friends) is
+    one correlated subquery per column per player, and each one re-runs the
+    same `versus_records JOIN records JOIN matches`. On the production
+    database that was 12 players x 7 subqueries over 2740 games: 145ms for a
+    ladder read. This expression scans that join once and groups, which
+    measured 23ms for the same rows.
+
+    **The two-sided trick.** A game row names both players in one row
+    (`player_a`, `player_b`), so a plain GROUP BY would have to count each
+    row twice with separate predicates. The `UNION ALL` below projects each
+    game once per side, after which a single `SUM(CASE ...)` per column
+    covers both. Building it as a union of two narrow projections costs one
+    extra scan of the same index, and keeps each side's predicates readable
+    -- the alternative, one UNION'd constant table joined against the games,
+    measured faster but was much harder to check by eye.
+
+    **Every game is counted exactly once per side.** A game appears in the
+    first branch keyed on `player_a` and in the second keyed on `player_b`;
+    the grouping column is the same expression, so `a`'s win is `a`'s row and
+    `b`'s loss is `b`'s row. A player who played both sides of the same game
+    would be counted twice, which cannot happen: `matchmaking` never pairs a
+    player with themselves.
+
+    **The verdict vocabulary is the contract's**, and the effective-game rule
+    is applied by the caller-side `not IN` in `_effective` below rather than
+    inline, so a new violation does not need an edit in six places.
+
+    **It must stay equal to the scalar form.** Those functions remain because
+    they are the readable statement of the rule, and
+    `tests/test_record_totals.py` compares the two against each other on the
+    same data. `live_ladder` and the freeze snapshot both join this subquery,
+    so they cannot disagree with each other -- which is the property
+    `test_the_frozen_ladder_matches_the_live_one_row_for_row` protects.
+    """
+    return f"""
+        SELECT g.uid AS user_id,
+               SUM(CASE WHEN g.won  = 1 THEN 1 ELSE 0 END) AS wins,
+               SUM(CASE WHEN g.lost = 1 THEN 1 ELSE 0 END) AS losses,
+               SUM(CASE WHEN g.drew = 1 THEN 1 ELSE 0 END) AS draws,
+               SUM(CASE WHEN g.foul = 1 THEN 1 ELSE 0 END) AS forfeits,
+               MAX(g.finished_at) AS last_game
+          FROM (
+                SELECT v.player_a AS uid,
+                       CASE WHEN v.verdict = 'a_win' THEN 1 ELSE 0 END AS won,
+                       CASE WHEN v.verdict = 'b_win' THEN 1 ELSE 0 END AS lost,
+                       CASE WHEN v.verdict = 'draw'  THEN 1 ELSE 0 END AS drew,
+                       CASE WHEN v.verdict = 'a_violation' THEN 1
+                            ELSE 0 END AS foul,
+                       rec.finished_at
+                  FROM versus_records v
+                  JOIN records rec ON rec.id = v.record_id
+                  JOIN matches m ON m.id = v.match_id
+                 WHERE m.problem_id = :tot_problem
+                   AND m.track = :tot_track
+                   AND rec.state = 'finished'
+                UNION ALL
+                SELECT v.player_b,
+                       CASE WHEN v.verdict = 'b_win' THEN 1 ELSE 0 END,
+                       CASE WHEN v.verdict = 'a_win' THEN 1 ELSE 0 END,
+                       CASE WHEN v.verdict = 'draw'  THEN 1 ELSE 0 END,
+                       CASE WHEN v.verdict = 'b_violation' THEN 1 ELSE 0 END,
+                       rec.finished_at
+                  FROM versus_records v
+                  JOIN records rec ON rec.id = v.record_id
+                  JOIN matches m ON m.id = v.match_id
+                 WHERE m.problem_id = :tot_problem
+                   AND m.track = :tot_track
+                   AND rec.state = 'finished'
+               ) g
+         GROUP BY g.uid
+    """
     """`EXISTS (...)`: this player belongs on the track's ladder at all.
 
     A rating of 1500 means either "never played" or "played badly and lost it

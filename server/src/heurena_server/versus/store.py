@@ -25,7 +25,7 @@ INITIAL_RATING = 1500
 
 
 def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
-           now: str) -> int:
+           language: str = "python", now: str) -> int:
     """Make `code` the active submission for this track. Returns its id.
 
     Also ensures a rating row exists for the track. A player with a submission
@@ -35,6 +35,10 @@ def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
     **Per track** (L48): the deactivation and the insert both carry `track`, so
     submitting AI code does not disturb the human-track entry, and a freeze on
     one is not cleared by submitting the other.
+
+    `language` defaults to Python so every pre-v9 caller keeps working. It is
+    validated by the api layer, not here -- this function's job is to store
+    what it is given.
     """
     cur.execute(
         "UPDATE submissions SET is_active=0"
@@ -43,9 +47,11 @@ def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
     )
     cur.execute(
         "INSERT INTO submissions"
-        " (user_id,problem_id,track,code,submitted_at,is_active)"
-        " VALUES (?,?,?,?,?,1)",
-        (user_id, problem_id, track, code, now),
+        " (user_id,problem_id,track,code,code_hash,size_bytes,language,"
+        "  submitted_at,is_active)"
+        " VALUES (?,?,?,?,?,?,?,?,1)",
+        (user_id, problem_id, track, code, code_hash(code),
+         size_bytes(code), language, now),
     )
     submission_id = cur.lastrowid
     cur.execute(
@@ -69,14 +75,17 @@ def active_submission(cur, *, user_id: int, problem_id: str,
     a human-track freeze.
     """
     cur.execute(
-        "SELECT id, code, submitted_at, frozen_at FROM submissions"
+        "SELECT id, code, code_hash, size_bytes, submitted_at, frozen_at,"
+        "       language"
+        "  FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
         (user_id, problem_id, track),
     )
     row = cur.fetchone()
     if row is None:
         return None
-    submission_id, code, submitted_at, frozen_at = row
+    (submission_id, code, digest, size, submitted_at, frozen_at,
+     language) = row
     cur.execute(
         "SELECT COUNT(*) FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND frozen_at IS NOT NULL",
@@ -85,7 +94,10 @@ def active_submission(cur, *, user_id: int, problem_id: str,
     return {
         "id": submission_id,
         "code": code,
+        "code_hash": digest,
+        "size_bytes": size,
         "submitted_at": submitted_at,
+        "language": language,
         "track": track,
         "frozen": frozen_at is not None,
         "ever_frozen": cur.fetchone()[0] > 0,
@@ -130,8 +142,8 @@ def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
     cur.execute(
         "SELECT u.username, s.rating, s.rank, s.wins, s.losses, s.draws,"
         "       s.forfeits, s.matches_played, s.last_game_at, s.last_submit_at,"
-        "       s.submission_id, s.code_hash, s.cur_wins, s.cur_losses,"
-        "       s.cur_draws"
+        "       s.submission_id, s.code_hash, s.language, s.cur_wins,"
+        "       s.cur_losses, s.cur_draws"
         "  FROM rating_snapshots s"
         "  JOIN users u ON u.id=s.user_id"
         " WHERE s.problem_id=? AND s.track=? ORDER BY s.rank",
@@ -145,14 +157,15 @@ def _frozen_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
                     None if submission is None else {
                         "submissionId": submission,
                         "codeHash": code_hash_value,
+                        "language": language,
                         "submittedAt": last_submit,
                         "wins": cur_wins,
                         "losses": cur_losses,
                         "draws": cur_draws,
                     })
         for (name, rating, rank, wins, losses, draws, forfeits, matches,
-             last_game, last_submit, submission, code_hash_value, cur_wins,
-             cur_losses, cur_draws) in cur.fetchall()
+             last_game, last_submit, submission, code_hash_value, language,
+             cur_wins, cur_losses, cur_draws) in cur.fetchall()
     ]
 
 
@@ -172,29 +185,38 @@ def live_ladder(cur, *, problem_id: str, track: str) -> list[dict]:
       final ladder that disagrees with the live one at the only moment it
       matters.
 
-    The snapshot insert in `advance._freeze_ended_tracks` uses the same
-    expressions (via `membership`); the test
-    `test_the_frozen_ladder_matches_the_live_one_row_for_row` exists to keep
-    them equal. Every count is scoped to this track, so a player's AI and
-    human rows can carry different records.
+    The snapshot insert in `advance._freeze_ended_tracks` joins the same
+    aggregate (`membership.record_totals_sql`), so the two cannot disagree --
+    which is the property
+    `test_the_frozen_ladder_matches_the_live_one_row_for_row` protects. Every
+    count is scoped to this track, so a player's AI and human rows can carry
+    different records.
+
+    **One pass, not one per column.** The record columns used to be six
+    correlated scalar subqueries, each re-running the same three-table join
+    for every player -- 145ms on the production database. The aggregate below
+    scans that join once and groups by player (L68).
     """
     cur.execute(
         f"""
         SELECT u.username, r.user_id, r.value,
-               {membership.wins_sql()},
-               {membership.losses_sql()},
-               {membership.draws_sql()},
-               {membership.forfeits_sql()},
+               COALESCE(tot.wins, 0),
+               COALESCE(tot.losses, 0),
+               COALESCE(tot.draws, 0),
+               COALESCE(tot.forfeits, 0),
                {membership.matches_played_sql()},
-               {membership.last_game_sql()},
+               tot.last_game,
                {membership.last_submit_sql()}
           FROM ratings r JOIN users u ON u.id = r.user_id
-         WHERE r.problem_id = ? AND r.track = ?
+          LEFT JOIN ({membership.record_totals_sql()}) tot
+                 ON tot.user_id = r.user_id
+         WHERE r.problem_id = :problem_id AND r.track = :track
            AND {membership.not_frozen_sql()}
            AND {membership.in_pool_sql()}
          ORDER BY r.value DESC, r.user_id
         """,
-        (problem_id, track),
+        {"problem_id": problem_id, "track": track,
+         "tot_problem": problem_id, "tot_track": track},
     )
     # rank ties are broken by user_id so the order is stable across requests.
     rows = cur.fetchall()
@@ -224,7 +246,7 @@ def _current_by_user(cur, *, problem_id: str, track: str,
     marks = ",".join("?" * len(user_ids))
     cur.execute(
         f"""
-        SELECT s.user_id, s.id, s.submitted_at, s.code,
+        SELECT s.user_id, s.id, s.submitted_at, s.code_hash, s.language,
                COALESCE(SUM(CASE WHEN st.tag='win'  THEN st.count END), 0),
                COALESCE(SUM(CASE WHEN st.tag='loss' THEN st.count END), 0),
                COALESCE(SUM(CASE WHEN st.tag='draw' THEN st.count END), 0)
@@ -239,13 +261,15 @@ def _current_by_user(cur, *, problem_id: str, track: str,
     return {
         user_id: {
             "submissionId": submission_id,
-            "codeHash": code_hash(code),
+            "codeHash": code_hash_value,
+            "language": language,
             "submittedAt": submitted_at,
             "wins": wins,
             "losses": losses,
             "draws": draws,
         }
-        for user_id, submission_id, submitted_at, code, wins, losses, draws
+        for user_id, submission_id, submitted_at, code_hash_value, language,
+            wins, losses, draws
         in cur.fetchall()
     }
 
@@ -313,7 +337,7 @@ def games(
                v.rating_a_before, v.rating_a_after,
                v.rating_b_before, v.rating_b_after,
                v.submission_a, v.submission_b,
-               sa.code, sb.code
+               sa.code_hash, sa.language, sb.code_hash, sb.language
           FROM versus_records v
           JOIN records rec ON rec.id = v.record_id
           JOIN matches m ON m.id = v.match_id
@@ -353,7 +377,7 @@ def _neutral_game(row) -> dict:
     """
     (record_id, finished_at, verdict, track, a_name, b_name,
      a_before, a_after, b_before, b_after,
-     submission_a, submission_b, code_a, code_b) = row
+     submission_a, submission_b, hash_a, lang_a, hash_b, lang_b) = row
     return {
         "recordId": record_id,
         "track": track,
@@ -369,8 +393,12 @@ def _neutral_game(row) -> dict:
         # the column existed; the hash is null with it.
         "submissionA": submission_a,
         "submissionB": submission_b,
-        "codeHashA": code_hash(code_a) if code_a is not None else None,
-        "codeHashB": code_hash(code_b) if code_b is not None else None,
+        "codeHashA": hash_a,
+        "codeHashB": hash_b,
+        # What each program was written in (v10). The feed is the only place a
+        # spectator learns a match was C++ against Python.
+        "languageA": lang_a,
+        "languageB": lang_b,
     }
 
 
@@ -396,7 +424,7 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
                v.rating_a_before, v.rating_a_after,
                v.rating_b_before, v.rating_b_after,
                v.submission_a, v.submission_b,
-               sa.code, sb.code
+               sa.code_hash, sa.language, sb.code_hash, sb.language
           FROM versus_records v
           JOIN records rec ON rec.id = v.record_id
           JOIN matches m ON m.id = v.match_id
@@ -413,7 +441,7 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
         return None
     (rid, game_index, raw_outcome, verdict, track, finished_at,
      a_name, b_name, a_before, a_after, b_before, b_after,
-     submission_a, submission_b, code_a, code_b) = row
+     submission_a, submission_b, hash_a, lang_a, hash_b, lang_b) = row
 
     detail = {
         "recordId": rid,
@@ -429,8 +457,10 @@ def game_detail(cur, *, problem_id: str, record_id: int) -> dict | None:
         "ratingBAfter": b_after,
         "submissionA": submission_a,
         "submissionB": submission_b,
-        "codeHashA": code_hash(code_a) if code_a is not None else None,
-        "codeHashB": code_hash(code_b) if code_b is not None else None,
+        "codeHashA": hash_a,
+        "codeHashB": hash_b,
+        "languageA": lang_a,
+        "languageB": lang_b,
     }
 
     # A failed evaluation has no outcome; the row still exists, so a client
@@ -468,13 +498,24 @@ def code_hash(code: str) -> str:
     full value and no ambiguity. The platform has no opinion about how much
     of it is shown.
 
-    Computed on demand rather than stored: `submissions.code` is never
-    updated (a resubmission inserts a new row), so the hash is a pure
-    function of a column that cannot change, and storing it would only add a
-    value that could disagree. Measured at 0.2 ms to hash a busy player's
-    whole history.
+    Stored in `submissions.code_hash` as well as computed here (v8). The two
+    cannot disagree: `code` is never updated, so this is a pure function of a
+    column that cannot change. The column exists because the games feed used
+    to join two submissions per row and read their source -- 131 KB and 37 ms
+    for a page of ten -- only to hash it.
     """
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def size_bytes(code: str) -> int:
+    """The source's length in UTF-8 bytes -- the number `code_max_bytes` limits.
+
+    Its own function because it is **not** what SQL's `LENGTH(code)` returns:
+    that counts characters, so a submission with non-ASCII characters would
+    report a size smaller than the limit that admitted it. Stored in
+    `submissions.size_bytes` (v8) for the same reason the hash is.
+    """
+    return len(code.encode("utf-8"))
 
 
 # ── statistics ───────────────────────────────────────────────────────────────
@@ -714,21 +755,24 @@ def history(cur, *, user_id: int, problem_id: str, track: str) -> dict:
     """
     cur.execute(
         """
-        SELECT id, submitted_at, code
+        SELECT id, submitted_at, code_hash, size_bytes, language
           FROM submissions
          WHERE user_id = ? AND problem_id = ? AND track = ?
         """,
         (user_id, problem_id, track),
     )
     submissions = []
-    #: submission id -> hash, so a program played 300 times is hashed once.
-    hashes: dict[int, str] = {}
-    for sid, submitted_at, code in cur.fetchall():
-        digests = code_hash(code)
-        hashes[sid] = digests
+    #: submission id -> what the game events below need to name the program.
+    #:
+    #: Both fields, because a timeline that names a program by digest alone
+    #: leaves the reader guessing whether a dip in the curve came from
+    #: rewriting the search or from switching language.
+    programs: dict[int, dict] = {}
+    for sid, submitted_at, digest, size, language in cur.fetchall():
+        programs[sid] = {"codeHash": digest, "language": language}
         submissions.append({
             "type": "submit", "at": submitted_at, "submissionId": sid,
-            "codeHash": digests, "sizeBytes": len(code.encode("utf-8")),
+            "codeHash": digest, "sizeBytes": size, "language": language,
         })
 
     # `result` is this player's, so the verdict is translated against which
@@ -768,11 +812,11 @@ def history(cur, *, user_id: int, problem_id: str, track: str) -> dict:
             "submissionId": submission,
         }
         # Every game was played by a submission this player made, so the
-        # digest is already in `hashes`; looking it up costs nothing and
-        # avoids hashing one program hundreds of times.
-        digest = hashes.get(submission)
-        if digest is not None:
-            event["codeHash"] = digest
+        # program's identity is already in `programs`; looking it up costs
+        # nothing and avoids repeating it per event.
+        known = programs.get(submission)
+        if known is not None:
+            event.update(known)
         games.append(event)
 
     # Ties keep submissions first: a submission that lands in the same second
@@ -812,7 +856,7 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
     """
     cur.execute(
         "SELECT s.id, s.user_id, s.problem_id, s.track, s.submitted_at,"
-        "       s.is_active, s.frozen_at, s.code"
+        "       s.is_active, s.frozen_at, s.code_hash, s.size_bytes, s.language"
         "  FROM submissions s WHERE s.id=?",
         (submission_id,),
     )
@@ -820,7 +864,7 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
     if row is None:
         return None
     (sid, user_id, problem_id, track, submitted_at, is_active, frozen_at,
-     code) = row
+     digest, size, language) = row
 
     cur.execute(
         "SELECT tag, count FROM submission_stats WHERE submission_id=?",
@@ -849,8 +893,9 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
         "username": cur.execute(
             "SELECT username FROM users WHERE id=?", (user_id,)).fetchone()[0],
         "track": track,
-        "codeHash": code_hash(code),
-        "sizeBytes": len(code.encode("utf-8")),
+        "codeHash": digest,
+        "sizeBytes": size,
+        "language": language,
         "submittedAt": submitted_at,
         "isActive": bool(is_active),
         "frozen": frozen_at is not None,

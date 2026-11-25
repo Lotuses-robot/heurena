@@ -16,7 +16,6 @@ early.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import secrets
 
@@ -280,8 +279,10 @@ def _start_one(cur, *, match_id, user_id, problem_id, track, now, rng) -> None:
         # over by ending the match early.
         return
 
-    submission_a = _active_submission_id(cur, user_id, problem_id, track)
-    submission_b = _active_submission_id(cur, opponent.user_id, problem_id, track)
+    submission_a, language_a = _active_submission(
+        cur, user_id, problem_id, track)
+    submission_b, language_b = _active_submission(
+        cur, opponent.user_id, problem_id, track)
     game_index = _next_game_index(cur, match_id)
 
     record_id = records.create(
@@ -289,10 +290,12 @@ def _start_one(cur, *, match_id, user_id, problem_id, track, now, rng) -> None:
         problem_id=problem_id,
         seed=secrets.token_hex(16),
         # A reference, not the code (L63). `versus_api.resolve_files` turns
-        # this into the real file map at dispatch time.
+        # this into the real file map at dispatch time. The **name** carries
+        # the language, so the judge can tell what it is running without the
+        # dispatch layer knowing what a language is.
         files={
-            "player_a.py": {"submissionId": submission_a},
-            "player_b.py": {"submissionId": submission_b},
+            _player_filename("a", language_a): {"submissionId": submission_a},
+            _player_filename("b", language_b): {"submissionId": submission_b},
         },
         players=PLAYERS,
         now=now,
@@ -363,38 +366,41 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
                     (problem_id, user_id, track, rating, rank,
                      wins, losses, draws, forfeits, matches_played,
                      last_game_at, last_submit_at,
-                     submission_id, code_hash, cur_wins, cur_losses,
+                     submission_id, code_hash, language, cur_wins, cur_losses,
                      cur_draws, frozen_at)
-                SELECT ?, r.user_id, r.track, r.value,
+                SELECT :problem_id, r.user_id, r.track, r.value,
                        ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
-                       {membership.wins_sql()},
-                       {membership.losses_sql()},
-                       {membership.draws_sql()},
-                       {membership.forfeits_sql()},
+                       COALESCE(tot.wins, 0),
+                       COALESCE(tot.losses, 0),
+                       COALESCE(tot.draws, 0),
+                       COALESCE(tot.forfeits, 0),
                        {membership.matches_played_sql()},
-                       {membership.last_game_sql()},
+                       tot.last_game,
                        {membership.last_submit_sql()},
-                       cur.id, cur.code_hash,
+                       cur.id, cur.code_hash, cur.language,
                        COALESCE(cur.wins, 0), COALESCE(cur.losses, 0),
                        COALESCE(cur.draws, 0),
-                       ?
+                       :now
                   FROM ratings r
+                  LEFT JOIN ({membership.record_totals_sql()}) tot
+                         ON tot.user_id = r.user_id
                   LEFT JOIN (
-                        SELECT s.user_id, s.id,
-                               NULL AS code_hash,
+                        SELECT s.user_id, s.id, s.code_hash, s.language,
                                SUM(CASE WHEN st.tag='win'  THEN st.count END) AS wins,
                                SUM(CASE WHEN st.tag='loss' THEN st.count END) AS losses,
                                SUM(CASE WHEN st.tag='draw' THEN st.count END) AS draws
                           FROM submissions s
                           LEFT JOIN submission_stats st ON st.submission_id = s.id
-                         WHERE s.problem_id = ? AND s.track = ? AND s.is_active = 1
+                         WHERE s.problem_id = :problem_id
+                           AND s.track = :track AND s.is_active = 1
                          GROUP BY s.user_id, s.id
                        ) cur ON cur.user_id = r.user_id
-                 WHERE r.problem_id = ? AND r.track = ?
+                 WHERE r.problem_id = :problem_id AND r.track = :track
                    AND {membership.not_frozen_sql()}
                    AND {membership.in_pool_sql()}
                 """,
-                (problem_id, now, problem_id, track, problem_id, track),
+                {"now": now, "problem_id": problem_id, "track": track,
+                 "tot_problem": problem_id, "tot_track": track},
             )
 
             # `code_hash` cannot be computed in SQL. Fill it for the rows just
@@ -402,31 +408,33 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
             _fill_snapshot_hashes(cur, problem_id=problem_id, track=track)
 
 
-def _hash(code: str) -> str:
-    """The digest the API reports for a submission (`store.code_hash`)."""
-    return hashlib.sha256(code.encode("utf-8")).hexdigest()
-
-
 def _fill_snapshot_hashes(cur, *, problem_id: str, track: str) -> None:
     """Give freshly frozen snapshot rows their program's digest (L64).
 
-    A second pass rather than part of the INSERT: SQLite has no sha256, and
-    the alternative -- storing a prefix the database could compute -- would
-    put a different value in the snapshot than the live ladder shows.
+    **Only rows frozen before v10 need this.** Since v10 the INSERT selects
+    `s.code_hash` from `submissions` directly -- the digest is a stored column
+    now (v8), so SQL can copy it and the second pass is not needed for new
+    snapshots. It stays because an old database has snapshot rows whose digest
+    was written as a literal NULL.
+
+    The bug this documents: between `f3b0d4e` and v10 the inner SELECT said
+    `NULL AS code_hash`, so *every* frozen ladder reported `codeHash: null`.
+    Nothing asserted it. The pass below repaired them at the next freeze, but
+    a track that never froze again kept the nulls.
     """
     cur.execute(
-        "SELECT s.submission_id, sub.code"
+        "SELECT s.submission_id, sub.code_hash, sub.language"
         "  FROM rating_snapshots s"
         "  JOIN submissions sub ON sub.id = s.submission_id"
-        " WHERE s.problem_id=? AND s.track=? AND s.code_hash IS NULL",
+        " WHERE s.problem_id=? AND s.track=?"
+        "   AND (s.code_hash IS NULL OR s.language IS NULL)",
         (problem_id, track),
     )
-    rows = cur.fetchall()
-    for submission_id, code in rows:
+    for submission_id, digest, language in cur.fetchall():
         cur.execute(
-            "UPDATE rating_snapshots SET code_hash=?"
+            "UPDATE rating_snapshots SET code_hash=?, language=?"
             " WHERE problem_id=? AND track=? AND submission_id=?",
-            (_hash(code), problem_id, track, submission_id),
+            (digest, language, problem_id, track, submission_id),
         )
 
 
@@ -486,22 +494,49 @@ def _rating(cur, user_id: int, problem_id: str, track: str) -> int:
     return row[0]
 
 
-def _active_submission_id(cur, user_id: int, problem_id: str,
-                          track: str) -> int:
-    """The id of this player's fighting code on this track.
+def _active_submission(cur, user_id: int, problem_id: str,
+                       track: str) -> tuple[int, str]:
+    """The id of this player's fighting code on this track, and its language.
 
     The **id**, not the code: `records.files` stores a reference and the code
     is read back at dispatch time (L63). Submissions are never deleted, so the
     row a game was created from is still there when the game runs -- even if
     the player resubmitted in between, which is exactly the case the old
     copy-every-game approach was paying 121 MB for.
+
+    The language comes along because the file name is how it reaches the
+    judge: `dispatch/` must not import `versus/` (module split §五), so it
+    cannot look a submission up, and the record's `files` map is the only
+    channel it reads. Naming the file `player_a.cpp` puts the language there
+    without adding a field to the dispatch envelope.
     """
     cur.execute(
-        "SELECT id FROM submissions"
+        "SELECT id, language FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
         (user_id, problem_id, track),
     )
     row = cur.fetchone()
     if row is None:
         raise KeyError(f"no active submission for user {user_id} on {problem_id}")
-    return row[0]
+    return row[0], row[1]
+
+
+#: What the server appends to `player_a`/`player_b`. A language's file name is
+#: part of its identity on the wire, so it lives beside the names the server
+#: already validates rather than being derived from the string by regex.
+SUFFIX = {"python": ".py", "cpp": ".cpp", "c": ".c"}
+
+
+def _player_filename(side: str, language: str) -> str:
+    try:
+        suffix = SUFFIX[language]
+    except KeyError:
+        # The submission's language passed `languages.validate` when it was
+        # stored, so this means the two lists drifted apart. Failing the match
+        # is better than guessing: a wrong suffix runs the file through the
+        # wrong interpreter and reports unrelated syntax errors.
+        raise KeyError(
+            f"no filename suffix for language {language!r}; "
+            f"SUFFIX has {sorted(SUFFIX)} -- update it beside "
+            f"versus/rules/languages.py") from None
+    return f"player_{side}{suffix}"

@@ -20,7 +20,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -29,7 +29,27 @@ ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 #: silently overwritten. `heurena.json` is core's; player filenames belong to
 #: the problem type but have to be refused here, because this is the only place
 #: that looks at every file in the pack.
-RESERVED_NAMES = frozenset({"heurena.json", "player_a.py", "player_b.py"})
+#:
+#: **The player names are stems, not whole names.** A submission's language
+#: decides the suffix (`player_a.py`, `player_a.cpp`), and the set of languages
+#: is not fixed here -- it lives in the versus rules and, on the wire, in the
+#: filename itself. Matching the stem covers every language without this module
+#: having to know what a language is.
+RESERVED_NAMES = frozenset({"heurena.json"})
+RESERVED_STEMS = frozenset({"player_a", "player_b"})
+
+
+def _is_reserved(name: str) -> bool:
+    """Whether dispatch would overwrite this pack file.
+
+    `player_a.cpp` collides just as surely as `player_a.py` -- dispatch writes
+    whichever one the submission's language names -- so the check is on the
+    stem.
+    """
+    if name in RESERVED_NAMES:
+        return True
+    stem, _dot, _suffix = name.partition(".")
+    return stem in RESERVED_STEMS
 
 REQUIRED = (
     "title",
@@ -80,6 +100,19 @@ class Pack:
     #: when it has never occurred. Empty means "do not zero-fill": a pack that
     #: has not declared a vocabulary gets exactly what the counts say.
     stats_tags: tuple[str, ...] = ()
+
+    #: Per-language per-player memory the pack accepts, in MB.
+    #:
+    #: The judge's `LIMITS` states the base (Python) figure; the sandbox raises
+    #: a compiled player to its language's ceiling. `--check-pack` cannot see
+    #: that adjustment -- it reads only this repo, and the language table lives
+    #: in `heurena-sandbox`. So a pack that offers compiled languages declares
+    #: the raised figure here and the budget is checked against it.
+    #:
+    #: Empty means "not declared"; `checkpack` then applies
+    #: `DEFAULT_LANGUAGE_MEM_MB`, so an older pack is still checked against the
+    #: numbers the sandbox would actually use.
+    language_mem_mb: dict[str, int] = field(default_factory=dict)
 
     #: The pack's own renderer, if it ships one. Served like a resource; the
     #: frontend loads it and calls its `render(data)` with what the judge put
@@ -155,6 +188,8 @@ def load_pack(directory: str) -> Pack:
         if not isinstance(value, int) or value <= 0:
             raise LoadError(f"{field} must be a positive integer, got {value!r}")
 
+    language_mem_mb = _language_mem_mb(raw.get("languageMemMb"))
+
     for field in ("statement", "judge"):
         path = os.path.join(directory, raw[field])
         if not os.path.isfile(path):
@@ -168,8 +203,10 @@ def load_pack(directory: str) -> Pack:
         raise LoadError(f"view file not found: {view}")
 
     for name in os.listdir(directory):
-        if name in RESERVED_NAMES:
+        if _is_reserved(name):
             raise LoadError(f"reserved filename in pack: {name}")
+
+    _check_all_files_readable(directory)
 
     return Pack(
         id=problem_id,
@@ -184,10 +221,75 @@ def load_pack(directory: str) -> Pack:
         resources=list(raw.get("resources", [])),
         view=view,
         stats_tags=tuple(stats_tags),
+        language_mem_mb=language_mem_mb,
         fingerprint=fingerprint(directory),
         directory=directory,
         tracks=_tracks(raw.get("tracks")),
     )
+
+
+def _language_mem_mb(raw: object) -> dict[str, int]:
+    """Validate `meta.json`'s optional `languageMemMb`, defaulting to empty.
+
+    Shape only: `{"cpp": 512, "c": 512}`. Which languages exist is the
+    sandbox's business -- an unknown key is not refused here, because a pack
+    written before a language was added (or after one was removed) should still
+    load; `--check-pack` warns about keys it has no default for.
+
+    Refused rather than coerced: a string `"512"` or a zero would silently
+    disable the budget check that this field exists to enable.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise LoadError(
+            f"languageMemMb must be an object of language -> MB, got "
+            f"{type(raw).__name__}")
+    result = {}
+    for language, value in raw.items():
+        if not isinstance(language, str) or not language:
+            raise LoadError(f"languageMemMb keys must be non-empty strings, got {language!r}")
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise LoadError(
+                f"languageMemMb[{language!r}] must be a positive integer, got {value!r}")
+        result[language] = value
+    return result
+
+
+def _check_all_files_readable(directory: str) -> None:
+    """Every file will be shipped as UTF-8 text; prove that now, not later.
+
+    `files()` reads each one with `open(..., encoding="utf-8")` and the
+    dispatch path calls it per game. A binary file in the pack -- an icon, a
+    stray `.pyc`, a compressed asset -- therefore loaded fine at startup and
+    raised `UnicodeDecodeError` on the *first dispatch*, which is a 500 to the
+    sandbox in the middle of a match rather than a startup complaint.
+
+    Reading everything once at load costs microseconds for a pack of this
+    size (five files, tens of KB) and turns a runtime failure into the same
+    "skip this problem and log it" path every other validation error takes.
+
+    **This does not make the pack text-only on purpose.** It makes the
+    constraint explicit: the protocol ships `files` as a JSON map of strings,
+    so there is no way to ship bytes without an encoding layer, and inventing
+    one (base64 with a flag) is a protocol change. If a pack ever needs
+    binary assets, that is the decision to make -- not a silent crash.
+    """
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                f.read()
+        except UnicodeDecodeError as exc:
+            raise LoadError(
+                f"file {name!r} is not valid UTF-8 ({exc.reason} at byte "
+                f"{exc.start}); packs ship as text, so a binary file would "
+                f"fail at dispatch instead of here"
+            ) from None
+        except OSError as exc:
+            raise LoadError(f"file {name!r} is unreadable: {exc}") from None
 
 
 def _tracks(raw: object) -> tuple[dict, ...]:

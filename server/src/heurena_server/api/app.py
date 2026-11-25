@@ -28,6 +28,7 @@ from heurena_server.dispatch import api as dispatch_api
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
 from heurena_server.versus import advance as versus_advance
 from heurena_server.versus import api as versus_api, settle
+from heurena_server.versus.rules import languages as versus_languages
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 
 log = logging.getLogger(__name__)
@@ -59,13 +60,25 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if conn is not None:
+            # A test that drives the app in one thread. Its connection is
+            # already on this thread, so it is used directly -- wrapping it in
+            # a worker thread would trip `check_same_thread`.
+            app.state.database = None
             app.state.conn = conn
         else:
             from heurena_server import lifecycle
+            from heurena_server.core.database import Database
 
-            app.state.conn = lifecycle.open_and_prepare(
-                db_path, problems_dir=problems_dir, schemas=ALL_SCHEMAS
+            # The connection is opened on the database worker thread, not
+            # here: `db.connect` sets `check_same_thread`, so whichever thread
+            # creates it must be the one that uses it for the process's life.
+            # That thread is the only one that ever touches it (L66).
+            app.state.database = Database(
+                lambda: lifecycle.open_and_prepare(
+                    db_path, problems_dir=problems_dir, schemas=ALL_SCHEMAS
+                )
             )
+            app.state.conn = None
         # Every request path touches the poll registry, so it exists whether or
         # not a scheduler is running. A test that passes its own connection
         # still serves /work, and would otherwise fail with an AttributeError
@@ -77,20 +90,48 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
             from heurena_server.scheduler import run_forever
 
+            # Readiness: the first `run` creates the connection. Doing it
+            # before the scheduler starts means a bad database still fails at
+            # startup rather than on the first request.
+            await app.state.database.run(lambda cur: None)
             app.state.scheduler = asyncio.create_task(
-                run_forever(app.state.conn, cfg)
+                run_forever(app.state.database, cfg)
             )
         try:
             yield
         finally:
             if app.state.scheduler is not None:
                 app.state.scheduler.cancel()
-            if conn is None:
-                app.state.conn.close()
+            if app.state.database is not None:
+                app.state.database.close()
 
     app = FastAPI(title="Heurena", lifespan=lifespan)
     app.state.cfg = cfg
     app.state.db_path = db_path
+
+    # ── the one way a route touches the database ─────────────────────────────
+
+    async def query(request: Request, work):
+        """Run `work(cur)` in a transaction, off the event loop.
+
+        Every route below goes through this. Two modes, and the difference is
+        only where the connection lives:
+
+        * **serving** -- `app.state.database` owns the connection on its own
+          thread, and `await` hands the work to it. This is what keeps a slow
+          query from stopping every other request.
+        * **tests** -- a connection was passed to `create_app`, already on the
+          caller's thread. It is used directly, synchronously, because handing
+          it to a worker would trip `check_same_thread`.
+
+        The synchronous branch blocks, which is correct there: a test drives
+        one request at a time.
+        """
+        database = app.state.database
+        if database is None:
+            with db.transaction(app.state.conn) as cur:
+                return work(cur)
+        return await database.run(work)
 
     # ── plumbing ─────────────────────────────────────────────────────────────
 
@@ -121,15 +162,17 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     def session_token(request: Request) -> str | None:
         return request.cookies.get(COOKIE)
 
-    def current_user(request: Request) -> int | None:
+    async def current_user(request: Request) -> int | None:
         token = session_token(request)
         if not token:
             return None
-        with db.transaction(app.state.conn) as cur:
-            return accounts.session_user(cur, token, now=clock.now())
+        return await query(
+            request,
+            lambda cur: accounts.session_user(cur, token, now=clock.now()),
+        )
 
-    def require_user(request: Request) -> int:
-        user_id = current_user(request)
+    async def require_user(request: Request) -> int:
+        user_id = await current_user(request)
         if user_id is None:
             raise errors.ApiError(401, "unauthenticated", "请先登录")
         return user_id
@@ -184,7 +227,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     async def register(request: Request):
         payload = await body_of(request)()
         now = clock.now()
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             user = core_api.register(
                 cur,
                 invite=payload.get("inviteCode"),
@@ -200,13 +243,15 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 (accounts.hash_token(token), user["id"], now, now,
                  clock.plus(now, days=cfg.session_ttl_days)),
             )
+            return user, token
+        user, token = await query(request, work)
         return _with_cookie({"user": user}, _cookie(token), 201)
 
     @app.post("/api/auth/login")
     async def login(request: Request):
         payload = await body_of(request)()
         now = clock.now()
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             user, token = core_api.login(
                 cur,
                 username=payload.get("username"),
@@ -219,33 +264,36 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 (now, clock.plus(now, days=cfg.session_ttl_days),
                  accounts.hash_token(token)),
             )
+            return user, token
+        user, token = await query(request, work)
         return _with_cookie({"user": user}, _cookie(token), 200)
 
     @app.post("/api/auth/logout")
     async def logout(request: Request):
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             core_api.logout(cur, token=session_token(request))
+        await query(request, work)
         return _with_cookie(None, f"{COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0", 204)
 
     @app.get("/api/auth/me")
     async def me(request: Request):
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             return core_api.me(cur, token=session_token(request), now=clock.now())
-
+        return await query(request, work)
     # ── problems ─────────────────────────────────────────────────────────────
 
     @app.get("/api/problem")
-    async def problems_list():
-        with db.transaction(app.state.conn) as cur:
+    async def problems_list(request: Request):
+        def work(cur):
             # "ended" is the versus answer, per track: a frozen ladder exists
             # for it. Core does not know that, so it is passed in here -- the
             # composition point.
             return core_api.list_problems(
                 cur, now=clock.now(), tracks_of=versus_api.is_ended
             )
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}")
-    async def problem_detail(problem_id: str):
+    async def problem_detail(problem_id: str, request: Request):
         """The problem and nothing else (L53).
 
         **No session is read here at all.** Everything below is public and the
@@ -258,18 +306,26 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         session is awkward to cache, awkward to reason about, and made the
         anonymous case a second shape of the same document.
         """
-        with db.transaction(app.state.conn) as cur:
-            return core_api.get_problem(
+        def work(cur):
+            detail = core_api.get_problem(
                 cur, problem_id=problem_id, now=clock.now(),
                 tracks_of=versus_api.is_ended
             )
-
+            # The languages a submission may name. **Not** a property of the
+            # problem -- every problem offers the same set -- but the submit
+            # form needs the list, and this is the request the page already
+            # makes. Added here rather than in `core_api` because the list
+            # lives in the versus rules, and core must not import versus
+            # (docs/server-模块划分.md §五).
+            detail["languages"] = sorted(versus_languages.SUPPORTED)
+            return detail
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/resources")
     async def problem_resources(problem_id: str, request: Request):
-        require_user(request)
-        with db.transaction(app.state.conn) as cur:
+        await require_user(request)
+        def work(cur):
             return core_api.get_resources(cur, problem_id=problem_id)
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/resources/{name}")
     async def problem_resource(problem_id: str, name: str, request: Request):
         """One resource file, as the file itself.
@@ -283,10 +339,11 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         declared list, so this cannot read the judge or escape the directory.
         Every failure is still the usual JSON error envelope.
         """
-        require_user(request)
-        with db.transaction(app.state.conn) as cur:
-            resource = core_api.get_resource(
+        await require_user(request)
+        def work(cur):
+            return core_api.get_resource(
                 cur, problem_id=problem_id, name=name)
+        resource = await query(request, work)
         return Response(
             content=resource["content"],
             media_type=_media_type(name),
@@ -306,9 +363,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         the game's shape, which is not a secret, but there is no reason to
         hand it to an anonymous crawler either.
         """
-        require_user(request)
-        with db.transaction(app.state.conn) as cur:
-            view = core_api.get_view(cur, problem_id=problem_id)
+        await require_user(request)
+        def work(cur):
+            return core_api.get_view(cur, problem_id=problem_id)
+        view = await query(request, work)
         return Response(
             content=view["content"],
             media_type="text/javascript; charset=utf-8",
@@ -319,12 +377,12 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     @app.get("/api/problem/{problem_id}/tracks/{track}/mysubmission")
     async def get_submission(problem_id: str, track: str, request: Request):
-        user_id = require_user(request)
-        with db.transaction(app.state.conn) as cur:
+        user_id = await require_user(request)
+        def work(cur):
             return versus_api.get_submission(
                 cur, user_id=user_id, problem_id=problem_id, track=track
             )
-
+        return await query(request, work)
     #: The three endpoints that can make a queued match promotable. Each calls
     #: `push_queue` in its own transaction after the write, so the promotion
     #: happens now rather than on the next scheduler tick. All three run it
@@ -337,35 +395,37 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     @app.put("/api/problem/{problem_id}/tracks/{track}/mysubmission")
     async def put_submission(problem_id: str, track: str, request: Request):
         require_json(request)
-        user_id = require_user(request)
+        user_id = await require_user(request)
         payload = await body_of(request)()
         now = clock.now()
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             result = versus_api.put_submission(
                 cur,
                 user_id=user_id,
                 problem_id=problem_id,
                 track=track,
                 code=payload.get("code"),
+                language=payload.get("language"),
                 now=now,
                 max_bytes=cfg.code_max_bytes,
             )
             nudge(cur, now)
-        return result
+            return result
+        return await query(request, work)
 
     @app.get("/api/problem/{problem_id}/tracks/{track}/match")
     async def get_match(problem_id: str, track: str, request: Request):
-        user_id = require_user(request)
-        with db.transaction(app.state.conn) as cur:
+        user_id = await require_user(request)
+        def work(cur):
             return versus_api.get_match(
                 cur, user_id=user_id, problem_id=problem_id, track=track
             )
-
+        return await query(request, work)
     @app.post("/api/problem/{problem_id}/tracks/{track}/match", status_code=201)
     async def post_match(problem_id: str, track: str, request: Request):
-        user_id = require_user(request)
+        user_id = await require_user(request)
         now = clock.now()
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             versus_api.post_match(
                 cur, user_id=user_id, problem_id=problem_id, track=track,
                 now=now
@@ -378,47 +438,48 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             # Re-read: the state is what it is after the nudge.
             return versus_api.get_match(
                 cur, user_id=user_id, problem_id=problem_id, track=track)
-
+        return await query(request, work)
     @app.delete("/api/problem/{problem_id}/tracks/{track}/match")
     async def delete_match(problem_id: str, track: str, request: Request):
-        user_id = require_user(request)
+        user_id = await require_user(request)
         now = clock.now()
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             versus_api.delete_match(
                 cur, user_id=user_id, problem_id=problem_id, track=track,
                 now=now
             )
             nudge(cur, now)
+        await query(request, work)
         return Response(status_code=204)
 
     @app.get("/api/problem/{problem_id}/tracks/{track}/ladder")
     async def ladder(problem_id: str, track: str, request: Request):
-        user_id = current_user(request)
-        with db.transaction(app.state.conn) as cur:
+        user_id = await current_user(request)
+        def work(cur):
             return versus_api.ladder(
                 cur, problem_id=problem_id, track=track, user_id=user_id
             )
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/tracks/{track}/ladder/live")
     async def ladder_live(problem_id: str, track: str, request: Request):
-        user_id = current_user(request)
-        with db.transaction(app.state.conn) as cur:
+        user_id = await current_user(request)
+        def work(cur):
             return versus_api.live_ladder(
                 cur, problem_id=problem_id, track=track, user_id=user_id
             )
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/tracks/{track}/games")
     async def games(problem_id: str, track: str, request: Request,
                     page: int = 1, limit: int = 20, by: str | None = None):
         # Login required (L52): the feed is not public, even though `by` is
         # optional. Without `by` it is the whole track's games.
-        require_user(request)
-        with db.transaction(app.state.conn) as cur:
+        await require_user(request)
+        def work(cur):
             return versus_api.games(
                 cur, problem_id=problem_id, track=track,
                 page=page, limit=limit, by=by,
             )
-
+        return await query(request, work)
     # ── sandbox ──────────────────────────────────────────────────────────────
 
     def bearer(request: Request) -> str:
@@ -442,14 +503,15 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         **`by` is required.** A timeline belongs to one player; a merged feed
         of everybody's events is not a thing anyone plots.
         """
-        require_user(request)
-        with db.transaction(app.state.conn) as cur:
+        await require_user(request)
+        def work(cur):
             return versus_api.history(
                 cur, problem_id=problem_id, track=track, by=by,
             )
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/stats")
-    async def problem_stats(problem_id: str, track: str | None = None):
+    async def problem_stats(problem_id: str, request: Request,
+                            track: str | None = None):
         """Counts over finished games: the whole problem, or one track.
 
         **No per-player mode.** A player's record is a different resource
@@ -461,11 +523,11 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         Not login-gated: the numbers summarise the same games the ladder
         shows, and the ladder is public.
         """
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             return versus_api.stats(
                 cur, problem_id=problem_id, track=track
             )
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/submission/{submission_id}")
     async def submission_detail(problem_id: str, submission_id: int,
                                 request: Request):
@@ -480,12 +542,12 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         """
         # Optional login: anonymous readers get the public record, the
         # author also gets `code` (L64).
-        viewer_id = current_user(request)
-        with db.transaction(app.state.conn) as cur:
+        viewer_id = await current_user(request)
+        def work(cur):
             return versus_api.submission_stats(
                 cur, problem_id=problem_id, submission_id=submission_id,
                 viewer_id=viewer_id)
-
+        return await query(request, work)
     @app.get("/api/problem/{problem_id}/record/{record_id}")
     async def game_detail(problem_id: str, record_id: int, request: Request):
         """One finished game, addressed by its record id.
@@ -502,12 +564,12 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
         Login required, like the feed it belongs to (L52).
         """
-        require_user(request)
-        with db.transaction(app.state.conn) as cur:
+        await require_user(request)
+        def work(cur):
             return versus_api.game_detail(
                 cur, problem_id=problem_id, record_id=record_id
             )
-
+        return await query(request, work)
     @app.get("/api/sandbox/work")
     async def sandbox_work(request: Request):
         token = bearer(request)
@@ -527,8 +589,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         try:
             elapsed = 0.0
             while not superseded.is_set() and elapsed < cfg.long_poll_hold_seconds:
-                with db.transaction(app.state.conn) as cur:
-                    dispatch = dispatch_api.work(
+                def work(cur):
+                    return dispatch_api.work(
                         cur, token=token, now=clock.now(),
                         grace_seconds=cfg.key_grace_seconds,
                         # A record may store submission ids rather than code
@@ -536,6 +598,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                         # why the resolver is injected here and not imported.
                         resolve_files=versus_api.resolve_files,
                     )
+                # One short transaction per attempt, not one around the wait:
+                # holding `BEGIN IMMEDIATE` for the 30-second hold would block
+                # every writer in the process.
+                dispatch = await query(request, work)
                 if dispatch is not None:
                     # The Date header is the dispatch moment, not now (S80).
                     # It is set here as a request-scope value and rewritten by
@@ -565,18 +631,31 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     async def sandbox_result(request: Request):
         token = bearer(request)
         payload = await body_of(request)()
-        with db.transaction(app.state.conn) as cur:
-            status = dispatch_api.result(
+        def work(cur):
+            return dispatch_api.result(
                 cur, token=token, body=payload, now=clock.now()
             )
+        status = await query(request, work)
         if status == "expired":
             return JSONResponse(
                 status_code=409, content={"error": {"code": "key_expired"}}
             )
+        if status == "unusable":
+            # The record is settled as a failed evaluation (dispatch recorded
+            # why), so this is a *successful* answer to the sandbox: 200 tells
+            # it to stop retrying a payload that will never become valid.
+            #
+            # Answering 5xx here was the bug: the sandbox retries five times,
+            # then drops it, and the reclaim timer hands the same judge the
+            # same record -- an endless loop with a 500 per lap and no verdict
+            # anyone could act on. See `UnusableOutcome`.
+            return {"ok": True, "accepted": False,
+                    "note": "outcome did not satisfy the platform contract; "
+                            "the game was settled as a failed evaluation"}
         return {"ok": True}
 
     @app.get("/api/sandbox/status")
-    async def sandbox_status():
+    async def sandbox_status(request: Request):
         """Which sandboxes are connected. **public.**
 
         Public because it reveals nothing sensitive -- labels an operator
@@ -589,9 +668,9 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         `SANDBOX_ONLINE_WINDOW_SECONDS`; see that constant for why the window
         is what it is.
         """
-        with db.transaction(app.state.conn) as cur:
+        def work(cur):
             return {"items": dispatch_api.sandbox_status(cur, now=clock.now())}
-
+        return await query(request, work)
     # ── static + SPA fallback ────────────────────────────────────────────────
 
     # A pure ASGI middleware, not an http one: `call_next` hands back a

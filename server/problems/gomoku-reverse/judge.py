@@ -33,16 +33,41 @@ report anything -- and then the record says `wall_killed` instead of naming
 the player who was slow.
 """
 
+import glob
 import json
+import os
 import sys
 import time
 
 sys.path.insert(0, ".")
 
 from rpc_client import Sandbox, Violation
+import languages
 import renju
 
-SIZE = 11
+
+def _load_player(side):
+    """One side's source and its language.
+
+    Dispatch wrote the file as `player_a.<suffix>`, where the suffix is the
+    submission's language. Nothing here is told which language a player used;
+    the file name is the whole answer.
+
+    **Exactly one match is required.** Two would mean dispatch wrote both a
+    `.py` and a `.cpp` for one side, which is a build-up bug -- guessing at it
+    would run whichever the glob returned first. Zero means dispatch did not
+    ship a player at all.
+    """
+    matches = sorted(glob.glob(f"player_{side}.*"))
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"expected exactly one file for side {side}, found {matches}")
+    name = matches[0]
+    with open(name, encoding="utf-8") as f:
+        source = f.read()
+    return source, languages.for_name(name)
+
+SIZE = 15
 
 #: How many players this problem puts on one board.
 MAX_PLAYERS = 2
@@ -63,7 +88,55 @@ MAX_PLAYERS = 2
 #: inside `meta.json`'s `totalMemoryMb`. The whole evaluation shares one
 #: cgroup, so a total that the players can consume alone turns "this player
 #: used too much" into `mem_killed` -- a failed evaluation that blames nobody.
-LIMITS = {"cpuMs": 5_000, "wallMs": 60_000, "memMb": 128, "procLimit": 8}
+LIMITS = {"cpuMs": 10_000, "wallMs": 60_000, "memMb": 256, "procLimit": 8}
+
+#: The evaluation's own walls, used by the tests to check the arithmetic in
+#: the sandbox documentation:
+#:
+#:     judge overhead + sum(player wallMs) < evaluation wall clock
+#:     sum(player memMb) + judge overhead < evaluation memory total
+#:
+#: The numbers themselves live in `meta.json` (the platform reads them from
+#: there); these two functions just make the relationship testable.
+_WALL_FACTOR = 2          # killLimits.wallMs = 2 x estimatedDurationMs (E9)
+
+
+SIZE = 11
+
+#: How many players this problem puts on one board.
+MAX_PLAYERS = 2
+
+#: Each player's limits, enforced by unisolate inside the sandbox.
+#:
+#: **`cpuMs` is the thinking time.** It is the resource the statement talks
+#: about when it says "10 seconds": CPU actually consumed by the process, so
+#: waiting on input costs nothing and a slow machine does not eat into it.
+#: Exceeding it kills the process, and the judge reads `cpu_exceeded` from the
+#: facts -- the judge does not count time itself.
+#:
+#: `wallMs` is the internal clock: a per-player hang detector. unisolate
+#: counts it from the moment the process is spawned, so a normal game never
+#: reaches it -- `cpuMs` fires long before, at a fraction of the time.
+#:
+#: **`wallMs` must leave room inside the evaluation's clock**, or it never
+#: fires: the outer clock kills the whole evaluation first, and the result is
+#: `wall_killed` -- no winner, no verdict, one dispatch wasted -- instead of a
+#: clean "this side lost". The arithmetic:
+#:
+#:     player wallMs + report overhead < 2 x estimatedDurationMs
+#:
+#: `tests/test_renju_limits.py` asserts it against `meta.json`. This pack has
+#: `estimatedDurationMs: 20000`, so the evaluation's clock is 40 s and a
+#: player's must be under ~35 s. It used to be 60 s -- copied from the
+#: ordinary pack, which has twice the budget -- and the assertion failed when
+#: pointed at this pack. 30 s is still 6x `cpuMs`, so an active program hits
+#: the CPU limit long before the wall clock.
+#:
+#: `memMb` is per player, and the players' total must leave the judge room
+#: inside `meta.json`'s `totalMemoryMb`. The whole evaluation shares one
+#: cgroup, so a total that the players can consume alone turns "this player
+#: used too much" into `mem_killed` -- a failed evaluation that blames nobody.
+LIMITS = {"cpuMs": 5_000, "wallMs": 30_000, "memMb": 128, "procLimit": 8}
 
 #: The evaluation's own walls, used by the tests to check the arithmetic in
 #: the sandbox documentation:
@@ -93,6 +166,13 @@ def evaluation_wall_ms() -> int:
     return _WALL_FACTOR * _meta()["estimatedDurationMs"]
 
 
+#: Files copied into each player's directory besides its own `main.py`.
+#:
+#: Same rule and the same reason as the ordinary pack: the statement offers
+#: `renju.py` for a player to check its own fouls, and dispatch only hands the
+#: judge `player_a.py` / `player_b.py`, so the file has to be forwarded.
+PLAYER_RESOURCES = ("renju.py",)
+
 MAX_LINE_BYTES = 64
 
 #: How much of a player's stderr goes into the outcome. The platform caps the
@@ -117,6 +197,19 @@ DEATHS = {
     "signaled":       "crashed",
     "internal_error": "crashed",
 }
+
+#: Exit code the compiled-language runner uses for "the build failed".
+#:
+#: **Only the runner can produce this value.** It exits 2 before `execv`; after
+#: a successful build `execv` replaces the runner with the player's program, so
+#: the player's own exit codes arrive with the runner gone. Measured
+#: 2026-11-25: a good build answered `'42'` and exited 0, a broken one exited 2
+#: with g++'s message on stderr, and a program that did `return 3` exited 3.
+#:
+#: A build failure is a **violation**, not a loss: a program that does not
+#: compile cannot play, and leaving it in the pool would cost one evaluation
+#: per game until somebody resubmits.
+COMPILE_FAILED_EXIT = 2
 
 #: Protocol failures that `play` detects itself, without needing the facts.
 #: An unreadable line is the program printing something the protocol does not
@@ -366,14 +459,18 @@ def play(handles, black, seed):
                 "lose_foul": "reversed:foul",
             }[verdict]
             extra = {"winner": _loser(current), "loser": current}
-            if shape is not None:
-                # Same field name and values the ordinary pack uses, so a
-                # reader of the outcome does not have to learn a second
-                # vocabulary. `lose_five` has no shape: five is checked before
-                # the fouls, and it is not a foul.
-                extra["foul"] = shape
+            # `foul=` and not `extra["foul"]`: the shape has to land in both
+            # places. `outcome()` puts it in `data.foul` (which `view.js`
+            # reads and which is the only thing the platform forwards), and
+            # alongside it on the outcome itself. Passing it through `extra`
+            # alone reached the outcome and stopped there -- the renderer's
+            # "判罚" row was silently empty on every foul, and nothing
+            # anywhere reported it.
+            #
+            # `lose_five` has no shape: five is checked before the fouls, and
+            # it is not a foul.
             return outcome(f"{_winner(_loser(current))}_win", reason,
-                           extra=extra)
+                           foul=shape, extra=extra)
         if _board_full(board):
             return outcome("draw", "board_full")
         current = other
@@ -500,6 +597,16 @@ def _refine(outcome):
     status = facts.get("status")
     if status is not None:
         outcome["deathStatus"] = status
+
+    # A compiled submission whose build failed exits 2 from the runner. Both
+    # halves of the check matter: `signal is None` rules out "killed by a
+    # signal, code inherited", and requiring it here is what makes the value
+    # unambiguous rather than a convention to remember.
+    if facts.get("exitCode") == COMPILE_FAILED_EXIT and facts.get("signal") is None:
+        outcome["compileFailed"] = True
+        _blame(outcome, loser, "compile_failed")
+        return
+
     # Name the specific cause when the facts have one; `crashed` reads better
     # than a generic word, and a player debugging their submission deserves
     # to know it was the CPU limit and not a segfault.
@@ -544,6 +651,11 @@ def _annotate_view(outcome):
     detail = outcome.get("detail")
     if detail is not None:
         data["detail"] = detail
+    # A build failure is the one violation a player can fix without reading
+    # anything else, so it gets its own flag rather than only a reason string
+    # the renderer would have to parse.
+    if outcome.get("compileFailed"):
+        data["compileFailed"] = True
 
 
 def main():
@@ -556,8 +668,12 @@ def main():
     black = "a" if random.Random(seed).random() < 0.5 else "b"
 
     box = Sandbox()
-    files = {side: open(f"player_{side}.py", encoding="utf-8").read()
-             for side in ("a", "b")}
+
+    # Each player's source, and the language it is written in. Dispatch names
+    # the file after the submission's language (`player_a.py`,
+    # `player_b.cpp`), so the suffix is the answer -- this judge never has to
+    # be told what language a submission used.
+    players = {side: _load_player(side) for side in ("a", "b")}
 
     # Spawning starts the interpreter; it does not run the player's code yet.
     # So a failure here is the sandbox's -- no free uid, cgroup trouble -- not
@@ -568,12 +684,24 @@ def main():
     # A player whose code does not even parse gets *past* this point: the
     # process starts, dies during import, and the first write to it raises.
     # That case is handled in `play`, and it is a loss for that player.
+    #
+    # **`-E -S`, not `-I`**, for the reason spelled out in the ordinary
+    # pack's judge: `-I` removes the script's own directory from `sys.path`,
+    # which made the statement's "you may `import renju`" impossible and
+    # turned a player who followed it into a frozen submission.
+    resource_files = {
+        name: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
+                   encoding="utf-8").read()
+        for name in PLAYER_RESOURCES
+    }
     handles = {}
     for side in ("a", "b"):
+        source, lang = players[side]
         handles[side] = box.spawn(
-            name=side, files={"main.py": files[side]},
-            command=["python3", "-u", "-I", "main.py"],
-            limits=LIMITS)
+            name=side,
+            files={**lang.files(source), **resource_files},
+            command=lang.command(),
+            limits=lang.limits(LIMITS))
 
     outcome = play(handles, black, seed)
 

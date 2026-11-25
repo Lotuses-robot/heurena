@@ -17,7 +17,7 @@ import json
 from heurena_server.core import api as core_api
 from heurena_server.core.errors import ApiError
 from heurena_server.versus import store
-from heurena_server.versus.rules import outcomes
+from heurena_server.versus.rules import languages, outcomes
 
 GAMES_PER_MATCH = 10
 
@@ -108,23 +108,28 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
         raise ApiError(404, "no_submission", "你还没有提交过代码")
     return {
         "id": row["id"],
-        "codeHash": store.code_hash(row["code"]),
+        "codeHash": row["code_hash"],
         "submittedAt": row["submitted_at"],
-        "sizeBytes": len(row["code"].encode("utf-8")),
+        "sizeBytes": row["size_bytes"],
+        "language": row["language"],
         "frozen": row["frozen"],
     }
 
 
 def put_submission(
     cur, *, user_id: int, problem_id: str, track: str, code: object,
-    now: str, max_bytes: int
+    now: str, max_bytes: int, language: object = None
 ) -> dict:
     if not isinstance(code, str):
         raise ApiError(400, "bad_request", "code must be a string")
     if not code:
         raise ApiError(400, "code_empty", "代码不能为空")
-    if len(code.encode("utf-8")) > max_bytes:
+    if store.size_bytes(code) > max_bytes:
         raise ApiError(400, "code_too_large", f"代码超过 {max_bytes} 字节")
+    # Before anything is written: a language the sandbox cannot run would
+    # produce a submission that fails every game it is drawn into, and the
+    # failure would surface as a judge crash rather than a rejected form.
+    language = languages.validate(language)
 
     _require_problem(cur, problem_id)
     require_track(cur, problem_id, track)
@@ -136,7 +141,7 @@ def put_submission(
     )
     submission_id = store.submit(
         cur, user_id=user_id, problem_id=problem_id, track=track, code=code,
-        now=now,
+        language=language, now=now,
     )
     return {
         "id": submission_id,
@@ -145,7 +150,8 @@ def put_submission(
         # so this response has the same identity fields a GET would give.
         "codeHash": store.code_hash(code),
         "submittedAt": now,
-        "sizeBytes": len(code.encode("utf-8")),
+        "sizeBytes": store.size_bytes(code),
+        "language": language,
         "track": track,
         "frozen": False,
         "replacedId": previous["id"] if previous else None,

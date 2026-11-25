@@ -33,14 +33,39 @@ report anything -- and then the record says `wall_killed` instead of naming
 the player who was slow.
 """
 
+import glob
 import json
+import os
 import sys
 import time
 
 sys.path.insert(0, ".")
 
 from rpc_client import Sandbox, Violation
+import languages
 import renju
+
+
+def _load_player(side):
+    """One side's source and its language.
+
+    Dispatch wrote the file as `player_a.<suffix>`, where the suffix is the
+    submission's language. Nothing here is told which language a player used;
+    the file name is the whole answer.
+
+    **Exactly one match is required.** Two would mean dispatch wrote both a
+    `.py` and a `.cpp` for one side, which is a build-up bug -- guessing at it
+    would run whichever the glob returned first. Zero means dispatch did not
+    ship a player at all.
+    """
+    matches = sorted(glob.glob(f"player_{side}.*"))
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"expected exactly one file for side {side}, found {matches}")
+    name = matches[0]
+    with open(name, encoding="utf-8") as f:
+        source = f.read()
+    return source, languages.for_name(name)
 
 SIZE = 15
 
@@ -95,6 +120,19 @@ def evaluation_wall_ms() -> int:
 
 MAX_LINE_BYTES = 64
 
+#: Files copied into each player's directory besides its own `main.py`.
+#:
+#: The statement offers `renju.py` as a module a player may import to check
+#: its own fouls. Dispatch gives the judge only `player_a.py` and
+#: `player_b.py`, so a file the player is promised has to be forwarded here
+#: explicitly -- the pack's other files sit beside the judge, not beside the
+#: player.
+#:
+#: Keep this list small and side-effect free. A player imports it inside its
+#: own process, under its own CPU and memory limits; a resource with import
+#: side effects would run twice per game.
+PLAYER_RESOURCES = ("renju.py",)
+
 #: How much of a player's stderr goes into the outcome. The platform caps the
 #: whole outcome at 1 MB and two players share it.
 STDERR_IN_OUTCOME = 2_000
@@ -117,6 +155,19 @@ DEATHS = {
     "signaled":       "crashed",
     "internal_error": "crashed",
 }
+
+#: Exit code the compiled-language runner uses for "the build failed".
+#:
+#: **Only the runner can produce this value.** It exits 2 before `execv`; after
+#: a successful build `execv` replaces the runner with the player's program, so
+#: the player's own exit codes arrive with the runner gone. Measured
+#: 2026-11-25: a good build answered `'42'` and exited 0, a broken one exited 2
+#: with g++'s message on stderr, and a program that did `return 3` exited 3.
+#:
+#: A build failure is a **violation**, not a loss: a program that does not
+#: compile cannot play, and leaving it in the pool would cost one evaluation
+#: per game until somebody resubmits.
+COMPILE_FAILED_EXIT = 2
 
 #: Protocol failures that `play` detects itself, without needing the facts.
 #: An unreadable line is the program printing something the protocol does not
@@ -488,6 +539,16 @@ def _refine(outcome):
     status = facts.get("status")
     if status is not None:
         outcome["deathStatus"] = status
+
+    # A compiled submission whose build failed exits 2 from the runner. Both
+    # halves of the check matter: `signal is None` rules out "killed by a
+    # signal, code inherited", and requiring it here is what makes the value
+    # unambiguous rather than a convention to remember.
+    if facts.get("exitCode") == COMPILE_FAILED_EXIT and facts.get("signal") is None:
+        outcome["compileFailed"] = True
+        _blame(outcome, loser, "compile_failed")
+        return
+
     # Name the specific cause when the facts have one; `crashed` reads better
     # than a generic word, and a player debugging their submission deserves
     # to know it was the CPU limit and not a segfault.
@@ -532,6 +593,11 @@ def _annotate_view(outcome):
     detail = outcome.get("detail")
     if detail is not None:
         data["detail"] = detail
+    # A build failure is the one violation a player can fix without reading
+    # anything else, so it gets its own flag rather than only a reason string
+    # the renderer would have to parse.
+    if outcome.get("compileFailed"):
+        data["compileFailed"] = True
 
 
 def main():
@@ -544,8 +610,44 @@ def main():
     black = "a" if random.Random(seed).random() < 0.5 else "b"
 
     box = Sandbox()
-    files = {side: open(f"player_{side}.py", encoding="utf-8").read()
-             for side in ("a", "b")}
+
+    # Each player's source, and the language it is written in. Dispatch names
+    # the file after the submission's language (`player_a.py`,
+    # `player_b.cpp`), so the suffix is the answer -- this judge never has to
+    # be told what language a submission used.
+    players = {side: _load_player(side) for side in ("a", "b")}
+
+    # What the player's directory contains, besides its own program.
+    #
+    # The statement tells players they may `import renju` to check a foul
+    # themselves. That promise needs two things this file controls, and for a
+    # while it had neither: `renju.py` has to be *shipped* into the player's
+    # directory (dispatch only gives the judge `player_a.*`/`player_b.*`),
+    # and the interpreter has to be able to see its own directory.
+    #
+    # The second is why the Python command is not `-I`. `-I` implies "do not
+    # put the script's directory on sys.path", so `import renju` failed even
+    # with the file present -- and a player that followed the statement got
+    # `ModuleNotFoundError` during import, which the judge reports as
+    # `forfeit:died`, which `_refine` turns into a **violation**: the
+    # submission is frozen and the match aborted (L22/L25). Measured
+    # 2026-11-25; a documentation promise was costing people their contest.
+    #
+    # `-E -S` keeps everything `-I` was there for -- environment variables
+    # ignored, no `site`, no user site-packages -- and gives up only the
+    # script-directory exclusion, which is exactly the part that broke the
+    # promise. A player shadowing a stdlib module in its own directory harms
+    # only itself: it runs in its own process, and the judge does not import
+    # anything the player writes.
+    #
+    # `renju.py` goes to every player regardless of language: it is a plain
+    # text file, and a C++ submission that wanted the rules would have to port
+    # them anyway. Shipping it costs nothing and keeps the statement honest.
+    resource_files = {
+        name: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
+                   encoding="utf-8").read()
+        for name in PLAYER_RESOURCES
+    }
 
     # Spawning starts the interpreter; it does not run the player's code yet.
     # So a failure here is the sandbox's -- no free uid, cgroup trouble -- not
@@ -558,10 +660,12 @@ def main():
     # That case is handled in `play`, and it is a loss for that player.
     handles = {}
     for side in ("a", "b"):
+        source, lang = players[side]
         handles[side] = box.spawn(
-            name=side, files={"main.py": files[side]},
-            command=["python3", "-u", "-I", "main.py"],
-            limits=LIMITS)
+            name=side,
+            files={**lang.files(source), **resource_files},
+            command=lang.command(),
+            limits=lang.limits(LIMITS))
 
     outcome = play(handles, black, seed)
 
