@@ -150,8 +150,39 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         )
 
     def body_of(request: Request):
+        """The JSON body, or {} when there is none -- capped at `json_max_bytes`.
+
+        **The cap is checked before the body is read.** `await request.body()`
+        reads whatever the client sent into memory, so a 2 GB body is a 2 GB
+        allocation before any handler sees it. `Content-Length` is the cheap
+        check; a chunked request has none, so the streamed read counts too.
+
+        Over the limit is a 413, not a 400: the request was well-formed, it was
+        too big, and saying so lets a client fix it.
+        """
         async def read():
-            raw = await request.body()
+            declared = request.headers.get("content-length")
+            if declared is not None:
+                try:
+                    if int(declared) > cfg.json_max_bytes:
+                        raise errors.ApiError(
+                            413, "body_too_large",
+                            f"请求体超过 {cfg.json_max_bytes} 字节")
+                except ValueError:
+                    raise errors.ApiError(
+                        400, "bad_request", "Content-Length 不是整数") from None
+
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > cfg.json_max_bytes:
+                    raise errors.ApiError(
+                        413, "body_too_large",
+                        f"请求体超过 {cfg.json_max_bytes} 字节")
+                chunks.append(chunk)
+
+            raw = b"".join(chunks)
             try:
                 return json.loads(raw) if raw else {}
             except json.JSONDecodeError:

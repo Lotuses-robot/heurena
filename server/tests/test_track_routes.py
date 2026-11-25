@@ -597,3 +597,38 @@ class TestSubmissionIdentityFields(TrackRouteCase):
         second = self.client().put(self.BASE, json={"code": "b"}).json()
         self.assertNotEqual(first["codeHash"], second["codeHash"])
         self.assertEqual(second["replacedId"], first["id"])
+
+
+class TestTheBodyIsCapped(TrackRouteCase):
+    """A JSON body over `json_max_bytes` is refused, not read.
+
+    Every route used to `await request.body()` with no limit, so a single
+    request could make the server allocate whatever the client felt like
+    sending. The submission upload checked `Content-Length`; nothing else did.
+
+    The 401 comes first on purpose: authentication runs before the body is
+    read, so an anonymous caller never gets to make the server allocate
+    anything. These pass a session for that reason.
+    """
+
+    BASE = "/api/problem/gomoku/tracks/ai/mysubmission"
+
+    def test_an_oversized_body_is_rejected(self):
+        big = "x" * (self.cfg.json_max_bytes + 1) if hasattr(self, "cfg") else "x" * (1024 * 1024 + 1)
+        response = self.client().put(
+            self.BASE, content=big,
+            headers={"Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json()["error"]["code"], "body_too_large")
+
+    def test_a_declared_length_over_the_cap_is_refused(self):
+        # The header alone is enough; the body never has to arrive.
+        response = self.client().put(
+            self.BASE, content=b"{}",
+            headers={"Content-Type": "application/json",
+                     "Content-Length": str(1024 * 1024 + 1)})
+        self.assertEqual(response.status_code, 413)
+
+    def test_a_normal_body_still_works(self):
+        response = self.client().put(self.BASE, json={"code": "print(1)"})
+        self.assertNotEqual(response.status_code, 413)

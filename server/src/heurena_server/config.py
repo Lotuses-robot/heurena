@@ -58,6 +58,19 @@ class Config:
     #: hidden.
     code_max_bytes: int = 256 * 1024
 
+    #: The largest JSON body any endpoint will read, in bytes.
+    #:
+    #: **Every JSON route was reading `await request.body()` with no cap.** A
+    #: single request with a two-gigabyte body would be read into memory before
+    #: any code had a chance to look at it -- an unauthenticated way to run the
+    #: server out of memory. The submission upload checks `Content-Length`
+    #: first, but that was the only route that did.
+    #:
+    #: 1 MiB is far above anything the API accepts: the largest real payload is
+    #: a submission, and that goes through multipart with its own limit, not
+    #: through this one.
+    json_max_bytes: int = 1024 * 1024
+
     password_min_length: int = 8
 
     #: Where `model.bin` blobs live, and the root `modelRef` is built from.
