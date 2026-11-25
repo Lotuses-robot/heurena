@@ -2,45 +2,27 @@ import { useLoaderData } from "react-router";
 import { roundTo } from "./Utils";
 import type { ReactElement } from "react";
 import { TableRow } from "../components/Utils";
-
-type Submission = {
-    submissionId: number,
-    username: string,
-    track: string,
-    codeHash: string,
-    language: string,
-    sizeBytes: number,
-    submittedAt: string,
-    isActive: true,
-    frozen: false,
-    games: number,
-    outcomes: {
-        win: number,
-        loss: number,
-        draw: number,
-        violation: number,
-        no_contest: number
-    },
-    tags: object,
-    firstGameAt: string,
-    lastGameAt: string,
-    gamesOnRecord: number,
-    code?: string
-};
+import { ModelBadge } from "../components/Quota";
+import type { SubmissionDetail } from "../api/types";
 
 function Group({ data }: { data: object }) {
     const elements: ReactElement[] = [];
     for (const [key, count] of Object.entries(data)) {
-        elements.push(<TableRow a={ key } b = { count } />);
+        elements.push(<TableRow key={key} a={ key } b = { count } />);
     }
     return (<>{elements}</>);
 }
 
 export default function Submisison() {
-    const { submission, id, sid } = useLoaderData() as { submission: Submission, id: string, sid: string };
-    
+    const { submission, id, sid } = useLoaderData() as { submission: SubmissionDetail, id: string, sid: string };
+
     if (!submission) return <h2>No submission</h2>;
-    
+
+    // `firstGameAt` / `lastGameAt` 在「这局还没打过」时是 null。
+    // `new Date(null)` 会显示 1970 年，比空白更误导。
+    const when = (iso: string | null) => iso ? new Date(iso).toLocaleString() : '—';
+    const counted = submission.outcomes.win + submission.outcomes.loss + submission.outcomes.draw;
+
     return (
         <div className="container">
             <h1> { id } - { submission.track } · {submission.username} </h1>
@@ -70,15 +52,23 @@ export default function Submisison() {
                             <TableRow a='Language' b={ submission.language } />
                             <TableRow a='Hash' b={ submission.codeHash.substring(0, 14) } />
                             <TableRow a='Length' b={ submission.sizeBytes.toString() } />
+                            {/* 模型规模和哈希是公开的（清单 §3.3）；内容永远不给。
+                                这里是无条件的一行：没有模型时显示「无模型」，
+                                因为「这个程序没带模型」本身也是有用的信息。 */}
+                            <TableRow a='Model' b={ <ModelBadge modelBytes={submission.modelBytes} modelHash={submission.modelHash} /> } />
                         </tbody>
                     </table>
                     <h2> Stats </h2>
                     <table className="big-table">
                         <tbody>
                             <TableRow a='W/L/D' b={ `${submission.outcomes.win}/${submission.outcomes.loss}/${submission.outcomes.draw}` } />
-                            <TableRow a='Win Rate' b={ `${roundTo(100 * submission.outcomes.win / (submission.outcomes.win + submission.outcomes.loss + submission.outcomes.draw))}` } />
-                            <TableRow a='First Game' b={ new Date(submission.firstGameAt).toLocaleString() } />
-                            <TableRow a='Last Game' b={ new Date(submission.lastGameAt).toLocaleString() } />
+                            {/* 胜率的分母和图表 `recent15` 用同一个定义：违规与
+                                no_contest 不计入（平台不结算它们，见 `settle.py`）。
+                                原版的分母把两者算进去了，同一个人的胜率在这里和
+                                榜单上会不一样。 */}
+                            <TableRow a='Win Rate' b={ counted > 0 ? `${roundTo(100 * submission.outcomes.win / counted)}%` : '—' } />
+                            <TableRow a='First Game' b={ when(submission.firstGameAt) } />
+                            <TableRow a='Last Game' b={ when(submission.lastGameAt) } />
                         </tbody>
                     </table>
                 </div>
@@ -93,4 +83,3 @@ export default function Submisison() {
         </div>
     );
 }
-
