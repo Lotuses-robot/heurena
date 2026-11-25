@@ -41,14 +41,38 @@ def load(pack):
     return judge_loader.load_judge(pack=pack, name=f"spawn_{pack.replace('-', '_')}")
 
 
-def player_files(pack, judge):
-    """The exact files the judge hands a player, plus `main.py`."""
+def player_files(pack):
+    """The exact files a player's directory gets, besides its own source.
+
+    **The source is `meta.json`'s `resources`, not the judge.** Before the
+    isolation migration the judge carried `PLAYER_RESOURCES` and forwarded
+    those files itself; now the driver reads the pack's declaration and
+    copies them into every player's directory. Reading the same declaration
+    here is what makes this test a check on the system rather than on one
+    file's private constant.
+    """
+    from heurena_server.core import packs
+
     root = judge_loader.pack_dir(pack)
-    files = {}
-    for name in judge.PLAYER_RESOURCES:
+    loaded = packs.load_pack(root)
+    result = {}
+    for name in loaded.resources:
         with open(os.path.join(root, name), encoding="utf-8") as f:
-            files[name] = f.read()
-    return files
+            result[name] = f.read()
+    return result
+
+
+def python_command():
+    """The command the driver runs a Python submission with.
+
+    Taken from the shared language table, which is where the flags live now --
+    the judge no longer has an opinion (`契约 §2.1`).
+    """
+    table = judge_loader.languages()
+    argv = table.LANGUAGES["python"].run()
+    # Substitute this interpreter for the absolute path the deployment host
+    # has, so the test does not depend on `/usr/bin/python3` existing.
+    return [sys.executable] + list(argv[1:])
 
 
 def run_player(files, command, source):
@@ -76,22 +100,21 @@ class TestTheImportClaimHolds(unittest.TestCase):
                           f"{pack}'s statement no longer offers the import; "
                           f"either restore it or drop PLAYER_RESOURCES")
 
-    def test_the_judge_ships_the_rule_module(self):
+    def test_the_pack_declares_the_rule_module(self):
+        """`meta.json`'s `resources` is what the driver copies into every
+        player's directory. A pack that drops it breaks the promise."""
+        from heurena_server.core import packs
+
         for pack in PACKS:
-            judge = load(pack)
-            self.assertIn("renju.py", judge.PLAYER_RESOURCES,
-                          f"{pack} does not forward renju.py to its players")
+            loaded = packs.load_pack(judge_loader.pack_dir(pack))
+            self.assertIn("renju.py", loaded.resources,
+                          f"{pack} no longer declares renju.py, so a player "
+                          f"following the statement gets ModuleNotFoundError")
 
     def test_a_player_that_imports_it_succeeds(self):
-        import judge_loader
-        table = judge_loader.languages()
-        # The command the sandbox actually runs, with this interpreter
-        # substituted for `python3` so the test does not depend on PATH.
-        command = [sys.executable] + table.LANGUAGES["python"].command()[1:]
         for pack in PACKS:
-            judge = load(pack)
-            files = player_files(pack, judge)
-            result = run_player(files, command, IMPORT_PROGRAM)
+            files = player_files(pack)
+            result = run_player(files, python_command(), IMPORT_PROGRAM)
             self.assertEqual(
                 result.returncode, 0,
                 f"{pack}: a player following the statement failed:\n"
@@ -108,8 +131,7 @@ class TestTheInterpreterFlagsAreTheReason(unittest.TestCase):
     """
 
     def test_dash_I_would_break_the_import(self):
-        judge = load("gomoku")
-        files = player_files("gomoku", judge)
+        files = player_files("gomoku")
         result = run_player(
             files, [sys.executable, "-u", "-I", "main.py"], IMPORT_PROGRAM)
         self.assertNotEqual(result.returncode, 0)
@@ -123,8 +145,7 @@ class TestTheInterpreterFlagsAreTheReason(unittest.TestCase):
         import judge_loader
         table = judge_loader.languages()
 
-        python = table.LANGUAGES["python"]
-        flags = python.command()
+        flags = table.LANGUAGES["python"].run()
         self.assertNotIn("-I", flags,
                          "the python command uses -I, which breaks the "
                          "statement's import promise")
@@ -137,24 +158,28 @@ class TestTheInterpreterFlagsAreTheReason(unittest.TestCase):
                          "the python command uses -S, which drops system "
                          "site-packages and makes `import numpy` impossible")
 
-    def test_no_judge_hard_codes_its_own_command(self):
-        """The judge must ask the table, not spell a command itself.
+    def test_no_judge_spells_out_a_command(self):
+        """A judge must not name an interpreter or a compiler itself.
 
-        `python3` in the shebang and in prose is fine; what must be gone is a
-        `command=` list containing an interpreter, because that is the thing
-        that used to make a judge single-language.
+        Under the new interface the judge calls `box.spawn(side)` and the
+        driver decides the file, the command and the limits (`契约 §2.1`) --
+        which is what stops a pack from being single-language by accident.
+        `python3` in prose and in the shebang is fine; a `command=` argument
+        is not.
         """
         for pack in PACKS:
             judge_path = os.path.join(judge_loader.pack_dir(pack), "judge.py")
             with open(judge_path, encoding="utf-8") as f:
                 source = f.read()
-            spawn = re.search(r"command=\[(.*?)\]", source, re.S)
+            spawn = re.search(r"command\s*=\s*\[", source)
             self.assertIsNone(
                 spawn,
-                f"{pack} spells out a command={spawn.group(0) if spawn else ''}; "
-                f"the command belongs in the shared language table")
-            self.assertIn("lang.command()", source,
-                          f"{pack} does not ask the language table for a command")
+                f"{pack} still spells out a command= list; the command "
+                f"belongs to the driver, not the pack")
+            self.assertNotIn(
+                "languages", source,
+                f"{pack} still imports the language table; the judge no "
+                f"longer sees it (契约 §2.1)")
 
 
 if __name__ == "__main__":

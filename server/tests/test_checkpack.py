@@ -188,13 +188,34 @@ class TestBudgetArithmetic(CheckCase):
 class TestJudgeLimitsConstant(CheckCase):
     """The judge's `LIMITS` is dead now; `--check-pack` says so.
 
-    Contract §三: the numbers live in `meta.json` once. A judge written before
-    the migration still has the constant, and nothing reads it -- warning is
-    how an author learns it is stale. An **error** would refuse a pack that
-    still works, which is not what "behind" means during migration.
+    Contract §三: the numbers live in `meta.json` once. Two cases, and both
+    matter:
+
+    * **A migrated pack** must produce no `LIMITS` warning. That is the real
+      packs today, and a warning on them would be a false alarm telling an
+      author to delete something already deleted.
+    * **A pack still carrying the constant** gets a warning, not an error --
+      during migration a pack that still works should not be refused.
+
+    The stale case is built from the fixture rather than from a real pack, so
+    this keeps testing the checker after the last real pack has migrated.
     """
 
-    def test_a_judge_with_limits_is_warned_about(self):
+    def test_the_real_packs_do_not_carry_a_stale_limits(self):
+        """Both shipped packs have migrated; neither may warn."""
+        for pack in ("gomoku", "gomoku-reverse"):
+            report = checkpack.check(real_pack(pack))
+            self.assertFalse(report.failed, report.errors)
+            stale = [m for m in report.warnings if "LIMITS" in m]
+            self.assertEqual(
+                stale, [],
+                f"{pack} still warns about a stale LIMITS, but the constant "
+                f"is gone: {stale}")
+
+    def test_a_judge_that_still_has_limits_is_warned_about(self):
+        """The migration path: an un-migrated pack warns but still passes."""
+        self.scratch.edit_judge(
+            "def main():", "LIMITS = {'cpuMs': 1000}\n\n\ndef main():")
         report = self.report()
         self.assertFalse(report.failed, report.errors)
         self.assertTrue(
@@ -202,13 +223,14 @@ class TestJudgeLimitsConstant(CheckCase):
             f"a stale LIMITS should be warned about: {report.warnings}")
 
     def test_a_disagreement_names_the_differing_field(self):
-        """The migrated judge still carries `memMb`; `meta.json` has
-        `playerMemMb`. The warning must say which number is stale, or the
-        author cannot tell what to delete."""
+        """The warning must say which number is stale, or the author cannot
+        tell what to delete."""
+        self.scratch.edit_judge(
+            "def main():",
+            "LIMITS = {'cpuMs': 1000, 'memMb': 128}\n\n\ndef main():")
         report = self.report()
         warnings = [m for m in report.warnings if "disagrees" in m]
-        if not warnings:
-            self.skipTest("fixture judge declares no LIMITS to disagree with")
+        self.assertTrue(warnings, report.warnings)
         self.assertTrue(any("playerMemMb" in m or "wallMs" in m
                             for m in warnings), warnings)
 

@@ -5,14 +5,21 @@ The rule and its reason:
 * A program that does not compile cannot play. Freezing it is what makes the
   contest better off -- otherwise it stays in the pool and costs one evaluation
   per game until somebody resubmits (L22/L25).
-* The judge learns this from **exit code 2 with no signal**, which only the
-  runner can produce: after a successful build `os.execv` replaces the runner,
-  so a player's own exit code arrives with the runner gone. Measured
-  2026-11-25: a good build answered and exited 0, a broken one exited 2, and a
-  program that did `return 3` exited 3.
 
-These tests pin both halves of that condition, because dropping either one
-turns a design guarantee back into a convention.
+**How the judge learns it changed with the isolation migration.** It used to
+be "exit code 2 with no signal", a convention only `runner.py` could produce:
+after a successful build `os.execv` replaced the runner, so a player's own
+exit code arrived with the runner gone. There is no runner any more --
+compiling and running are two separate `isolate --run` phases -- so the driver
+checks the outcome of the compile directly and raises `CompileFailed`.
+
+The judge may catch it (`契约 §2.2`) and word its own verdict, but it does not
+have to: the driver writes `{side}_violation` / `compile_failed` into the
+outcome either way. Both paths are tested below, because a pack that forgets
+`except CompileFailed` must still produce a correct loss.
+
+These tests pin the behaviour that survives: **a build failure blames the
+player who could not build**, whatever carried the news.
 """
 
 import os
@@ -71,98 +78,83 @@ def verdict(pack, **facts):
     return outcome
 
 
-class TestBuildFailureIsAViolation(unittest.TestCase):
-    def test_exit_two_with_no_signal_blames_the_player(self):
+class TestABuildFailureBlamesThePlayer(unittest.TestCase):
+    """Whatever carried the news, the verdict is the same.
+
+    `_refine` is the function that turns a death into a named loss. It used to
+    look for exit code 2; now the driver has already recorded the reason, and
+    this checks that a pack does not lose the blame when it reads it.
+    """
+
+    def test_a_driver_named_compile_failure_is_a_violation(self):
+        """The shape the driver writes when a pack does not catch the error."""
         for pack in PACKS:
-            outcome = verdict(pack, exit_code=2, signal=None)
+            judge = judge_loader.load_judge(
+                pack=pack, name=f"blame_{pack.replace('-', '_')}")
+            outcome = {
+                "result": "a_violation", "violator": "a",
+                "reason": "compile_failed",
+                "loser": "a",
+                "players": {"a": {"status": "compile_failed", "exitCode": 1,
+                                  "signal": None, "reason": "compile_failed"},
+                            "b": {"status": "ok", "exitCode": 0, "signal": None}},
+            }
+            judge._refine(outcome)
             self.assertEqual(outcome["result"], "a_violation", pack)
             self.assertEqual(outcome["violator"], "a", pack)
             self.assertEqual(outcome["reason"], "compile_failed", pack)
 
-    def test_the_viewer_is_told_it_was_a_build_failure(self):
-        """A player can fix a build error without reading anything else."""
-        outcome = verdict("gomoku", exit_code=2, signal=None)
-        self.assertTrue(outcome["data"].get("compileFailed"))
-        self.assertEqual(outcome["data"]["violator"], "a")
-
-
-class TestTheConditionIsExact(unittest.TestCase):
-    def test_exit_two_from_a_signal_is_not_a_build_failure(self):
-        """A killed process can inherit exit code 2 by accident.
-
-        `signal is None` is what separates "the runner exited 2" from "the
-        kernel killed something and the code happened to be 2".
-        """
-        outcome = verdict("gomoku", exit_code=2, signal=9, status="signaled")
+    def test_a_runtime_crash_is_not_a_build_failure(self):
+        """A program that built and then crashed is `crashed`, not
+        `compile_failed` -- the distinction is what tells a player whether to
+        fix their build or their logic."""
+        outcome = verdict("gomoku", exit_code=1, signal=None, status="crashed")
         self.assertNotEqual(outcome["reason"], "compile_failed", outcome)
-        self.assertEqual(outcome["result"], "a_violation")   # still a violation
-
-    def test_a_normal_crash_is_not_a_build_failure(self):
-        outcome = verdict("gomoku", exit_code=1, signal=None)
-        self.assertNotEqual(outcome["reason"], "compile_failed", outcome)
-        self.assertEqual(outcome["reason"], "crashed")
-
-    def test_a_programs_own_exit_two_after_a_good_build(self):
-        """A compiled program that exits 2 *is* reported as a build failure.
-
-        This is the documented cost of the convention: the runner is gone
-        after `execv`, so the judge cannot tell a successful build from a
-        failed one by exit code alone. It is accepted because a program that
-        compiles and then exits 2 is already broken -- and it is still a
-        violation either way, so the frozen outcome is the same.
-        """
-        outcome = verdict("gomoku", exit_code=2, signal=None, status="nonzero_exit")
-        self.assertEqual(outcome["reason"], "compile_failed")
 
 
-class TestWhatTheJudgeHandsTheSandbox(unittest.TestCase):
-    def test_the_judge_loads_the_player_by_glob_not_by_name(self):
-        """Dispatch names the file after the language, so the judge must not
-        assume `.py`."""
+class TestTheJudgeNoLongerGuesses(unittest.TestCase):
+    """No exit-code convention, no runner, no `COMPILE_FAILED_EXIT`."""
+
+    def test_no_pack_carries_the_exit_code_convention(self):
         for pack in PACKS:
             path = os.path.join(judge_loader.pack_dir(pack), "judge.py")
             with open(path, encoding="utf-8") as f:
                 source = f.read()
-            self.assertIn("glob", source, pack)
-            self.assertNotIn('player_{side}.py', source, pack)
+            self.assertNotIn(
+                "COMPILE_FAILED_EXIT", source,
+                f"{pack} still tests an exit code for build failure; the "
+                f"driver raises `CompileFailed` instead (契约 §2.2)")
 
-    def test_the_shared_table_offers_a_command_for_every_language(self):
-        table = judge_loader.languages()
-        for name, language in table.LANGUAGES.items():
-            command = language.command()
-            self.assertTrue(command, name)
-            self.assertIsInstance(command, list, name)
-            self.assertTrue(all(isinstance(part, str) for part in command))
-            # spawn() runs this inside the cage, so it must be a name on the
-            # fixed PATH, not a path only this machine has.
-            self.assertFalse(command[0].startswith("/"), name)
+    def test_a_pack_may_catch_compile_failed(self):
+        """Catching is optional, but a pack that catches it must import it
+        from `rpc_client` -- the same module name the sandbox ships."""
+        for pack in PACKS:
+            path = os.path.join(judge_loader.pack_dir(pack), "judge.py")
+            with open(path, encoding="utf-8") as f:
+                source = f.read()
+            if "CompileFailed" in source:
+                self.assertIn("rpc_client", source, pack)
 
-    def test_compiled_languages_ship_a_runner(self):
-        table = judge_loader.languages()
-        cpp = table.LANGUAGES["cpp"]
-        files = cpp.files("int main(){}")
-        self.assertIn("runner.py", files)
-        self.assertIn("main.cpp", files)
-        self.assertIn("execv", files["runner.py"])
 
-    def test_interpreted_languages_ship_only_the_source(self):
-        table = judge_loader.languages()
-        files = table.LANGUAGES["python"].files("print(1)")
-        self.assertEqual(set(files), {"main.py"})
+class TestThePackDeclaresItsLanguages(unittest.TestCase):
+    """A pack no longer says which languages it supports.
 
-    def test_compiled_languages_get_more_memory(self):
-        """Compile peak measured at 185 MB; 256 leaves nothing to run in."""
-        table = judge_loader.languages()
-        base = {"cpuMs": 10_000, "wallMs": 60_000, "memMb": 256, "procLimit": 8}
-        self.assertEqual(table.LANGUAGES["python"].limits(base), base)
-        self.assertGreaterEqual(table.LANGUAGES["cpp"].limits(base)["memMb"], 512)
+    It used to: `languages.for_name()` turned a dispatch filename into a
+    command, which is how a judge became multi-language. Under the new
+    interface the driver owns that decision, and the pack is language-blind
+    by construction (`契约 §2.1`).
+    """
 
-    def test_an_unknown_suffix_raises(self):
-        """Falling back to Python would run a C++ file through the Python
-        interpreter and report syntax errors about the wrong language."""
-        table = judge_loader.languages()
-        with self.assertRaises(KeyError):
-            table.for_name("player_a.rs")
+    def test_no_pack_reads_the_dispatch_filename(self):
+        for pack in PACKS:
+            path = os.path.join(judge_loader.pack_dir(pack), "judge.py")
+            with open(path, encoding="utf-8") as f:
+                source = f.read()
+            self.assertNotIn(
+                "glob", source,
+                f"{pack} still globs for player_<side>.*; the driver hands "
+                f"the source over directly")
+            self.assertNotIn("_load_player", source, pack)
 
 
 if __name__ == "__main__":
