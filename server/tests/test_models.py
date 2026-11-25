@@ -64,11 +64,13 @@ class ModelCase(unittest.TestCase):
 
     def submit(self, user_id=1, *, model=None, code="code", track="main",
                collected=None):
-        """Submit, and delete any collected files as the route would.
+        """Submit through the same two steps the route performs.
 
-        `collected` is accepted so a test can inspect what *would* be deleted
-        before the caller decides; the default collects into a list this
-        helper drains, which is the production order (delete after commit).
+        `versus.api.put_submission` records the row and reports the hash;
+        writing the blob is the composition point's job (it owns the
+        directory). This helper does both, then deletes collected files after
+        the transaction -- which is the production order (delete after
+        commit), not before.
         """
         own = collected is None
         collected = [] if own else collected
@@ -77,8 +79,11 @@ class ModelCase(unittest.TestCase):
                 cur, user_id=user_id, problem_id="p", track=track, code=code,
                 language="python", now=NOW, max_bytes=256 * 1024,
                 model=model, collected=collected)
+            if model is not None:
+                store.write_model_file(
+                    self.models, digest=result["modelHash"], content=model)
         if own:
-            versus_api.collect_model_files(collected)
+            versus_api.collect_model_files(self.models, collected)
         return result
 
     def model_row(self, submission_id):
@@ -362,7 +367,7 @@ class TestCollection(ModelCase):
                         "deletion must not happen inside the transaction")
         self.assertEqual([name for name, _size in collected], [digest],
                          "the collected blob must be reported to the caller")
-        versus_api.collect_model_files(collected)
+        versus_api.collect_model_files(self.models, collected)
         self.assertFalse(os.path.isfile(path))
 
     def test_reuploading_collected_content_revives_it(self):
@@ -372,7 +377,7 @@ class TestCollection(ModelCase):
         model_id = self.model_row(first["id"])[0]
         collected: list = []
         self.submit(model=b"WEIGHTS-2", code="changed", collected=collected)
-        versus_api.collect_model_files(collected)
+        versus_api.collect_model_files(self.models, collected)
         self.assertFalse(self.model_row(first["id"])[2])
 
         revived = self.submit(model=b"WEIGHTS-1", code="again")
@@ -385,7 +390,7 @@ class TestCollection(ModelCase):
         path = os.path.join(self.models, f"{digest}.bin")
         collected: list = []
         self.submit(model=b"WEIGHTS-2", code="changed", collected=collected)
-        versus_api.collect_model_files(collected)
+        versus_api.collect_model_files(self.models, collected)
         self.assertFalse(os.path.isfile(path))
 
         self.submit(model=b"WEIGHTS-1", code="again")
@@ -399,7 +404,7 @@ class TestCollection(ModelCase):
         self.submit(model=b"WEIGHTS-1")
         collected: list = []
         self.submit(model=b"WEIGHTS-2", code="changed", collected=collected)
-        versus_api.collect_model_files(collected)
+        versus_api.collect_model_files(self.models, collected)
         result = self.submit(model=b"WEIGHTS-1", code="again")
         self.assertEqual(result["modelBytes"], len(b"WEIGHTS-1"))
         self.assertEqual(

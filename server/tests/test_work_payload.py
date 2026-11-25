@@ -105,11 +105,21 @@ class WorkCase(unittest.TestCase):
 
     def submit(self, user_id, *, code="print(1)\n", language="python",
                model=None, track="main"):
+        """Submit, and write the blob the route would write.
+
+        `put_submission` reports the hash; writing the file belongs to the
+        composition point, which owns the directory. Without this the
+        `modelRef` path would exist in the payload but point at nothing.
+        """
         with db.transaction(self.conn) as cur:
-            return versus_api.put_submission(
+            result = versus_api.put_submission(
                 cur, user_id=user_id, problem_id="gomoku", track=track,
                 code=code, language=language, now=NOW, max_bytes=256 * 1024,
                 model=model)
+            if model:
+                store.write_model_file(
+                    self.models, digest=result["modelHash"], content=model)
+        return result
 
     def start_game(self, *, files=None, players=2):
         """A record with the versus files a real game would have."""

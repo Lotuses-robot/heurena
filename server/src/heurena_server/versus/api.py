@@ -183,13 +183,14 @@ def put_submission(
         cur, user_id=user_id, problem_id=problem_id, track=track, code=code,
         language=language, now=now, model=model,
     )
-    # The bytes go to disk under their hash; `modelRef` is a path, so the
-    # driver reads the same file. `models` is content-addressed, so this is
-    # idempotent and two players with the same model share one file.
+    # **The bytes are written by the caller**, not here. `versus` does not
+    # know where model blobs live -- that directory is a deployment setting
+    # `dispatch` owns, and `versus` may not import `dispatch.api`
+    # (docs/server-模块划分.md §五). The hash comes back so the composition
+    # point can write the file and delete any blob collected below.
+    model_hash = None
     if model is not None:
-        stored = store.model_of(cur, submission_id)
-        store.write_model_file(
-            dispatch_models_dir(), digest=stored["hash"], content=model)
+        model_hash = store.model_of(cur, submission_id)["hash"]
     # After the new row is in and the old one is deactivated: anything with no
     # active submission and no in-flight record can lose its bytes. Same
     # transaction, so a crash cannot leave the quota charged and the content
@@ -198,12 +199,12 @@ def put_submission(
     # **The file deletion waits until the transaction commits.** Doing it here
     # would unlink a blob the rollback then restores to `models` -- the row
     # would say the model is present while the file the driver reads is gone.
-    # The caller passes a list it empties after `commit`.
+    # The caller passes a list it drains after `commit`.
     freed = store.collect_models(cur)
     if collected is not None:
         collected.extend(freed)
     elif freed:
-        _collect_after_commit(cur, freed)
+        _collect_after_commit(freed)
 
     return {
         "id": submission_id,
@@ -221,25 +222,17 @@ def put_submission(
         # "uploaded" from "reused" -- a reused model costs nothing, so a client
         # showing only the total cannot explain why it did not move.
         "modelBytes": len(model) if model is not None else 0,
+        # The hash of what was just uploaded, or None. The caller writes the
+        # blob under this name; without it the caller would have to search the
+        # `models` table for the row it just created.
+        "modelHash": model_hash,
         "quotaUsedBytes": store.upload_quota_used(
             cur, user_id=user_id, problem_id=problem_id),
         "quotaTotalBytes": store.UPLOAD_QUOTA_BYTES,
     }
 
 
-def dispatch_models_dir() -> str:
-    """Where model blobs live: the same setting `/work` builds `modelRef` from.
-
-    Read from `dispatch.api` rather than configured separately, because the
-    two must agree -- a file written to one directory and a path built from
-    another is a model that silently never arrives.
-    """
-    from heurena_server.dispatch import api as dispatch_api
-
-    return dispatch_api.models_dir()
-
-
-def collect_model_files(freed: list[tuple[str, int]]) -> None:
+def collect_model_files(directory: str, freed: list[tuple[str, int]]) -> None:
     """Delete the on-disk blobs `collect_models` just cleared.
 
     Runs **after** the transaction committed. A failure is logged and
@@ -248,13 +241,13 @@ def collect_model_files(freed: list[tuple[str, int]]) -> None:
     no content and the file name is derived from the hash. Failing the
     submission instead would punish the player for a `unlink` error.
 
-    Called from the route (`api/app.py`), which is where "the transaction
-    committed" is known; `versus/api.py` cannot see a commit.
+    `directory` is passed in rather than read from configuration: `versus` may
+    not import `dispatch.api` (module split §五), and the caller that writes the
+    blob is the same one that knows where it went.
     """
     import logging
     import os
 
-    directory = dispatch_models_dir()
     for digest, _size in freed:
         path = os.path.join(directory, f"{digest}.bin")
         try:
@@ -266,22 +259,21 @@ def collect_model_files(freed: list[tuple[str, int]]) -> None:
                 "could not delete collected model %s: %s", path, exc)
 
 
-def _collect_after_commit(cur, freed: list[tuple[str, int]]) -> None:
-    """Fallback for callers that did not pass a `collected` list.
+def _collect_after_commit(freed: list[tuple[str, int]]) -> None:
+    """A caller that did not pass `collected` cannot delete after a commit.
 
-    A direct caller in a test (or a future endpoint) has no route to run the
-    deletion after the commit, so it is deleted immediately. **The production
-    path never comes here**: `api/app.py` passes `collected` and deletes after
-    `commit`, where a rollback cannot leave the row restored and the file
-    already gone.
+    The production path never comes here: `api/app.py` passes `collected` and
+    deletes after the transaction. A direct caller (a test, or a future
+    endpoint) has no commit boundary to hook, so it deletes immediately and
+    says so in the log -- a rollback from here would restore a row whose file
+    is already gone.
     """
     import logging
 
     logging.getLogger(__name__).warning(
-        "collecting %d model file(s) inside the transaction: no caller passed "
-        "`collected`, so a rollback could restore a row whose file is gone",
-        len(freed))
-    collect_model_files(freed)
+        "collecting %d model file(s) with no `collected` list: the caller has "
+        "no commit boundary, so a rollback could restore a row whose file is "
+        "gone", len(freed))
 
 
 # ── matchmaking ──────────────────────────────────────────────────────────────

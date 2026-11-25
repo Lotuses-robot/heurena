@@ -454,6 +454,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         # The blobs freed by collection are unlinked **after** `query` returns,
         # which means after the transaction committed. Deleting them inside
         # would unlink a file the rollback then restores as a row.
+        #
+        # The model blob itself is written here too: the directory is a
+        # deployment setting this module owns, and `versus` may not import
+        # `dispatch.api` for it (docs/server-模块划分.md §五).
         collected: list = []
 
         def work(cur):
@@ -469,6 +473,17 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 model=model,
                 collected=collected,
             )
+            if result["modelHash"] is not None:
+                # Content-addressed, so two players with the same model share
+                # one file and a revive rewrites the one that was collected.
+                #
+                # Keyed on the **hash**, not on `model is not None`: an empty
+                # upload is normalised to "no model" inside `put_submission`,
+                # so a 0-byte file has no hash and must not become
+                # `None.bin` on disk.
+                versus_store.write_model_file(
+                    dispatch_api.models_dir(),
+                    digest=result["modelHash"], content=model)
             nudge(cur, now)
             return result
 
@@ -476,7 +491,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             return await query(request, work)
         finally:
             if collected:
-                versus_api.collect_model_files(collected)
+                versus_api.collect_model_files(
+                    dispatch_api.models_dir(), collected)
 
     async def _multipart_submission(request: Request):
         """Read the three parts of a submission form.
