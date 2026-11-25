@@ -116,24 +116,38 @@ reverse 的三行迁移后仍应是 `b_win / reversed:five` / `b_win / reversed:
 
 ### 实测的确定性
 
-新实现连跑 **20 次，20 次都是 `crashed`**：
+**新实现连跑 20 次，20 次都是 `crashed`。**
 
-```bash
-# server/tools/dev/race_player_crashes.sh
-run 1:  REGRESSION player-crashes  0.2s  a_violation / crashed
+**旧实现连跑 10 次，8 次 `unresponsive`、2 次 `crashed`。**
+
+```
+old run 1:   ok  player-crashes  0.3s  a_violation / unresponsive
+old run 2:   ok  player-crashes  0.3s  a_violation / unresponsive
 ...
-run 20: REGRESSION player-crashes  0.2s  a_violation / crashed
+old run 8:   ok  player-crashes  0.2s  a_violation / crashed      ← 抽到了另一侧
+old run 9:   ok  player-crashes  0.3s  a_violation / crashed      ←
+old run 10:  ok  player-crashes  0.3s  a_violation / unresponsive
 ```
 
-不是「这次跑到另一侧了」，是**新实现稳定地给出表里那个值**。
+**这张表本身就是结论。** 旧实现在**同一份代码、同一个 session 里**给出两个不同的
+reason——所以「基线值」不是一个确定的行为，是**一次抽样**。
+
+更关键的是：**旧实现偶尔也给出 `crashed`**。所以 `crashed` 不是「新实现的行为」，
+是**这个竞态里正确的那一侧**，只是旧实现经常抢不到（`kill()` 先到）。
+
+> **一个方法论上的教训。** 我第一次跑这个对照实验是无效的：拿旧引擎去跑
+> **已经迁移过的题包**（`box.spawn("a")`，旧驱动拒绝），20 次全是 90 秒超时，
+> 一次 verdict 都没有。要不是回头看了输出，我会拿 20 个零当证据。
+> **旧引擎必须配迁移前的题包**（`git archive 8d20728`）。
 
 ### 所以
 
 **判据表改成：这两行应复现 `a_violation / crashed`。**
 
-理由不是「新代码就这样」，是**旧值来自一个竞态，而新值正是 `DEATHS` 表写的答案**。
-两者判负方向完全一致（都是 `a_violation`），只有 reason 的措辞变了——
-而题面只说「程序崩溃或异常退出」（`statement.md:96`），两种措辞都在这个描述内。
+理由不是「新代码就这样」，是**旧值来自一个自己都不稳定的竞态，而新值正是
+`DEATHS` 表写的、且是旧实现有时也会给出的那一侧**。两者判负方向完全一致
+（都是 `a_violation`），只有 reason 的措辞变了——而题面只说「程序崩溃或异常退出」
+（`statement.md:96`），两种措辞都在这个描述内。
 
-**改基线不等于降低标准。** 如果新实现给出的是 `unresponsive`，那才是回归——
-说明它又掉回兜底了。
+**改基线不等于降低标准。** 如果**新**实现给出的是 `unresponsive`，那才是回归——
+说明它又掉回兜底了，而且是不稳定的。
