@@ -299,7 +299,8 @@ function RatingChart({ series, id }: { series: Series; id: string }) {
 
     // Every submission gets its band, however many there are. Hiding them
     // past some count made "I submitted twenty times" look like ten.
-    const showBands = series.segments.length > 1;
+    // One segment has nothing to divide, so the lines would only add noise.
+    const showSeparators = series.segments.length > 1;
 
     return (
         <div className="chart">
@@ -339,22 +340,31 @@ function RatingChart({ series, id }: { series: Series; id: string }) {
                 onFocus={() => setHovered(prev => prev ?? series.points.length - 1)}
                 onBlur={() => setHovered(null)}
             >
-                {/* Every segment gets a band, however many there are. A
-                    boundary is null when that segment's submit has no games
-                    before it, so it falls back to the plot edge. */}
-                {showBands && series.segments.map((seg, i) => {
-                    const left = i === 0 ? M.left : (boundaries[i - 1] ?? M.left);
-                    const right = i === series.segments.length - 1
-                        ? W - M.right : (boundaries[i] ?? W - M.right);
+
+                {/* One band per segment, alternating two shades so a code
+                    change is visible at a glance.
+
+                    Each band is bounded by **its own** first and last game,
+                    not by the segment boundaries: a segment with no games has
+                    no first game, and deriving its edges from the boundary
+                    list made it fall back to the plot edges -- where it and
+                    its neighbour each spanned the whole chart and overlapped,
+                    washing the plot out. A zero-game segment draws nothing. */}
+                {showSeparators && series.segments.map((seg, i) => {
+                    if (seg.games === 0) return null;
+                    // Half a game either side, so consecutive segments meet
+                    // exactly and a real gap stays empty.
+                    const left = Math.max(M.left, xFor(seg.firstGame - 0.5));
+                    const right = Math.min(W - M.right, xFor(seg.lastGame + 0.5));
                     if (right <= left) return null;
                     return (
                         <rect
                             key={`band-${seg.index}`}
                             x={left}
                             y={M.top}
-                            width={Math.max(0, right - left)}
+                            width={right - left}
                             height={INNER_H}
-                            className={i % 2 === 0 ? 'chart-band' : 'chart-band chart-band--alt'}
+                            className={i % 2 === 0 ? 'chart-band' : 'chart-band--alt'}
                         />
                     );
                 })}
@@ -381,7 +391,7 @@ function RatingChart({ series, id }: { series: Series; id: string }) {
                 {/* 段的竖线分隔 + 横轴上的段刻度 */}
                 {boundaries.map((x, i) => x === null ? null : (
                     <g key={`sep-${i}`}>
-                        {showBands && (
+                        {showSeparators && (
                             <line
                                 x1={x} x2={x} y1={M.top} y2={M.top + INNER_H}
                                 className="chart-separator"
@@ -603,14 +613,14 @@ export default function History() {
                 </h2>
                 {series && (
                     <p className="muted">
-                        {series.segments.length} 段代码，{series.games} 局
+                        {series.segments.length} submissions, {series.games} games
                     </p>
                 )}
             </div>
             <hr />
 
-            <div className="container history-panel">
-                {current?.loading && <p className="muted">正在读取对局历史…</p>}
+            <div className="container">
+                {current?.loading && <p className="muted">Loading…</p>}
                 {user && current?.error && <p className="error-text">{current.error}</p>}
 
                 {series && (

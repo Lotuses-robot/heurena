@@ -142,7 +142,10 @@ button.tag {
    ───────────────────────────────────────────────────────────────────────── */
 
 .chart {
-    margin: var(--pico-spacing) 0;
+    /* No bottom margin: the table sits right under the legend and the two
+       read as one block. The previous `var(--pico-spacing)` on both sides
+       left a gap that looked like missing content on a phone. */
+    margin: var(--pico-spacing) 0 0;
 }
 
 .chart-svg {
@@ -161,6 +164,7 @@ button.tag {
 
 /* 段底色：交替两档，让人一眼看出「换代码前后」。
    不用颜色区分——颜色在这里只表示「这里换了一段」，没有别的含义。 */
+/* 网格：实线细线，比数据弱一档。虚线会被读成「阈值」或「预测」。 */
 .chart-band {
     fill: color-mix(in srgb, var(--pico-color) 3%, transparent);
 }
@@ -169,7 +173,6 @@ button.tag {
     fill: color-mix(in srgb, var(--pico-color) 7%, transparent);
 }
 
-/* 网格：实线细线，比数据弱一档。虚线会被读成「阈值」或「预测」。 */
 .chart-grid {
     stroke: var(--pico-muted-border-color);
     stroke-width: 1;
@@ -311,10 +314,6 @@ button.tag {
 .segment-table th,
 .segment-table td {
     padding: .35rem .6rem;
-}
-
-.history-panel {
-    padding-top: var(--pico-spacing);
 }
 
 .history-controls {
