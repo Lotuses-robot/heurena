@@ -100,8 +100,17 @@ def main():
               rows and rows[0][0] is not None, str(rows))
 
         _, ladder, _, _ = client.ladder("gomoku", people["cheat"])
-        check("nobody is on the ladder after a voided game",
-              ladder["items"] == [], str(ladder["items"]))
+        # L64 changed the threshold: submitting puts you on the ladder with
+        # 1500 and an empty record. What a voided game must not do is give
+        # anyone a *result* -- no games played, no wins.
+        #
+        # The old assertion here was `ladder["items"] == []`, which was true
+        # before L64 and is now wrong for the opposite reason: the whole point
+        # of the change is that "submitted but never played" is on the ladder
+        # and visible.
+        check("the voided game left nobody with a record",
+              all(row["gamesPlayed"] == 0 and row["wins"] == 0
+                  for row in ladder["items"]), str(ladder["items"]))
 
         rows = fixtures.sql(
             db_path,
@@ -217,20 +226,29 @@ def main():
         print("D4. the voided game still appears in the history")
         status, history, _, _ = client.games(people["fair"], "gomoku")
         check("200", status == 200, str(history))
+        # The feed is **neutral** (L54/L59): `result` is the platform's
+        # verdict, identical for both readers, not a relative win/loss.
+        #
+        # This used to assert `void_opponent` / `void_self` -- two values that
+        # existed when the feed rendered one player's point of view. Those
+        # words are gone from the server entirely; a probe still looking for
+        # them fails against a correct server.
         results = [row["result"] for row in history["items"]]
-        check("seen from the fair player as void_opponent",
-              "void_opponent" in results, str(results))
-        # Only the voided rows: the effective ones legitimately carry a delta,
-        # and this probe settles a few as draws to free the gate.
+        check("the violation appears in the feed",
+              "a_violation" in results or "b_violation" in results, str(results))
+        # Only the voided rows: the effective ones legitimately carry a
+        # rating change, and this probe settles a few as draws to free the gate.
         voided = [row for row in history["items"]
-                  if row["result"].startswith("void_")]
+                  if row["result"] in ("a_violation", "b_violation")]
         check("the voided games carry no rating change",
-              voided and all(row["delta"] is None for row in voided), str(voided))
+              voided and all(row["ratingABefore"] is None for row in voided),
+              str(voided))
 
         status, cheat_history, _, _ = client.games(people["cheat"], "gomoku")
-        results = [row["result"] for row in cheat_history["items"]]
-        check("seen from the violator as void_self",
-              "void_self" in results, str(results))
+        cheat_results = [row["result"] for row in cheat_history["items"]]
+        check("the violator sees the same verdict",
+              "a_violation" in cheat_results or "b_violation" in cheat_results,
+              str(cheat_results))
 
     finally:
         fixtures.stop(server)

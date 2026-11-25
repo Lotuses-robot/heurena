@@ -82,7 +82,7 @@ def main() -> int:
     expect("and does not say why",
            payload["error"]["code"], "invalid_credentials")
 
-    status, _, _ = call("GET", "/api/problem/gomoku/games")
+    status, _, _ = call("GET", "/api/problem/gomoku/tracks/main/games")
     expect("games without a cookie is 401", status, 401)
 
     print("edge: content type")
@@ -159,8 +159,8 @@ def main() -> int:
     print("edge: problems that do not exist")
     for path in (
         "/api/problem/nope",
-        "/api/problem/nope/ladder",
-        "/api/problem/nope/games",
+        "/api/problem/nope/tracks/main/ladder",
+        "/api/problem/nope/tracks/main/games",
     ):
         status, payload, _ = call("GET", path, cookie=cookie)
         expect(f"{path} is 404", status, 404)
@@ -190,11 +190,11 @@ def main() -> int:
 
     print("edge: pagination")
     status, payload, _ = call(
-        "GET", "/api/problem/gomoku/games?page=0", cookie=cookie
+        "GET", "/api/problem/gomoku/tracks/main/games?page=0", cookie=cookie
     )
     expect("page 0 is 400", status, 400)
     status, payload, _ = call(
-        "GET", "/api/problem/gomoku/games?limit=1000", cookie=cookie
+        "GET", "/api/problem/gomoku/tracks/main/games?limit=1000", cookie=cookie
     )
     expect("an absurd limit is 400", status, 400)
 

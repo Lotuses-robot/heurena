@@ -148,11 +148,13 @@ def main():
     check("a game is recorded", history["total"] >= 1, str(history))
     if history["items"]:
         row = history["items"][0]
-        check("it has a result", row["result"] in
-              ("win", "loss", "draw", "void_self", "void_opponent"),
+        # Neutral verdicts (L54/L59). The old relative words -- win/loss from
+        # one reader's side, `void_self`, `void_opponent` -- are gone.
+        check("it has a verdict", row["result"] in
+              ("a_win", "b_win", "draw", "a_violation", "b_violation"),
               str(row))
         check("it moved the rating or was voided",
-              row["delta"] is not None or row["result"].startswith("void"),
+              row["ratingABefore"] is not None or row["result"].endswith("violation"),
               str(row))
 
     print("3. the judge's full record is stored")

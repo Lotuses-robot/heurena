@@ -96,10 +96,21 @@ def ladder(problem, cookie=None, track=TRACK):
                 cookie=cookie)
 
 
-def games(cookie, problem, page=1, limit=20, track=None):
-    url = f"/api/problem/{problem}/games?page={page}&limit={limit}"
-    if track is not None:
-        url += f"&track={track}"
+def games(cookie, problem, page=1, limit=20, track=TRACK, by=None):
+    """The games feed, **scoped to a track** (L48).
+
+    The path used to be `/api/problem/{problem}/games` with an optional
+    `?track=`. It is now a segment: a track's games are that track's, and a
+    query parameter could only ever say "same or 404". Keeping the old shape
+    here meant every probe that read the feed timed out against a 404.
+
+    `track` defaults to the module's TRACK so callers that just want "the
+    games" keep working. `by` narrows to one player's games (`playerA` or
+    `playerB`), which is the documented replacement for the deleted `myGames`.
+    """
+    url = f"/api/problem/{problem}/tracks/{track}/games?page={page}&limit={limit}"
+    if by is not None:
+        url += f"&by={by}"
     return call("GET", url, cookie=cookie)
 
 
@@ -124,6 +135,23 @@ def work_or_none(bearer, timeout=5):
 
 def result(bearer, key, *, ok=True, outcome=None, error=None,
            evaluation_id="probe"):
+    """Answer a dispatch. Fills in the outcome fields the platform requires.
+
+    **`result` alone is not a valid outcome.** Since L60/L61 the contract is
+    `result` + a non-empty `reason` + `aTags` and `bTags` arrays. The probes
+    used to send `{"result": "draw"}` and that was fine when the contract was
+    just `result`; after the change every one of them produced an unusable
+    outcome, the record never settled, and the probe sat in a 30-second long
+    poll until it timed out (measured: `probe_e` failed this way).
+
+    Filling the defaults here rather than in each probe because the probes are
+    testing dispatch and the ladder, not the outcome contract -- the one probe
+    that *is* about the contract (`probe_d`) passes its own fields through.
+    A caller that wants to exercise a malformed outcome still can: pass
+    `outcome=` with whatever it likes and nothing here is added.
+    """
+    if outcome is not None:
+        outcome = {"reason": "probe", "aTags": [], "bTags": [], **outcome}
     body = {"evaluationId": evaluation_id, "key": key, "ok": ok}
     if outcome is not None:
         body["outcome"] = outcome

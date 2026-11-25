@@ -105,15 +105,18 @@ def main():
     check("a game is in the history", history["total"] >= 1, str(history))
     if history["items"]:
         row = history["items"][0]
-        check("the violator sees void_self", row["result"] == "void_self",
-              str(row))
-        check("with no rating change", row["delta"] is None, str(row))
+        # The feed is neutral (L54/L59): the same verdict for both readers.
+        # `void_self` / `void_opponent` were relative-view words and no longer
+        # exist anywhere in the server.
+        check("the game is recorded as a violation",
+              row["result"] in ("a_violation", "b_violation"), str(row))
+        check("with no rating change", row["ratingABefore"] is None, str(row))
 
     _, fair_history, _, _ = client.games(people[fair][0], "gomoku")
     if fair_history["items"]:
         row = fair_history["items"][0]
-        check("the fair player sees void_opponent",
-              row["result"] == "void_opponent", str(row))
+        check("the fair player sees the same verdict",
+              row["result"] in ("a_violation", "b_violation"), str(row))
 
     print("3. the database agrees")
     rows = fixtures.sql(

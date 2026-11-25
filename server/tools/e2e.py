@@ -84,6 +84,20 @@ class Sandbox:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
+    #: Fields the platform requires on every outcome besides `result` (L60 /
+    #: L61): a non-empty `reason`, and both tag arrays.
+    #:
+    #: This fake sandbox used to answer `{"result": "a_win"}` and that was a
+    #: valid outcome when `result` was the whole contract. It is not any more:
+    #: the server settles such an answer as a *failed evaluation*, the match
+    #: counts three failures in a row and aborts, and the e2e failed with
+    #: "ten games recorded, got 3" -- which is the platform behaving correctly
+    #: against a client that is out of date.
+    #:
+    #: A real sandbox does not need to know this; its judge does. The fake one
+    #: stands in for the judge's answer, so it fills the fields in.
+    OUTCOME_DEFAULTS = {"reason": "e2e", "aTags": [], "bTags": []}
+
     def start(self):
         self.thread.start()
 
@@ -115,6 +129,7 @@ class Sandbox:
             return json.loads(response.read())
 
     def _result(self, key, outcome):
+        outcome = {**self.OUTCOME_DEFAULTS, **outcome}
         body = json.dumps(
             {"evaluationId": "x", "key": key, "ok": True, "outcome": outcome}
         ).encode()
@@ -173,7 +188,11 @@ def main() -> int:
     check("one problem listed", len(problems["items"]) == 1)
     _, problem = admin.call("GET", "/api/problem/gomoku", expect=200)
     check("statement present", "五子棋" in problem["statement"])
-    check("not logged in sees no submissions", problem["myTracks"] is None)
+    # L48 moved "my data" off the problem page (接口契约 §二): each track's
+    # submission and match have their own endpoints now. The page carries the
+    # problem and nothing about the caller.
+    check("the problem page carries no per-user data",
+          "myTracks" not in problem and "myGames" not in problem, str(problem.keys()))
 
     print("4. submit code")
     code_a = open("tests/fixtures/gomoku/template.py", encoding="utf-8").read()
@@ -183,12 +202,13 @@ def main() -> int:
     check("alice has a submission", sub["id"] > 0)
     check("the response carries a size", sub.get("sizeBytes", 0) > 0, str(sub.keys()))
 
-    # The problem page must not ship the source: it is only needed by the
-    # editor, which fetches it from a separate endpoint.
-    _, page = admin.call("GET", "/api/problem/gomoku", expect=200)
-    mine = page["myTracks"]["main"]["submission"]
-    check("the problem page does not leak code",
-          "code" not in (mine or {}), str(mine))
+    # The submission endpoint must not ship the source: it is only needed by
+    # the editor, which fetches it from `/submission/{id}` for its own author.
+    # The response is flat -- id, codeHash, sizeBytes, submittedAt, frozen.
+    _, mine = admin.call(
+        "GET", "/api/problem/gomoku/tracks/main/mysubmission", expect=200)
+    check("the submission endpoint does not leak code",
+          "code" not in mine, str(mine))
     check("but does show that I submitted", mine["id"] == sub["id"])
     _, sub_b = bob_client.call(
         "PUT", "/api/problem/gomoku/tracks/main/mysubmission", {"code": code_a}, expect=200
@@ -227,16 +247,21 @@ def main() -> int:
     check("the match finished", view["match"] is None)
 
     print("8. results are visible")
-    _, games = admin.call("GET", "/api/problem/gomoku/games", expect=200)
+    _, games = admin.call("GET", "/api/problem/gomoku/tracks/main/games", expect=200)
     check("ten games recorded", games["total"] == 10, f"got {games['total']}")
+    # The feed is neutral (L54/L59): `result` is the platform verdict, the
+    # same string for both readers. `win` was the old relative spelling.
     results = {g["result"] for g in games["items"]}
-    check("alice won them", "win" in results, str(results))
-    deltas = sum(g["delta"] or 0 for g in games["items"])
+    check("alice won them", "a_win" in results, str(results))
+    deltas = sum((g["ratingAAfter"] or 0) - (g["ratingABefore"] or 0)
+                 for g in games["items"])
     check("rating moved", deltas > 0, f"total delta {deltas}")
 
-    _, bob_games = bob_client.call("GET", "/api/problem/gomoku/games", expect=200)
+    _, bob_games = bob_client.call(
+        "GET", "/api/problem/gomoku/tracks/main/games", expect=200)
     check("bob saw the same ten", bob_games["total"] == 10)
-    bob_delta = sum(g["delta"] or 0 for g in bob_games["items"])
+    bob_delta = sum((g["ratingBAfter"] or 0) - (g["ratingBBefore"] or 0)
+                    for g in bob_games["items"])
     check("zero-sum across both players", deltas + bob_delta == 0,
           f"{deltas} + {bob_delta}")
 
