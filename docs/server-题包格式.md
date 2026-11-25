@@ -1,6 +1,6 @@
 # 题包格式
 
-> 2026-11-19。一道题在磁盘上长什么样、`meta.json` 有哪些字段、Server 启动时怎么加载。
+> 2026-11-19 起草；2026-11-25 补 §5.1 的下发范围、§5.5–5.7 的返回契约、§八–§十（Judge 的约定、本地怎么试、已知坑）。
 >
 > 上游：`docs/决议台账.md` B1–B6、E11 / E11a、`heurena-execution/heurena-sandbox/docs/Judge怎么写.md`。
 
@@ -14,15 +14,18 @@ problems/
     ├── meta.json              ← 必需
     ├── statement.md           ← 必需，题面（文件名由 meta 指定）
     ├── judge.py               ← 必需，Judge 入口（文件名由 meta 指定）
-    ├── template.py            ← 可选，示范框架
-    └── test_interactive.py    ← 可选，交互测试
+    ├── demo.py                ← 可选，示范玩家（同时进 resources）
+    ├── renju.py               ← 可选，Judge 引用的规则模块
+    └── view.js                ← 可选，前端渲染脚本（meta 里声明 view）
 ```
+
+**目录里所有文件（除 `meta.json`）都会下发给判题机**，不只是 `resources` 里列的。**必须是 UTF-8 文本**——二进制文件能过加载，到派发时才 `UnicodeDecodeError`（§十第 7 条）。
 
 **题目 id = 目录名。** `meta.json` 里不写 id。这样不会出现「目录叫 gomoku、meta 里写 chess」的情况，加题只要放目录。
 
 **目录名必须匹配 `^[A-Za-z0-9_-]{1,64}$`。** 不匹配的目录被忽略，记一条警告日志。理由：id 会进 URL 和数据库主键，限制字符集省去一堆转义问题。
 
-**目录里可以有任意多个文件。** 除了 `meta.json` 里明确引用的，其余文件都会被一起打包下发给判题机（见 §四）。
+**目录里可以有任意多个文件。** 除了 `meta.json`，其余文件都会被一起打包下发给判题机（见 §5.1）。
 
 ---
 
@@ -32,20 +35,23 @@ problems/
 
 ```json
 {
-  "title": "五子棋",
+  "title": "五子棋（连珠）",
   "kind": "versus",
   "statement": "statement.md",
   "judge": "judge.py",
-  "startsAt": "2026-11-20T00:00:00Z",
-  "endsAt": "2026-12-20T00:00:00Z",
-  "estimatedDurationMs": 60000,
-  "totalMemoryMb": 512,
-  "resources": ["template.py", "test_interactive.py"],
+  "startsAt": "2026-11-19T00:00:00Z",
+  "endsAt": "2027-06-01T00:00:00Z",
+  "estimatedDurationMs": 40000,
+  "totalMemoryMb": 1152,
+  "languageMemMb": {"cpp": 512, "c": 512},
+  "resources": ["demo.py", "renju.py"],
+  "view": "view.js",
+  "statsTags": ["black_win", "black_lose", "white_win", "white_lose"],
   "tracks": [
     { "id": "ai",    "name": "AI 赛道",
-      "rule": "不限制写法。" },
+      "rule": "不限制写法。可以用 AI 辅助，也可以让 AI 从头写。" },
     { "id": "human", "name": "人类赛道",
-      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成。" }
+      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成代码。这是荣誉制：平台不检测代码来源。" }
   ]
 }
 ```
@@ -56,13 +62,14 @@ problems/
 | `kind` | string | ✅ | 题目类型。v1 只有 `"versus"`（对战题）。**这个字段决定平台怎么组织对局数据**——见 §2.4 |
 | `statement` | string | ✅ | 题面文件名（相对题目目录）。**Markdown 原文**，Server 不转换 |
 | `judge` | string | ✅ | Judge 入口文件名。下发时作为 `entry` |
-| `startsAt` | string | ✅ | ISO-8601 UTC。开始时间 |
+| `startsAt` | string | ✅ | ISO-8601 UTC。开始时间。**格式不校验**——只做字符串比较，见 §十第 8 条 |
 | `endsAt` | string | ✅ | ISO-8601 UTC。结束时间。**写入数据库后不修改**（L15） |
 | `estimatedDurationMs` | integer | ✅ | 预估一次评测要多久（E11）。Server 据此算 `killLimits.wallMs = 2 × 这个值`（E9） |
-| `totalMemoryMb` | integer | ✅ | 整个评测的内存上限（E11a）。**原样传给判题机，不乘余量** |
-| `resources` | array of string | ❌ | 资源包文件列表（B3a）。不写就是没有资源 |
-| `statsTags` | array of string | ❌ | 本题 judge 可能打出的标签词汇（L61）。统计接口用它做零填充，让每个声明的标签都出现在响应里。不写就不填充 |
-| `view` | string | ❌ | 前端渲染脚本（L57）。一个 JavaScript 模块，导出 `render(data, options)`。经 `GET /problems/{id}/view.js` 发出；不写就是这道题没有可视化 |
+| `totalMemoryMb` | integer | ✅ | 整个评测的内存上限（E11a）。**原样传给判题机，不乘余量**。Judge 读不到它——`meta.json` 不下发（§5.1）。**开放编译语言时它必须 ≥ 2 × 每玩家 + 64**：编译语言每玩家 512，两个玩家同时编译共享一个 cgroup，所以两项题包都取 1152 |
+| `languageMemMb` | object | ❌ | 题包接受的每语言每玩家内存上限，如 `{"cpp": 512, "c": 512}`。**只给 `--check-pack` 看**，不下发、不改变运行。不写就用内置缺省值 `{"cpp": 512, "c": 512}`——所以没声明的题包照样会被查出预算不够。这个字段存在的原因：语言层的调整在另一个仓库（`heurena-sandbox/languages.py`），Server 不能 import 它（§5.2） |
+| `resources` | array of string | ❌ | **只影响 `GET /resources` 列出什么**。不决定 Judge 收到什么——目录里除 `meta.json` 外全下发（§5.1） |
+| `statsTags` | array of string | ❌ | 本题 judge 可能打出的标签词汇（L61）。统计接口用它做零填充，让每个声明的标签都出现在响应里。不写就不填充。**没声明的标签仍然会出现**，只是第一次发生之前不在响应里 |
+| `view` | string | ❌ | 前端渲染脚本（L57）。一个 JavaScript 模块，导出 `render(data, options)`。经 `GET /api/problem/{id}/view.js` 发出；不写就是这道题没有可视化 |
 | `tracks` | array of object | ❌ | 赛道列表（L48）。不写就是一条 `{"id":"main","name":"默认"}` |
 
 **`tracks` 每项的字段**：
@@ -260,9 +267,13 @@ problem chess: in database but not on disk; left untouched
 
 **题目目录里的文件全部下发**，不只是 `resources` 里列的那些。理由：Judge 可能需要任何文件（比如内置的棋盘逻辑），让作者维护一份「要下发的清单」是多余的负担。64 MB 的上限（S49）远远够。
 
-**`meta.json` 本身不下发**——判题机不需要知道题目的元数据。
+**`meta.json` 不下发。** 判题机不需要知道题目的元数据。
 
-**`statement` 文件也不下发**——Judge 不需要看题面。但它是目录里的一部分，所以实际上会被上面的规则带下去。要排除它吗？
+**后果：Judge 在判题机里读不到自己的预算。** `estimatedDurationMs` 和 `totalMemoryMb` 只在 `meta.json` 里，而它不在 Judge 的目录里。所以「平台给了我多少时间/内存，我打算怎么花」这笔账，Judge 只能把数字写死在代码里——五子棋的 `LIMITS`（每方 10 秒 CPU、256 MB）就是这么来的，它和 `meta.json` 的 `totalMemoryMb: 1024` 是**两个手写的数字，没有任何机制保证它们对得上**。
+
+五子棋的 Judge 里有 `total_memory_mb()` / `evaluation_wall_ms()` 两个函数专门读 `meta.json`。**它们只在单测里能用**——测试把模块的 `__file__` 指向真实题包目录，所以读得到；真到判题机上跑，`open("meta.json")` 直接 `FileNotFoundError`。**不要在生产路径上调它们。**
+
+**`statement` 会下发。** 它不需要，但它是目录里的普通文件，而上面的规则是「除 `meta.json` 外全下发」。要排除它吗？
 
 **不排除。** 多一个几十 KB 的 Markdown 文件不会有什么影响，而「排除规则」本身是一个容易写错的东西。简单优先。
 
@@ -338,6 +349,72 @@ L38 规定 Judge 的返回是一个对象，必须含 `result`，值只能是：
 
 回归测试在 `tests/test_gomoku_judge.py`，它不启动 sandbox——Judge 的 `play()` 是纯函数，用假 handle 就能驱动，所以这类方向错误可以在一秒内测出来。
 
+### 5.5 返回里必须有什么（**最容易漏的一节**）
+
+L38 只说了 `result`。平台实际要求**四样**，`result` 只是其中一个：
+
+| 字段 | 类型 | 缺了会怎样 |
+|---|---|---|
+| `result` | 五个值之一 | 拒绝 |
+| `reason` | **非空字符串** | **拒绝**（L60：理由要能跨题统计） |
+| `aTags` | 字符串数组（可空） | **拒绝**（L61/L64：按提交累计标签） |
+| `bTags` | 字符串数组（可空） | **拒绝** |
+
+`reason` 和 `aTags`/`bTags` 都是 **v1 后期加进契约的**，早期写的 Judge 没有它们。**「服务器返回 500」是缺字段的唯一症状**，而且不会告诉你缺的是哪个——见下面 §5.6。
+
+`reason` 是题包自己的词汇（`five_in_a_row`、`reversed:foul`），平台只数不解释。它必须是**非空字符串**，空串能过类型检查。
+
+`aTags` / `bTags` 各描述**自己那一侧**。平台把它们记到那一侧的提交上（L64），所以方向写反和 `result` 写反一样糟。可以给空数组，但数组本身必须在。
+
+### 5.6 缺字段不会报「缺字段」，它会挂住整局
+
+这是本节存在的理由。Judge 少给一个 `reason`，发生的事是：
+
+1. `/api/sandbox/result` 里 `parse_outcome` 抛 `OutcomeError`
+2. `OutcomeError` 是 `ValueError` 的子类，而 **app 只注册了 `ApiError` 一个异常处理器**
+3. 于是 FastAPI 回 500，**整个事务回滚** —— `records.finish()` 刚写的 `state='finished'` 也一起没了
+4. 记录**还是 `dispatched`，key 还有效**
+5. Sandbox 看到 500，按「值得重试」处理，重发 5 次（1/2/4/8/16 秒），全 500
+6. Sandbox 放弃，**这条记录没人再管**
+7. 等到 `deadline_at`（评测墙钟 + 30 秒宽限，gomoku 是 110 秒）到期，调度器把它 `reclaim` 回 `created`，**同一个 Judge 再来一次**
+8. 回到第 1 步。`_failure_streak` 数的是 `outcome IS NULL`，而这条记录**根本没 finish**，所以连「连续失败 3 次就掀桌」都触发不了
+
+实测（2026-11-25，`TestClient` + 内存库）：缺 `reason` 或缺 `aTags` 都回 500，记录停在 `state='dispatched'`、`verdict IS NULL`。
+
+**所以出题时最容易踩的坑不是判错，是让整个 match 卡住不动，而且日志里只有 HTTP 500。**
+
+`tests/fixtures/gomoku/judge.py`（e2e 和 probes 用的那个）**就没有 `aTags`**。真判题机跑它，第 7 步会一直循环。
+
+### 5.7 `outcome.data`：题包给前端的部分
+
+平台只读 `result` 去结算，`data` 原样存下来、原样转发（L57）。**平台不检查 `data` 里有什么，也不保证它符合任何形状。**
+
+题包用 `meta.json` 的 `view` 声明一个渲染脚本，前端 `GET /api/problem/{id}/view.js` 拿到它、动态 import、调用 `render(data, options)`。渲染脚本读哪些字段，就是题包和它的 Judge 之间的私下约定——平台不知道。
+
+所以：
+
+- **`data` 里的字段名和 `view.js` 里读的必须一致。** 这里没有类型检查，字段名拼错的表现是「图上是空的」，不报错。
+- **`data` 必须是一个对象。** 不是对象的 `data` 会被 `game_detail` 静默丢掉，前端拿到一局没有可视化的对局。
+- **两处 `data` 要一起看**：`versus_records.outcome` 里的是全文，接口返回的是 `outcome.data`。`seed`、`players`、`stderrTail` 永远不出库（api.md §四）。
+
+五子棋的 `view.js` 读这些字段：`board`、`moves`、`black`、`timing`、`endReason`、`foul`、`violator`、`deathStatus`、`detail`。**其中 `foul` 现在的写法读不到**——reverse 包把形状放进了 `extra["foul"]`（顶层），而 `view.js` 读的是 `data.foul`，顶层那个不会进 `data`。这类不一致不会报错，只会少一行显示。
+
+### 5.8 一张出题自检表
+
+写完一个 Judge，逐条对：
+
+| 检查 | 怎么验 |
+|---|---|
+| `main()` 是裸调，没有 `__main__` 守卫 | `judge_loader.load_judge()` 能载入（§8.1） |
+| 每条 `finish` 的 outcome 都有 `result` / `reason` / `aTags` / `bTags` | 所有返回点都走同一个 `outcome()` 构造函数，别手拼 dict |
+| `*_violation` 指的人是对的 | 拿一个会违规的玩家跑 `play()`，检查谁被点名（§5.4） |
+| `data` 里的字段名和 `view.js` 读的一致 | 两边对一遍字段清单（§5.7） |
+| 每方 `wallMs + 上报开销 < 2 × estimatedDurationMs` | `tests/test_renju_limits.py` 的两个断言，套到自己的包上 |
+| 每方 `memMb × 2 + Judge 余量 < totalMemoryMb` | 同上 |
+| 每种编译语言的每玩家 `× 2 + 64 ≤ totalMemoryMb` | `--check-pack` 按 `languageMemMb`（缺省 `{"cpp": 512, "c": 512}`）各算一次 |
+| `statsTags` 覆盖 Judge 会打出的所有标签 | `_tags()` 的取值集合和 `meta.json` 对一遍 |
+| 题面对玩家说的话，Judge 真的做到了 | 特别是「可以 import xxx」这种（§8.2） |
+
 ---
 
 ## 六、一局的完整数据流
@@ -367,25 +444,28 @@ versus_records 表（双方提交 id、match_id）
 
 ## 七、一份完整的例子
 
-`problems/gomoku/meta.json`：
+`problems/gomoku/meta.json`（**照抄现在的真实文件**）：
 
 ```json
 {
-  "title": "五子棋",
+  "title": "五子棋（连珠）",
   "kind": "versus",
   "statement": "statement.md",
   "judge": "judge.py",
-  "startsAt": "2026-11-20T00:00:00Z",
-  "endsAt": "2026-12-20T00:00:00Z",
-  "estimatedDurationMs": 60000,
-  "totalMemoryMb": 512,
-  "resources": ["template.py", "test_interactive.py"],
+  "startsAt": "2026-11-19T00:00:00Z",
+  "endsAt": "2027-06-01T00:00:00Z",
+  "estimatedDurationMs": 40000,
+  "totalMemoryMb": 1152,
+  "languageMemMb": {"cpp": 512, "c": 512},
+  "resources": ["demo.py", "demo.cpp", "renju.py"],
   "tracks": [
     { "id": "ai",    "name": "AI 赛道",
-      "rule": "不限制写法。" },
+      "rule": "不限制写法。可以用 AI 辅助，也可以让 AI 从头写。" },
     { "id": "human", "name": "人类赛道",
-      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成。" }
-  ]
+      "rule": "只允许人类亲手编写代码。可以和 AI 讨论，但不能让 AI 生成代码。这是荣誉制：平台不检测代码来源。" }
+  ],
+  "view": "view.js",
+  "statsTags": ["black_win", "black_lose", "white_win", "white_lose"]
 }
 ```
 
@@ -393,25 +473,42 @@ versus_records 表（双方提交 id、match_id）
 
 ```
 meta.json
-statement.md          ← 题面，Markdown
-judge.py              ← Judge，必须有 shebang（S61）
-template.py           ← 示范框架
-test_interactive.py   ← 交互测试
+statement.md          ← 题面，Markdown，平台不转换
+judge.py              ← Judge 入口，必须有 shebang（S61）
+demo.py               ← 示范玩家，也进 resources
+renju.py              ← 规则实现，Judge 和资源都用到
+view.js               ← 前端渲染脚本，导出 render(data, options)
 ```
+
+**两个包现在长这样**：
+
+| | `gomoku` | `gomoku-reverse` |
+|---|---|---|
+| 棋盘 | 15×15 | 11×11 |
+| 每方 CPU | 10 秒 | 5 秒 |
+| 每方内存（Python） | 256 MB | 128 MB |
+| 每方内存（C / C++） | 512 MB | 512 MB |
+| `estimatedDurationMs` | 40000 | 20000 |
+| `totalMemoryMb` | **1152** | **1152** |
+| `resources` | `demo.py`、`demo.cpp`、`renju.py` | 同左 |
+
+两个包的 `statsTags` 都只声明了四个（`black_win` / `black_lose` / `white_win` / `white_lose`），但 Judge 实际能打出**十个**——`*_draw`、`*_violation`、`*_no_contest` 都不在声明里。
+
+**这不是 bug，但要知道后果**：`stats` 接口会零填充声明的标签，所以那六个只在真发生过之后才出现。客户端如果按声明渲染固定行，平局和违规那几行会**在第一次发生之前不存在**。
 
 启动后数据库里：
 
 ```
 problems 表
 id           = "gomoku"
-title        = "五子棋"
+title        = "五子棋（连珠）"
 kind         = "versus"
 statement_path = "statement.md"
 judge_path   = "judge.py"
-starts_at    = "2026-11-20T00:00:00Z"
-ends_at      = "2026-12-20T00:00:00Z"
-estimated_duration_ms = 60000
-total_memory_mb = 512
+starts_at    = "2026-11-19T00:00:00Z"
+ends_at      = "2027-06-01T00:00:00Z"
+estimated_duration_ms = 40000
+total_memory_mb = 1024
 fingerprint  = "<64 个十六进制字符>"
 loaded_at    = "2026-11-19T10:00:00Z"
 ```
@@ -421,18 +518,128 @@ loaded_at    = "2026-11-19T10:00:00Z"
 ```
 judge.py            ← 题目目录的 judge.py
 statement.md        ← 题目目录的 statement.md（顺带）
-template.py         ← 题目目录的 template.py
-test_interactive.py ← 题目目录的 test_interactive.py
+demo.py             ← 题目目录的 demo.py
+renju.py            ← 题目目录的 renju.py
+view.js             ← 题目目录的 view.js（也给 Judge，虽然它不用）
 player_a.py         ← a 方的代码
 player_b.py         ← b 方的代码
 heurena.json        ← {"seed": "..."}
 ```
 
-`killLimits` = `{ "wallMs": 120000, "memMb": 512 }`
+`meta.json` **不在**里面。
+
+`killLimits` = `{ "wallMs": 80000, "memMb": 1024 }`
 
 ---
 
-## 八、还没定的
+## 八、Judge 里两条不成文但必须遵守的约定
+
+这两条不在 `meta.json` 里，不在协议里，**但写错了就整道题不能用**。它们现在只存在于两个五子棋 Judge 的代码里。
+
+### 8.1 `main()` 必须裸调，不能用 `if __name__ == "__main__":`
+
+```python
+main()          # ✅ 两个包都这么写
+```
+
+```python
+if __name__ == "__main__":
+    main()      # ❌ 单测会坏
+```
+
+**为什么**：Judge 是给沙箱 `exec` 的脚本，不是库。单测要 import 它拿纯函数（`play`、`_refine`、`_tags`），而 import 会跑 `main()` 打真沙箱。`tests/judge_loader.py` 的解法是**把源码末尾的 `main()` 字符串切掉**：
+
+```python
+source = source.rstrip()
+if source.endswith("main()"):
+    source = source[: -len("main()")]
+```
+
+切完之后，用守卫写法的那份源码剩下一个没有函数体的 `if`，`compile()` 直接 `SyntaxError: expected an indented block after 'if' statement`。
+
+结果是：**任何遵守 Python 常规写法的新 Judge 都进不了测试**，而报错信息指向「守卫那一行」，不指向真正的原因。
+
+修复方向（还没做）：`judge_loader` 改成注入一个假的 `__name__`，或者用 AST 找 `main()` 调用并替换成 `pass`。在那之前，出题**只能**写裸 `main()`。
+
+### 8.2 玩家只有 `main.py`，没有别的文件
+
+```python
+box.spawn(name=side, files={"main.py": files[side]}, ...)
+```
+
+派发信封里给 Judge 的文件是 `player_a.py` / `player_b.py`，但 Judge **把内容读出来、以 `main.py` 的名字写进玩家的沙箱**。所以：
+
+- 玩家提交的就是**一个文件**
+- 题目目录里的 `renju.py` 之类**不会**跟着进玩家的目录
+- 而且 spawn 用的是 `python3 -u -I main.py`，`-I` 会**把脚本目录从 `sys.path` 里拿掉**
+
+**后果**：五子棋题面里那句「`renju.py` 是判题器用的规则实现，可以 import 来自检禁手」**做不到**。实测（2026-11-25）：`python -I main.py` 下 `import renju` → `ModuleNotFoundError`；就算把 `renju.py` 一起放进目录也一样，因为 `-I` 连当前目录都不加进 `sys.path`。玩家要自己写一行 `sys.path.insert(0, os.path.dirname(__file__))` 才 import 得到，而题面没教这个。
+
+两个选择：
+
+- **想让玩家 import**：Judge 里 spawn 时把资源文件也塞进 `files`，题面告诉玩家加那行 `sys.path`；或者 spawn 去掉 `-I`
+- **不想让玩家 import**：把题面那句话删掉
+
+现在是「题面说可以，实际做不到」——玩家照做，`ModuleNotFoundError` 在 import 阶段就退出，Judge 报 `forfeit:died` → `_refine` 判成 `a_violation`（`crashed`）→ **提交被冻结、match 被中止**。
+
+---
+
+## 九、本地怎么试
+
+**先跑 `--check-pack`。** 它不需要服务器、不需要数据库、不需要 WSL，一次跑完所有静态检查：
+
+```bash
+PYTHONPATH=src .venv/bin/python -m heurena_server --check-pack problems/*
+```
+
+七项检查：能否加载、Judge 能否 import、墙钟算术、内存算术、outcome 四字段、
+`statsTags` 覆盖、`view.js` 字段。细节见 `docs/出题指南.md` §五。
+
+想真跑一局，有三条路：
+
+| 工具 | 跑什么 | 需要什么 | 覆盖到哪 |
+|---|---|---|---|
+| `python tools/dev/renju_locally.py` | 真 Judge + 真玩家进程，假 Sandbox | 无 | 协议、规则、outcome 形状。约 1 秒 |
+| `tests/judge_loader.py` + `unittest` | Judge 的纯函数 | 无 | 规则、方向、`_refine`。微秒级 |
+| `python tools/probes/probe_renju.py` | 全链路 | WSL + unisolate + 真 Server | 真 cgroup、真墙钟、真清理 |
+
+**`renju_locally.py` 只认识 `problems/gomoku`。** `PACK` 是写死的，没有参数；跑不了 reverse 包，也跑不了新题。想拿它试新题得改源码。
+
+**`--check-pack` 是静态的**：它能发现「玩家墙钟比评测墙钟还长」这种矛盾，发现不了
+「你写了 40 秒、实际一局要 80 秒」。后者只能跑十几局真对局看日志。
+
+---
+
+## 十、出题目前的几个已知坑
+
+按「踩到的概率 × 后果」排。**下面这些都修过了**——写在这里是因为它们是出题时最容易
+再犯的，不是待办清单。
+
+| # | 坑 | 后果 | 现状 |
+|---|---|---|---|
+| 1 | Judge 的 outcome 缺 `reason` / `aTags` / `bTags` | 曾经让 match 永久卡死（§5.6） | **已修**：结算为失败评测，连续 3 次中止 match。`--check-pack` 提前发现 |
+| 2 | Judge 的 `main()` 写了 `__main__` 守卫 | 曾经让单测起不来（§8.1） | **已修**：`judge_loader` 和 `--check-pack` 都改用 AST 替换调用 |
+| 3 | 题面说可以 `import renju`，实际不行 | 玩家照做 → **被判违规冻结**（§8.2） | **已修**：`PLAYER_RESOURCES` 转发文件 + `-E -s` 替代 `-I`（`-E -S` 会连系统 site-packages 也关掉，numpy 导不进来） |
+| 4 | 预算和 `LIMITS` 是两个手写数字（§5.1） | 算错了就是 `wall_killed` / `mem_killed` | **部分**：`--check-pack` 检查两者是否**矛盾**，不检查是否**合理** |
+| 5 | Judge 的每方 `wallMs` 大于评测的 `wallMs` | 玩家卡死时外层先到，结果是 `wall_killed` 而不是「谁输了」 | **已修**：reverse 包从 60 秒改 30 秒；`--check-pack` 检查 |
+| 6 | `endsAt` 写错就得改数据库 | L15 的直接后果 | 有意为之（§3.1） |
+| 7 | 题包里放了二进制文件 | 曾经到派发时才 `UnicodeDecodeError` | **已修**：`load_pack` 在加载时试读每个文件 |
+| 8 | `startsAt` 格式写错 | 加载时通过（只比字符串大小），之后「进行中/未开始」全错 | **未修**：不校验 ISO-8601 |
+
+**第 5 条怎么修的值得看一眼**，因为它暴露的是「检查存在但指错了地方」：
+`tests/test_renju_limits.py` 里有一条测试专门检查这个算术，但它**只测 `gomoku`**。
+把同一个断言套到 `gomoku-reverse` 上当场失败，而没人想到去套。
+
+```
+reverse: 每方 wall 60000 + 上报开销 5000 = 65000ms，而评测总共 40000ms
+```
+
+修法有两层：reverse 包的 `wallMs` 改成 30 秒（仍是 CPU 上限的 6 倍），并且那条断言
+现在**两个包都测**（`test_renju_reverse.py::TestResourceLimits`）。
+
+---
+
+## 十一、还没定的
 
 | # | 问题 | 什么时候需要 |
 |---|---|---|
@@ -440,3 +647,7 @@ heurena.json        ← {"seed": "..."}
 | 2 | 是否需要「题目下线」的显式操作（而不是把目录移走） | 想删题时 |
 | 3 | `problems` 表要不要 `available` 列来标记「磁盘上没了」 | 出现第一次不一致时 |
 | 4 | 资源包要不要按用户区分（比如每人的初始代码不同） | 出现需要时 |
+| 5 | ~~要不要一个 `--check-pack` 命令~~ → **已有**（`core/checkpack.py`，§九） | ✅ |
+| 6 | Judge 的 outcome 契约要不要在**启动时**再验一次（不只是 `--check-pack`） | 有人跳过 `--check-pack` 直接上线时 |
+| 7 | 玩家的多文件提交（现在只有 `main.py`） | 有人写出需要拆文件的解法时 |
+| 8 | `startsAt` / `endsAt` 的格式校验（§十第 8 条） | 出现第一道时间判断错的题时 |

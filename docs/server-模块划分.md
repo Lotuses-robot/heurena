@@ -37,6 +37,7 @@ src/heurena_server/
 │
 ├── core/
 │   ├── db.py             连接、PRAGMA、transaction()、create_schema()
+│   ├── database.py       一条连接 + 一个专用线程，`await database.run(work)`（L66）
 │   ├── schema.sql        users / invites / sessions / problems / sandboxes / refusals
 │   ├── accounts.py       邀请码、scrypt、cookie
 │   ├── packs.py          扫目录、校验 meta.json、算指纹、读题目文件

@@ -217,6 +217,8 @@ CREATE TABLE submissions (
   problem_id   TEXT    NOT NULL REFERENCES problems(id),
   track        TEXT    NOT NULL DEFAULT 'main',  -- L48
   code         TEXT    NOT NULL,             -- 单个 .py 文件，≤ 256 KB
+  code_hash    TEXT,                         -- sha256(code)，见下（L67）
+  size_bytes   INTEGER,                      -- UTF-8 字节数，见下（L67）
   submitted_at TEXT    NOT NULL,
   is_active    INTEGER NOT NULL DEFAULT 1,
   frozen_at    TEXT                          -- L22；重新提交即解冻（只解这条赛道）
@@ -257,6 +259,12 @@ CREATE TABLE ratings (
 `json` 那种「用一个 JSON 列存所有类型的数据」的做法在这里不适用：`records` / `versus_records` 的字段被大量查询和约束依赖（`state`、`deadline_at`、`verdict`），塞进 JSON 就没法索引、也没法加 CHECK。
 
 **`submissions` 的历史保留**（L2「旧提交保留但不参战」）：新提交是一条新行，旧行改 `is_active=0`。删除用不到，因为历史有价值——出问题时能查「他当时交的是什么」。
+
+**`code_hash` / `size_bytes` 是 `code` 的函数，存下来是因为现算太贵（L67）。** 两个值只在插入时写一次：`code` 从不被 UPDATE（重新提交是插新行，只改 `is_active` / `frozen_at`），所以存的值不可能和源码不一致——这正是当初选择「现算不存」的理由，而实测把这个选择的代价算了出来：对局流每行要 join 两段源码，10 行 131 KB、47 ms 里 37 ms 花在读源码上，只为算一个 64 字节的 hash。
+
+`size_bytes` 不能省成 `LENGTH(code)`：SQL 的 `LENGTH` 对 TEXT 数字符不数字节，一条含中文的提交会报出小于准入上限的体积。字节数必须由应用层（`store.size_bytes`）算。
+
+历史行在启动时回填（`lifecycle._backfill_submission_digests`——SQL 算不了 sha256），跑完一次后是空操作（`submissions_missing_digest` 是只覆盖 `code_hash IS NULL` 的部分索引）。`tools/verify_digests.py` 可以随时重算比对，`--fix` 就地修复；这也是增量维护的数据的通用答案——**存下来的东西要有办法证明它还对**。
 
 **`ratings` 的粒度是「人 × 题 × 赛道」**：L37 定的池子和 L14 定的快照，在 L48 之后都按赛道各算各的。
 
