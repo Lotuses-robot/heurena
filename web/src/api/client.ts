@@ -37,9 +37,6 @@ class API {
     async problems_id_tracks_id_games(id: string, track: string, page?: number, limit?: number, by?: string) {
         return await fetch(`/api/problem/${id}/tracks/${track}/games?page=${page ?? 1}&limit=${limit ?? 20}&${by ? `by=${by}` : ''}`);
     }
-    async problems_id_tracks_id_history(id: string, track: string, by: string): Promise<Response> {
-        return await fetch(`/api/problem/${id}/tracks/${track}/history?by=${encodeURIComponent(by)}`);
-    }
     async problems_id_tracks_id_mysubmission(id: string, track: string) {
         return await fetch(`/api/problem/${id}/tracks/${track}/mysubmission`);
     }
@@ -68,31 +65,6 @@ class API {
             method: 'PUT',
             headers: headers,
             body: JSON.stringify({ code: code, language: language })
-        });
-    }
-    /**
-     * 带模型的提交（multipart 版本）。
-     *
-     * **不能手写 `Content-Type`。** 浏览器给 `FormData` 自动加上
-     * `multipart/form-data; boundary=...`；一旦手写这个头，boundary 就丢了，
-     * 服务端解析直接失败（清单 §五）。
-     *
-     * `model` 不传表示「沿用上一次的模型」，不扣配额。这是服务端定下的语义
-     * （`设计-model.bin数据结构与流程.md` §2.3），不是「这次没有模型」。
-     */
-    async problems_id_tracks_id_submission_put_multipart(
-        id: string, track: string, code: string, language: string,
-        model?: File | null,
-    ): Promise<Response> {
-        const form = new FormData();
-        form.append('code', code);
-        form.append('language', language);
-        // 空文件也是一种「没带模型」：服务端把 0 字节归一成沿用。
-        // 但仍然只在选了文件时才 append，语义更直白。
-        if (model) form.append('model', model);
-        return await fetch(`/api/problem/${id}/tracks/${track}/mysubmission`, {
-            method: 'PUT',
-            body: form,
         });
     }
 }

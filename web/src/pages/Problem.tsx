@@ -3,12 +3,8 @@ import MarkdownView from "../components/MarkdownView";
 import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import { api } from "../api/client";
 import { DiffElement, SubmissionLink } from "../components/Utils.js";
-import { formatBytes } from "../components/format.js";
 import { roundTo } from "./Utils.js";
 import EloRating from "../components/EloRating.js";
-import { ModelState, QuotaBar } from "../components/Quota.js";
-import HistoryPanel from "../components/HistoryPanel.js";
-import type { MySubmission, SubmissionReceipt, Track } from "../api/types.js";
 
 type Match = {
     id: number,
@@ -24,9 +20,7 @@ type Submission = {
     sizeBytes: number,
     frozen: boolean,
     codeHash: string,
-    language: string,
-    // 后四个字段见 `docs/接口变更-前端清单.md` §3.2。`modelBytes` 是
-    // 「这条提交扣了多少配额」，不是模型多大；模型状态见 `SubmissionMeta`。
+    language: string
 };
 type Game = {
     recordId: number,
@@ -77,52 +71,13 @@ type Ladder = {
 };
 type Live = {
     games?: { items: Game[] },
-    submission?: SubmissionMeta | null,
+    submission?: Submission | null,
     match?: Match | null,
     ladder?: Ladder | null
 };
 
-/**
- * 我在这条赛道上的提交：`Submission` 加上模型和配额。
- *
- * 单独起个名字（而不是把 `Submission` 加宽）是因为 `Live.submission` 的
- * 形状是由 `/mysubmission` 决定的，而它现在确实多返回这四个字段
- * （清单 §3.2）。名字叫 Meta 是为了和「时间线里的提交事件」区分。
- */
-type SubmissionMeta = Submission & Pick<MySubmission,
-    'modelBytes' | 'modelHash' | 'quotaUsedBytes' | 'quotaTotalBytes'>;
 
-/** 提交失败时 action 返回的形状（服务端的 `{"error": {...}}` 原样带上）。 */
-type SubmitError = { error: { code?: string, message?: string } };
-
-/** 表单动作的返回值（`Problem.action.ts`）。 */
-type ActionResult =
-    | { type: 'submit', track: string, data: SubmissionReceipt | SubmitError }
-    | { type: 'match', data: { match: Match } }
-    | null;
-
-/**
- * 这份回执是不是失败。
- *
- * 判据是「有没有 `error` 键」而不是 HTTP 状态：action 已经把状态码翻成了
- * 这个形状，页面只认形状。`SubmissionReceipt` 里没有 `error` 字段，
- * 所以这个判断不会和成功混淆。
- */
-function isSubmitError(data: SubmissionReceipt | SubmitError): data is SubmitError {
-    return typeof data === 'object' && data !== null && 'error' in data;
-}
-
-/**
- * 单次上传的大小上限，和 `server/.../versus/store.py` 的 `MODEL_MAX_BYTES`
- * 一致。这里只是提前拦一下，服务端仍然会再查——客户端检查能避免把 64 MiB
- * 白传一遍，服务端检查才是真正的门。
- */
-const MODEL_MAX_BYTES = 64 * 1024 * 1024;
-
-/** 代码上限，和 `server/.../config.py` 的 `code_max_bytes` 一致。 */
-const CODE_MAX_BYTES = 256 * 1024;
-
-function MatchRouter({ submission, match, actionData, track }: { submission: SubmissionMeta | null, match: Match | null, actionData: ActionResult, track: string }) {
+function MatchRouter({ submission, match, actionData, track }: { submission: Submission | null, match: Match | null, actionData: { type: 'match', data: { match: Match } }, track: string }) {
     if (actionData?.type && actionData.type === 'match') {
         return (
             <Form><button disabled> { `匹配成功！${actionData.data.match.id}` }</button></Form>
@@ -141,7 +96,7 @@ function MatchRouter({ submission, match, actionData, track }: { submission: Sub
                 <input type='hidden' name='track' value={ track } />
                 <button>开始匹配！</button>
             </Form>
-        )
+        ) 
     }
     const inQueue = match.status === 'queued';
     return (
@@ -154,231 +109,34 @@ function MatchRouter({ submission, match, actionData, track }: { submission: Sub
         </Form>
     );
 }
-
-/**
- * 提交表单。
- *
- * 比原版多了三样东西，都来自 `docs/接口变更-前端清单.md` §4.1：
- *
- * 1. **可选的文件输入**（`accept=".bin"`）。不选 = 沿用上一次的模型。
- * 2. **上传前的本地检查**：超过 64 MiB 直接拦下，不浪费一次上传；
- *    并显示「这次会扣多少配额」。
- * 3. **配额与模型状态**：加载时读 `/mysubmission` 的四个字段，提交后用
- *    回执里的四个字段更新——两者形状一样，所以 `ModelState` 只写一次。
- */
-function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }: {
+function SubmitRouter({ user, actionData, track, live, languages }: {
     user: null | User,
-    actionData: ActionResult,
+    actionData?: {
+        type: string
+        data: {
+            id: number,
+            codeHash: string,
+            language: string,
+            error: {
+                message: string,
+            },
+        },
+    },
     track: string,
     live: Live,
-    languages: string[],
-    codeMaxBytes: number,
+    languages: string[]
 }) {
-    // 选中的文件。`null` 是「不传模型」的明确表示——不是「保持上次选择」。
-    // 和提交回执绑在一起存：换了一次成功的提交，旧的选取自动作废，
-    // 不需要 effect 去清（那会多一轮渲染，而且 lint 也不让）。
-    const [picked, setPicked] = useState<{ key: string, file: File | null, error: string | null }>({
-        key: 'none', file: null, error: null,
-    });
-    // 代码字数。和 textarea 的 maxLength 一起用：maxLength 只拦「超了不让输入」，
-    // 不告诉人离上限还有多远，而 256 KiB 是会被 400 退回来的硬线。
-    const [codeBytes, setCodeBytes] = useState(0);
-    // 文件输入的 DOM 节点：选了一个超限的文件时要把它清空，
-    // 否则表单会继续带着那个文件提交（用户从界面上看不出来）。
-    const fileRef = useRef<HTMLInputElement>(null);
-
-    const submission = live.submission;
-    const rawReceipt = actionData?.type === 'submit' ? actionData.data : null;
-    /**
-     * 回执只在**它自己那条赛道**上有效。
-     *
-     * 配额是每人每赛道算的（清单 §2.3），模型也是按赛道挂的。切了赛道还
-     * 显示上一条的回执，等于把 AI 赛道的 128 MiB 显示在人类赛道上——而人
-     * 恰好可能就是因为另一条赛道快满了才切过来的。轮询值（`live.submission`）
-     * 本来就是按当前赛道取的，不会错；错的只可能是这份回执。
-     *
-     * 错误提示同理：在 AI 赛道撞了配额，切到人类赛道不该还红着。
-     */
-    const onThisTrack = actionData?.type === 'submit' && actionData.track === track;
-    const receiptError = onThisTrack && rawReceipt && isSubmitError(rawReceipt)
-        ? rawReceipt.error
-        : null;
-    const receipt: SubmissionReceipt | null =
-        onThisTrack && rawReceipt && !isSubmitError(rawReceipt) ? rawReceipt : null;
-    // 提交成功后以回执为准：它是这次操作的结果，比轮询来的旧值新。
-    // 提交失败时没有那四个字段，退回轮询值（配额显示不该因为一次失败就消失）。
-    const shown: SubmissionMeta | null = receipt
-        ? {
-            id: receipt.id,
-            submittedAt: receipt.submittedAt,
-            sizeBytes: receipt.sizeBytes,
-            codeHash: receipt.codeHash,
-            language: receipt.language,
-            frozen: receipt.frozen,
-            modelBytes: receipt.modelBytes,
-            modelHash: receipt.modelHash,
-            quotaUsedBytes: receipt.quotaUsedBytes,
-            quotaTotalBytes: receipt.quotaTotalBytes,
-        }
-        : submission ?? null;
-
-    /**
-     * 成功回执的「朝代」。它一变，上一次的文件选择就作废。
-     *
-     * 为什么不在提交成功后用 effect 清空：提交是异步的，`onSubmit` 那一刻
-     * 还不知道成没成功；而 effect 里 `setState` 会多一轮渲染（lint 规则
-     * `set-state-in-effect` 也不允许）。用「派生」的办法，选中值和它所属的
-     * 回执绑在一起，换了回执就自动读不到旧值——没有需要清的中间状态。
-     *
-     * 用 `date` 而不是只用 id：服务端时间戳是秒级，同一秒内两次提交的
-     * `id` 不同、但把 `submittedAt` 也算进来更保险（也是给人看的身份）。
-     */
-    const pickKey = receipt ? `${receipt.id}@${receipt.submittedAt}` : 'none';
-    /*
-     * 用户切了「提交新模型」这个意图的任何一刻，都要把上一次的选择作废。
-     * 否则：选了 60 MiB 模型 → 直接换个页面不提交 → 回来（回执没变）
-     * 还会看到那个文件挂着，而 `fileRef` 的 DOM 值是空的——两者对不上。
-     * 这里用 `null` 表示「没选」，语义和 `picked.key === pickKey` 一致。
-     */
-    const model = picked.key === pickKey ? picked.file : null;
-    const localError = picked.key === pickKey ? picked.error : null;
-
     if (!user) return (<b>请先登录</b>);
-
-    const afterUpload = shown && shown.modelHash && shown.quotaTotalBytes > 0
-        ? shown.quotaUsedBytes + (model?.size ?? 0)
-        : null;
-    const overQuota = shown !== null && model !== null
-        && shown.quotaTotalBytes > 0
-        && shown.quotaUsedBytes + model.size > shown.quotaTotalBytes;
-
-    const onFile = (file: File | null) => {
-        if (!file || file.size === 0) {
-            setPicked({ key: pickKey, file: null, error: null });
-            return;
-        }
-        if (file.size > MODEL_MAX_BYTES) {
-            setPicked({
-                key: pickKey,
-                file: null,
-                error: `${file.name} 是 ${formatBytes(file.size)}，超过单次上限 ${formatBytes(MODEL_MAX_BYTES)}。没有上传。`,
-            });
-            if (fileRef.current) fileRef.current.value = '';
-            return;
-        }
-        setPicked({ key: pickKey, file, error: null });
-    };
-
-    // 本地能拦的全在这里拦：它们都会让服务端把整个请求退回来，
-    // 而拦在本地至少省掉一次白传（模型最大 64 MiB）。
-    const blocked = localError !== null || overQuota || codeBytes > codeMaxBytes;
-
     return (
-        <Form
-            method="post"
-            action="."
-            encType="multipart/form-data"
-            onSubmit={(event) => {
-                // `preventDefault` 之后 React Router 不会发请求。
-                if (blocked) event.preventDefault();
-            }}
-        >
+        <Form method="post" action='.'>
             <input type='hidden' name='type' value='submit' />
             <input type='hidden' name='track' value={ track } />
-            <select name='language' key={ shown?.language ?? 'python' } defaultValue={ shown?.language ?? 'python' }>
+            <select name='language' key={ live?.submission?.language ?? 'python' } defaultValue={ live?.submission?.language ?? 'python' }>
                 { languages.map(e => (<option key={ e } value={ e }>{ e }</option>)) }
             </select>
-            <textarea
-                style={{ height: '256px' }}
-                maxLength={codeMaxBytes}
-                name='code'
-                placeholder={ shown?.id ? `Current: ${shown.id} (${shown.language})\nSubmitAt: ${new Date(shown.submittedAt).toLocaleString()}\n-----------------------\n${shown.codeHash}` : 'Put your code here...' }
-                // `maxLength` 数字符（UTF-16 码元），而服务端限制的是 UTF-8 字节。
-                // 中文代码一个字算 3 字节，所以必须按字节再数一遍。
-                onChange={e => setCodeBytes(new TextEncoder().encode(e.target.value).length)}
-                required
-            ></textarea>
-            <div className={`code-size${codeBytes > codeMaxBytes * 0.9 ? ' code-size--warn' : ''}`}>
-                代码 {formatBytes(codeBytes)} / {formatBytes(codeMaxBytes)}
-                {codeBytes > codeMaxBytes && <b> —— 超过上限，提交会被拒绝</b>}
-            </div>
-
-            <div className="model-upload">
-                <label htmlFor="model-file" className="model-upload-label">
-                    模型文件（可选，≤ {formatBytes(MODEL_MAX_BYTES)}）
-                </label>
-                <input
-                    ref={fileRef}
-                    // 回执一变就换一个 DOM 节点：文件输入的值只有浏览器能清，
-                    // 而 React 的 `value` 对 file input 不生效。换 key 让 React
-                    // 重新挂载它，等于清空——否则提交成功后表单里还留着那个
-                    // 几十 MiB 的文件，界面却写着「不选文件」。
-                    key={pickKey}
-                    id="model-file"
-                    type="file"
-                    name="model"
-                    accept=".bin"
-                    onChange={e => onFile(e.target.files?.[0] ?? null)}
-                />
-                <small className="muted">
-                    {model
-                        ? <>已选 <b>{model.name}</b>（{formatBytes(model.size)}）。提交后<b>扣 {formatBytes(model.size)}</b> 配额，且<b>不退还</b>。</>
-                        : <>不选文件 = <b>沿用上一次的模型</b>，不扣配额。</>}
-                </small>
-                {localError && <small className="error-text">{localError}</small>}
-                {overQuota && shown && model && (
-                    <small className="error-text">
-                        这次要扣 {formatBytes(model.size)}，但本赛道只剩 {formatBytes(Math.max(0, shown.quotaTotalBytes - shown.quotaUsedBytes))}。
-                        传上去会被服务端拒绝（409）。换个小一点的模型，或者不传。
-                    </small>
-                )}
-                {afterUpload !== null && shown && model && (
-                    <small className="muted">
-                        上传后本赛道累计：{formatBytes(afterUpload)} / {formatBytes(shown.quotaTotalBytes)}
-                    </small>
-                )}
-            </div>
-
-            { receiptError
-                ? (<button disabled>{ `无法提交 - ${receiptError.message ?? '未知错误'}` }</button>)
-                : receipt
-                    ? (<button disabled>{ <>代码已提交 - { receipt.language }-{ receipt.codeHash.substring(0, 7) }</> }</button>)
-                    : (<button>提交！</button>) }
-
-            {shown && <SubmitStatus submission={shown} receipt={receipt} />}
+            <textarea style={{ height: '256px' }} maxLength={262144} name='code' placeholder={ live?.submission?.id ? `Current: ${live.submission.id} (${live.submission.language})\nSubmitAt: ${new Date(live.submission.submittedAt).toLocaleString()}\n-----------------------\n${live.submission.codeHash}` : 'Put your code here...'} required></textarea>
+            { actionData?.type === 'submit' ? (<button disabled>{ actionData.data.codeHash ? <>代码已提交 - { actionData.data.language }-{ actionData.data.codeHash.substring(0, 7) }</> : <>无法提交 - { actionData.data.error.message }</> }</button>) : (<button>提交！</button>) }
         </Form>
-    );
-}
-
-/**
- * 表单下面那块「当前状态」：这次提交的结果 + 模型状态 + 配额。
- *
- * 分三行而不是挤成一句，因为它们是三个不同的问题：
- * 「我刚才那次提交成功了吗」「我现在挂着哪个模型」「我还有多少额度」。
- */
-function SubmitStatus({ submission, receipt }: { submission: SubmissionMeta, receipt: SubmissionReceipt | null }) {
-    const hasQuota = submission.quotaTotalBytes > 0;
-    return (
-        <div className="submit-status">
-            <div className="submit-status-line">
-                <span className="tag tag--sm">{ submission.language }</span>
-                <code>{ submission.codeHash.substring(0, 7) }</code>
-                <span className="muted">
-                    {' · '}代码 {formatBytes(submission.sizeBytes)} / {formatBytes(CODE_MAX_BYTES)}
-                </span>
-            </div>
-            <ModelState modelBytes={submission.modelBytes} modelHash={submission.modelHash} />
-            {hasQuota
-                ? <QuotaBar used={submission.quotaUsedBytes} total={submission.quotaTotalBytes} label="本赛道上传配额" />
-                : (
-                    <small className="muted">
-                        读不到配额（提交还没有返回模型信息）。刷新页面再试。
-                    </small>
-                )}
-            {receipt?.replacedId
-                ? <small className="muted">顶替了提交 #{receipt.replacedId}。</small>
-                : null}
-        </div>
     );
 }
 
@@ -422,8 +180,8 @@ function LadderTable({ id, ladder, user, refLive }: { id:string, ladder: Ladder 
     if (items?.forEach) {
         items.forEach(e => {
             let LayoutMe = ({v} : { v: string | ReactElement}) => (<>{v}</>);
-            if (e.username === user?.username) LayoutMe = ({v} : { v: string | ReactElement}) => (<b>{v}</b>);
-
+            if (e.username === user?.username) LayoutMe = ({v} : { v: string | ReactElement}) => (<b>{v}</b>); 
+            
             const oldItem = oldLadder.get(e.username);
 
             ladderElements.push((
@@ -467,7 +225,7 @@ function MiniGamesTable({ id, games, user }: { id: string, games: Game[] | null,
     if (games && games?.forEach && user) {
         games.forEach(e => {
             const [opponent, oppoRating, hash, lang, sid, before, after, result ] = e.playerA === user.username ? [ e.playerB, e.ratingBAfter, e.codeHashB, e.languageB, e.submissionB, e.ratingABefore, e.ratingAAfter, e.result === 'a_win' ] : [ e.playerA, e.ratingAAfter, e.codeHashA, e.languageA, e.submissionA, e.ratingBBefore, e.ratingBAfter, e.result === 'b_win' ];
-
+            
             let resultElement, deltaElement;
             if (e.result !== 'a_win' && e.result !== 'b_win') {
                 resultElement = <b>{ e.result }</b>;
@@ -543,7 +301,7 @@ function GamesTable({ id, games }: { id: string, games: Game[] | null }) {
     );
 }
 
-const pages = ['Description', 'Ladder', 'Games', 'History'];
+const pages = ['Description', 'Ladder', 'Games'];
 function PageSwitchButton({ type, status, setStatus }: { type: number, status: number, setStatus: (type: number) => void }) {
     return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ pages[type] }</button>
 }
@@ -552,9 +310,7 @@ async function upgradeLive(id: string, base: { user: User }, status: number, tra
     if (base.user) {
         if (status === 0) {
             out.games = await api.problems_id_tracks_id_games(id, trackId, 1, 10, base.user.username).then(e => e.json());
-            // 404 是「还没提交过」，不是错误。轮询不该因为这件事中断。
-            out.submission = await api.problems_id_tracks_id_mysubmission(id, trackId)
-                .then(e => e.ok ? e.json() : null);
+            out.submission = await api.problems_id_tracks_id_mysubmission(id, trackId).then(e => e.json());
             out.match = (await api.problems_id_tracks_id_match(id, trackId).then(e => e.json())).match;
         } else if (status === 2) {
             out.games = await api.problems_id_tracks_id_games(id, trackId, 1).then(e => e.json());
@@ -568,11 +324,11 @@ async function upgradeLive(id: string, base: { user: User }, status: number, tra
 
 export default function Problem() {
     const initData = useLoaderData();
-    const actionData = useActionData() as ActionResult;
+    const actionData = useActionData();
     const params = useParams();
-    const tracks: Track[] = initData.problem.tracks;
-
-
+    const tracks = initData.problem.tracks;
+    
+    
     const [status, setStatus] = useState(0);
     const [track, setTrack] = useState(0);
     const [base] = useState({ user: initData.user, files: initData.files, problem: initData.problem });
@@ -584,7 +340,7 @@ export default function Problem() {
     useEffect(() => {
         let cancelled = false;
         let timer: number;
-
+        
         const poll = async () => {
             try {
                 const obj = await upgradeLive(params.id ?? '', base, status, tracks[track].id);
@@ -612,23 +368,20 @@ export default function Problem() {
     }, [status, track]);
 
     if (!params.id) return <h1>?</h1>;
-
-    const currentTrack = tracks[track];
-
     return (
         <>
             <div className="container">
-                <h2>{ base.problem.title } · <Link to={`./stats?track=${currentTrack.id}`}>Stats</Link></h2>
+                <h2>{ base.problem.title } · <Link to={`./stats?track=${tracks[track].id}`}>Stats</Link></h2>
                 <div>
                     <section className="cluster">
-                        <button className='tag' onClick={() => { setTrack((track + 1) % tracks.length); }}> { '🔁' + currentTrack.name } </button>
+                        <button className='tag' onClick={() => { setTrack((track + 1) % tracks.length); }}> { '🔁' + tracks[track].name } </button>
                         <div className="tag">{ base.problem.status }</div>
                         <div className="tag">{ base.problem.endsAt }</div>
                     </section>
                     <section className="cluster">
-                        {pages.map((_, i) => (
-                            <PageSwitchButton key={pages[i]} type={i} status={status} setStatus={setStatus} />
-                        ))}
+                        <PageSwitchButton type={0} status={status} setStatus={setStatus} />
+                        <PageSwitchButton type={1} status={status} setStatus={setStatus} />
+                        <PageSwitchButton type={2} status={status} setStatus={setStatus} />
                     </section>
                 </div>
             </div>
@@ -643,16 +396,9 @@ export default function Problem() {
                             <h4>Games</h4>
                             <MiniGamesTable id={params.id} games={ live?.games?.items ?? null } user={ base.user } />
                             <hr />
-                            <MatchRouter submission={ live?.submission ?? null } match={ live?.match ?? null } actionData={ actionData } track={currentTrack.id} />
+                            <MatchRouter submission={ live?.submission ?? null } match={ live?.match ?? null } actionData={ actionData } track={tracks[track].id} />
                             <hr />
-                            <SubmitRouter
-                                user={ base.user }
-                                actionData={ actionData }
-                                track={ currentTrack.id }
-                                live={ live }
-                                languages={ base.problem.languages ?? ['python'] }
-                                codeMaxBytes={CODE_MAX_BYTES}
-                            />
+                            <SubmitRouter user={ base.user } actionData={ actionData } track={ tracks[track].id } live={ live } languages={ base.problem.languages ?? ['python'] } />
                             <hr />
                             <h4>Resources</h4>
                             <ResourcesTable id={ params.id } files={ base.files } user={ base.user } />
@@ -666,12 +412,6 @@ export default function Problem() {
                     <div className="container">
                         <GamesTable id={ params.id } games={ live.games?.items ?? null } />
                     </div>
-                ), (
-                    <HistoryPanel
-                        id={ params.id }
-                        track={ currentTrack.id }
-                        me={ base.user?.username ?? null }
-                    />
                 )][status]
             }
         </>
