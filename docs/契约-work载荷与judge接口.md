@@ -25,8 +25,10 @@
   },
 
   "players": {
-    "a": {"source": "…", "language": "cpp", "modelRef": "/srv/models/17.bin"},
-    "b": {"source": "…", "language": "python", "modelRef": null}
+    "a": {"source": "…", "language": "cpp", "modelRef": "/srv/models/17.bin",
+          "resources": ["renju.py"]},
+    "b": {"source": "…", "language": "python", "modelRef": null,
+          "resources": ["renju.py"]}
   },
 
   "limits": {
@@ -36,10 +38,14 @@
     "procLimit": 8
   },
   "judgeMemMb": 64,
-  "evaluationWallMs": 90000,
+  "evaluationWallMs": 125000,
   "maxPlayers": 2
 }
 ```
+
+> `evaluationWallMs` 必须是 `2 × wallMs + 5000`（§1.3 ④）——这里
+> `2 × 60000 + 5000 = 125000`。`resources` 是 `meta.json` 里那些名字，
+> 每个 side 各一份（§1.3 ③）。
 
 ### 1.2 每条的约束
 
@@ -53,9 +59,10 @@
 | `players.<side>.source` | 非空字符串；≤ 256 KiB | 驱动 |
 | `players.<side>.language` | `python` / `cpp` / `c` | **驱动**（未知语言 → 拒绝整个评测） |
 | `players.<side>.modelRef` | `null` 或**绝对路径** | 驱动；文件不存在 → 拒绝整个评测 |
+| `players.<side>.resources` | 字符串数组，每项是 `meta.json` 的 `resources` 里的一个名字 | Server 产出；驱动把它们复制进该玩家的沙箱目录 |
 | `limits.*` | 四个都必须，都为正整数 | 驱动（沿用「没有 unlimited」） |
 | `judgeMemMb` | 正整数 | 驱动 |
-| `evaluationWallMs` | > 2 × `limits.wallMs` | Server 的 `checkpack` |
+| `evaluationWallMs` | > 2 × `limits.wallMs` | Server（`packs.evaluation_wall_ms` 保证，`checkpack` 复核） |
 | `maxPlayers` | 1..2 | 驱动 |
 
 ### 1.3 三处刻意的不对称
@@ -74,6 +81,29 @@
 **③ `resources` 不单独传。** `meta.json` 的 `resources` 数组由 Server
 **同时**放进 `judge.files` 和每个玩家的沙箱目录。题包作者不用再写
 `PLAYER_RESOURCES` 样板（`出题指南.md` ② 那一整段可以删）。
+
+在载荷里，这两处各有地方表达：
+
+- 给 judge 的那份就是 `judge.files` 里同名的键（值照旧是文件内容）；
+- 给玩家的那份是 `players.<side>.resources`，**只是一个名字数组**——
+  内容由驱动从它手上的题包副本复制进该玩家的沙箱目录，不重复走 JSON。
+
+**每个 side 各自一份，不是顶层一份。** 驱动拿到 `players.a.resources`
+就知道该给 a 的目录放什么，不用回头去 `judge.files` 里找同名项。
+
+**`heurena.json`（seed）也放在 `judge.files` 里。** 它由 Server 写在
+judge 的工作目录，judge 读它决定谁执黑。它是 Server 产的文件、不是玩家的，
+所以不进 `players`。题包不能有同名文件（`packs.RESERVED_NAMES`），所以不会撞。
+
+**④ `evaluationWallMs` 是算出来的，不是题包声明的。**
+`packs.evaluation_wall_ms(limits)` = `2 × limits.wallMs + 5000`
+（`EVALUATION_WALL_MULTIPLE` × `wallMs` + `EVALUATION_REPORT_OVERHEAD_MS`）。
+
+§1.1 的样例里 `wallMs: 60000` 配 `evaluationWallMs: 90000` **不满足 §1.2 的
+`> 2 × wallMs`**（90000 < 120000）——样例和规则冲突，实现时以规则为准：
+驱动要能拒掉自相矛盾的载荷，而 Server 这边永远产出满足不等式的值。
+那 5000 ms 是 judge 报告的余量：两个玩家同时跑，外层钟至少要等于它们的最大值，
+**严格大于**才留得下「发现死玩家、收事实、回话」的时间。
 
 ### 1.4 驱动回传的结果
 
@@ -174,6 +204,16 @@ except CompileFailed as e:
 | **加** `limits` | 四个必填字段，和 `/work` 里的同名 |
 | **加** `judgeMemMb` | 可选，缺省 64 |
 
+**`estimatedDurationMs` 还在，但不再决定任何时钟。** 它是「这场大概多久」的
+展示 / 预估字段；墙钟由 `limits.wallMs` 经 §1.3 ④ 算出来。改之前它被
+`checkpack`（`2 × estimatedDurationMs`）和 `dispatch`（`deadline_at`）各解释一次，
+而 judge 又有一份 `LIMITS.wallMs` —— 三层时钟、只对了两层（`最终架构-isolate.md`
+§4.3）。现在只有 `limits.wallMs` 一处。
+
+**`playerMemMb` 的上下界是 64..4096。** 它是每人一个箱子的 `--cg-mem`，
+也是 admission 预留的一半，所以 `packs` 在**加载时**拒绝越界值——
+一个手滑的 `51200` 会预留 100 GB 把 gate 卡死，而 `8` 会让每个解释器起不来。
+
 **judge.py 里不再有 `LIMITS` 常量。** 数值只在 `meta.json` 一处，
 `checkpack` 检查它，驱动执行它。**一个数只有一个出处。**
 
@@ -260,10 +300,10 @@ C 只依赖 `ev_dir` 是一个可写的绝对路径，不 import 驱动的任何
 
 | 契约条目 | 归属 | 验证方式 |
 |---|---|---|
-| `/work` 载荷的**产出** | 队 A · `dispatch/api.py` | 单测对 JSON 做形状断言 |
+| `/work` 载荷的**产出** | 队 A · `dispatch/api.py` | 单测对 JSON 做形状断言（`tests/test_work_payload.py`） |
 | `/work` 载荷的**消费** | 队 B · `validate.py` | 单测，逐字段的非法值 |
 | `isolate_runner` 的四个函数 | 队 C | 单测 + 真 isolate |
-| `modelRef` 落盘 | 队 B + C | 端到端：真 judge 读出 64 MiB |
+| `modelRef` 落盘 | 队 A（写文件）+ B + C（读） | 端到端：真 judge 读出 64 MiB |
 | `spawn` 语义 | 队 B · `handlers.py` | 端到端：真题包跑通 |
 | `meta.json` 的 `limits` | 队 A · `packs.py` + `checkpack.py` | 单测：缺字段/越界 |
 | 题包改写 | 队 D | `--check-pack` + 真对局 |
