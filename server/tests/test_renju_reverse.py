@@ -272,30 +272,42 @@ class TestBoardSize(unittest.TestCase):
 
 
 class TestResourceLimits(unittest.TestCase):
+    """The pack's numbers, from `meta.json` -- the only place they live now.
+
+    These used to read the judge's own `LIMITS` constant. Contract §三 removed
+    it: one number, one home, checked by `checkpack`, enforced by the driver.
+    """
+
+    def setUp(self):
+        from heurena_server.core import packs
+        self.pack = packs.load_pack(judge_loader.pack_dir("gomoku-reverse"))
+        self.limits = self.pack.limits
+
     def test_cpu_is_five_seconds(self):
-        self.assertEqual(judge.LIMITS["cpuMs"], 5_000)
+        self.assertEqual(self.limits["cpuMs"], 5_000)
 
-    def test_memory_is_128_mb_per_player(self):
-        self.assertEqual(judge.LIMITS["memMb"], 128)
-
-    def test_the_pack_memory_total_covers_both_players(self):
-        """2 x 128 MB for the players plus room for the judge."""
-        self.assertGreaterEqual(judge.total_memory_mb(), 2 * 128 + 128)
+    def test_memory_is_512_mb_per_player(self):
+        """Raised from 128 when the platform moved to 512 MB per player
+        (`规格-内存与档位收尾.md`). Each player has its own box now, so this is
+        the box's `--cg-mem`, not a share of a total."""
+        self.assertEqual(self.limits["playerMemMb"], 512)
 
     def test_a_player_hang_is_caught_before_the_evaluation_dies(self):
         """The two wall clocks, and which one is meant to fire.
 
         `test_renju_limits.py` asserts this for the ordinary pack. That was
-        the whole problem: the assertion existed, pointed at `gomoku` only,
-        and this pack had `wallMs: 60000` against an evaluation clock of
+        the whole problem once: the assertion existed, pointed at `gomoku`
+        only, and this pack had `wallMs: 60000` against an evaluation clock of
         40000 ms -- so a hung player took the entire evaluation down as
         `wall_killed` instead of losing the game.
 
         The constraint is a **max**, not a sum: both players are spawned
-        together and unisolate counts each one's clock from its own start.
+        together and each one's clock starts at its own spawn.
         """
-        per_player = judge.LIMITS["wallMs"]
-        budget = judge.evaluation_wall_ms()
+        from heurena_server.core import packs
+
+        per_player = self.limits["wallMs"]
+        budget = packs.evaluation_wall_ms(self.limits)
         overhead = 5_000          # discover, collect facts, POST, plenty
         self.assertLess(
             per_player + overhead, budget,
@@ -304,7 +316,19 @@ class TestResourceLimits(unittest.TestCase):
             f"first and the result is wall_killed instead of naming the side")
 
     def test_the_player_wall_clock_is_far_above_the_cpu_limit(self):
-        self.assertGreaterEqual(judge.LIMITS["wallMs"], judge.LIMITS["cpuMs"] * 4)
+        self.assertGreaterEqual(
+            self.limits["wallMs"], self.limits["cpuMs"] * 4)
+
+    def test_the_judge_no_longer_carries_its_own_limits(self):
+        """Contract §三: one number, one home. A judge with a `LIMITS` can
+        disagree with `meta.json` silently, because nothing reads its copy."""
+        self.assertFalse(
+            hasattr(judge, "LIMITS"),
+            "judge.py still declares LIMITS; the numbers belong in meta.json")
+        self.assertFalse(
+            hasattr(judge, "total_memory_mb"),
+            "judge.py still reads totalMemoryMb from meta.json; that field is "
+            "gone (each player's box has its own --cg-mem)")
 
 
 class TestAFullGame(unittest.TestCase):

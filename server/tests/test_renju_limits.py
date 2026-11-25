@@ -258,51 +258,55 @@ class TestTheOutcomeStillCarriesTheRecord(unittest.TestCase):
 
 
 class TestLimitsLeaveHeadroom(unittest.TestCase):
-    """The memory arithmetic from the sandbox documentation.
+    """The clocks, as `checkpack` reads them out of `meta.json`.
 
-    `killLimits.memMb` is the total for judge plus every player, enforced by
-    the kernel on the evaluation cgroup. If the players' own limits add up to
-    the total, the evaluation OOMs before any single player exceeds its own
-    limit -- and the sandbox then reports `mem_killed`, which fails the
-    evaluation instead of blaming the player who actually used too much.
+    **Rewritten for the isolate migration.** These assertions used to read the
+    judge's own `LIMITS` constant and `judge.total_memory_mb()`. Both are gone:
+    the numbers live in `meta.json` once, `checkpack` checks them, the driver
+    enforces them (contract §三). The invariants survive; only their source
+    moved.
+
+    The memory half of the old class is **not** here any more, because the
+    problem it described cannot happen. It existed to keep two players and the
+    judge from crowding one evaluation cgroup. Under isolate each player has
+    its own box with its own `--cg-mem = playerMemMb`, so there is no shared
+    total to overflow -- `checkpack._check_budget` says so in as many words.
+
+    A player's own limits are still the player's problem: `cpu_exceeded`,
+    `mem_exceeded`, `wall_exceeded` are losses, not violations.
     """
 
-    def test_the_players_do_not_consume_the_whole_evaluation_budget(self):
-        judge_allowance = 64          # generous for the judge itself
-        players = judge.LIMITS["memMb"] * judge.MAX_PLAYERS
-        total = judge.total_memory_mb()
-        self.assertGreater(total, players + judge_allowance,
-                           f"{players} MB of players + {judge_allowance} MB "
-                           f"of judge must fit in {total} MB with room to spare")
+    def setUp(self):
+        from heurena_server.core import packs
+        self.pack = packs.load_pack(PACK)
+        self.limits = self.pack.limits
 
     def test_a_player_hang_is_caught_before_the_evaluation_dies(self):
         """The two wall clocks, and which one is meant to fire.
 
-        unisolate counts a player's `wallMs` from the moment it is spawned
-        (`deadline = started + limit`), and both players are spawned at the
-        same time. So the constraint is a **max**, not a sum:
+        Both players are spawned together and each one's clock starts at its
+        own spawn. So the constraint is a **max**, not a sum:
 
             player wallMs + report overhead < evaluation wallMs
 
-        The evaluation's clock is the outer one -- the sandbox's own
-        self-preservation. It is supposed to never fire in normal operation:
-        if it does, the sandbox is not working, the whole group is killed, and
-        the result is `wall_killed` -- a failed evaluation, not a loss for
-        whoever happened to be playing.
+        The evaluation's clock is the outer one -- the driver's own
+        self-preservation. It should never fire in normal operation: if it
+        does, the whole evaluation is killed as `wall_killed`, a failed
+        evaluation rather than a loss for whoever was playing.
 
         A player's clock is the inner one. It fires when one program hangs,
-        and then the judge can still report *which side* -- it reads
-        `wall_exceeded` from that player's facts before the outer clock has
-        any reason to move.
+        and the judge can still report *which side*.
         """
-        per_player = judge.LIMITS["wallMs"]
-        budget = judge.evaluation_wall_ms()
+        from heurena_server.core import packs
+
+        per_player = self.limits["wallMs"]
+        budget = packs.evaluation_wall_ms(self.limits)
         overhead = 5_000          # discover, collect facts, POST, plenty
-        self.assertLess(per_player + overhead, budget,
-                        f"a hung player needs {per_player} ms plus reporting "
-                        f"to finish inside the evaluation's {budget} ms, or "
-                        f"the outer clock fires first and the result is "
-                        f"wall_killed instead of naming the side")
+        self.assertLess(
+            per_player + overhead, budget,
+            f"a hung player needs {per_player} ms plus reporting to finish "
+            f"inside the evaluation's {budget} ms, or the outer clock fires "
+            f"first and the result is wall_killed instead of naming the side")
 
     def test_the_player_wall_clock_is_far_above_the_cpu_limit(self):
         """A player doing real work must hit `cpuMs`, never `wallMs`.
@@ -311,9 +315,18 @@ class TestLimitsLeaveHeadroom(unittest.TestCase):
         holds no CPU, so `cpu_exceeded` can never fire. A normal game must
         finish with plenty of wall time to spare.
         """
-        self.assertGreaterEqual(judge.LIMITS["wallMs"],
-                                judge.LIMITS["cpuMs"] * 4,
-                                "wallMs must leave a normal game room to run")
+        self.assertGreaterEqual(
+            self.limits["wallMs"], self.limits["cpuMs"] * 4,
+            "wallMs must leave a normal game room to run")
+
+    def test_checkpack_agrees_that_the_pack_is_fine(self):
+        """The invariants above are also the checker's job; this proves the
+        two have not drifted apart."""
+        from heurena_server.core import checkpack
+
+        report = checkpack.check(PACK)
+        errors = [e for e in report.entries if e.level == "error"]
+        self.assertEqual(errors, [], f"checkpack reports {errors}")
 
 
 if __name__ == "__main__":
