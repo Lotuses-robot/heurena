@@ -25,7 +25,8 @@ INITIAL_RATING = 1500
 
 
 def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
-           language: str = "python", now: str) -> int:
+           language: str = "python", now: str,
+           model: bytes | None = None) -> int:
     """Make `code` the active submission for this track. Returns its id.
 
     Also ensures a rating row exists for the track. A player with a submission
@@ -39,7 +40,36 @@ def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
     `language` defaults to Python so every pre-v9 caller keeps working. It is
     validated by the api layer, not here -- this function's job is to store
     what it is given.
+
+    `model` is the optional `model.bin` bytes. Three cases, from the design
+    (`设计-model.bin的数据结构与流程.md` §2.3):
+
+        None            reuse the previous submission's model, charge nothing
+        bytes           a new model (or the same content again -- still
+                        charged), `model_bytes = len(model)`
+
+    **A zero-byte upload means "no model this time"**, which the caller
+    normalises to None: an empty `model.bin` on disk would make
+    `os.path.exists()` true and send the player's `np.load` down an error path
+    that reads like corruption rather than absence.
+
+    Quota is enforced by the caller, before this runs, because it needs
+    `upload_quota_used` and a 409. This function only records what was paid.
     """
+    model_id = None
+    model_bytes = 0
+    if model is not None:
+        model_id = _model_id_for(cur, model, now)
+        model_bytes = len(model)
+    else:
+        previous = active_submission(
+            cur, user_id=user_id, problem_id=problem_id, track=track)
+        if previous is not None:
+            # **Zero cost, on purpose.** Carrying the same model forward must
+            # not charge twice, or "I only changed the code" would silently
+            # drain the quota.
+            model_id = previous["model_id"]
+
     cur.execute(
         "UPDATE submissions SET is_active=0"
         " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
@@ -48,10 +78,10 @@ def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
     cur.execute(
         "INSERT INTO submissions"
         " (user_id,problem_id,track,code,code_hash,size_bytes,language,"
-        "  submitted_at,is_active)"
-        " VALUES (?,?,?,?,?,?,?,?,1)",
+        "  model_id,model_bytes,submitted_at,is_active)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,1)",
         (user_id, problem_id, track, code, code_hash(code),
-         size_bytes(code), language, now),
+         size_bytes(code), language, model_id, model_bytes, now),
     )
     submission_id = cur.lastrowid
     cur.execute(
@@ -60,6 +90,182 @@ def submit(cur, *, user_id: int, problem_id: str, track: str, code: str,
         (user_id, problem_id, track, INITIAL_RATING, now),
     )
     return submission_id
+
+
+def _model_id_for(cur, content: bytes, now: str) -> int:
+    """The id of a `models` row holding `content`, inserting one if needed.
+
+    **Deduplication here is about bytes on disk, not quota.** Two submissions
+    of the same model share one row (the hash is UNIQUE); each submission still
+    records its own `model_bytes` and is still charged. That is the difference
+    between "do not store the same 64 MiB twice" and "do not charge twice", and
+    the user's rule is the second one only.
+    """
+    digest = hashlib.sha256(content).hexdigest()
+    cur.execute("SELECT id FROM models WHERE hash=?", (digest,))
+    row = cur.fetchone()
+    if row is not None:
+        # A collected model keeps its row with `content = NULL`. Uploading the
+        # same bytes again revives it: the row is the model's identity, and its
+        # content coming back is not a new model.
+        cur.execute(
+            "UPDATE models SET content=? WHERE id=? AND content IS NULL",
+            (content, row[0]))
+        return row[0]
+    cur.execute(
+        "INSERT INTO models (hash, content, size_bytes, created_at)"
+        " VALUES (?,?,?,?)",
+        (digest, content, len(content), now),
+    )
+    return cur.lastrowid
+
+
+#: Upload quota: how much one player may upload across all submissions on one
+#: problem, and how large one upload may be. Both are the user's numbers, not
+#: derived (`规格-model.bin提交.md` §零).
+UPLOAD_QUOTA_BYTES = 512 * 1024 * 1024
+MODEL_MAX_BYTES = 64 * 1024 * 1024
+
+
+def upload_quota_used(cur, *, user_id: int, problem_id: str) -> int:
+    """How much upload quota this player has spent on this problem.
+
+    Summed over **submissions**, not over `models`: quota is charged per
+    upload and never refunded, and summing the models table would
+    deduplicate the same content uploaded twice (`设计-model.bin数据结构与流程.md`
+    §1.2).
+
+    Never narrowed by track. The user's rule is "512 MiB per person per
+    problem"; a player with one model on the AI track and another on the human
+    track has spent both, and the two tracks are two contests over the same
+    problem storage.
+    """
+    cur.execute(
+        "SELECT COALESCE(SUM(model_bytes), 0) FROM submissions"
+        " WHERE user_id=? AND problem_id=?",
+        (user_id, problem_id),
+    )
+    return cur.fetchone()[0]
+
+
+def model_of(cur, submission_id: int) -> dict | None:
+    """The model a submission carries, or None.
+
+    `content` is None for a collected model: the row and hash survive. Callers
+    that need the bytes must check.
+    """
+    cur.execute(
+        "SELECT m.id, m.hash, m.content, m.size_bytes"
+        "  FROM submissions s JOIN models m ON m.id = s.model_id"
+        " WHERE s.id=?",
+        (submission_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    return {"id": row[0], "hash": row[1], "content": row[2],
+            "size_bytes": row[3]}
+
+
+def collect_models(cur) -> list[tuple[str, int]]:
+    """Free every model nothing can still need. Returns `(hash, size)` pairs.
+
+    The criterion is **not** "not the newest". A player may resubmit while
+    their opponent's game is in flight -- `_require_not_in_match` only stops the
+    submitter -- and record #157 is the measured case: player b's submission
+    was replaced 25 seconds before dispatch, and collecting on "newest" would
+    have left that game with no `model.bin`, a read error, and a violation
+    charged to a player who did nothing wrong.
+
+    So the model survives while **any** of these is true:
+
+    * an active submission (`is_active = 1`) references it;
+    * a submission referenced by a `created` or `dispatched` record uses it --
+      that record has not run yet.
+
+    Everything else has its `content` set to NULL. The row, hash, id and size
+    stay, so `submissions.model_id` remains valid and the interface can still
+    show what the model was.
+
+    **Returns what was collected so the caller can delete the files.** The
+    bytes exist twice -- a BLOB in `models` and a file under `models_dir` -- and
+    leaving the file behind after the row is cleared would make `modelRef` point
+    at a blob the platform says it no longer has, which is worse than no path
+    at all (the driver would happily read a model the quota says is gone).
+
+    Called after each submission, inside the same transaction. Cheap: one
+    `UPDATE` over the rows that still have content, which is at most the number
+    of models ever uploaded.
+    """
+    cur.execute(
+        "SELECT id, hash, size_bytes FROM models WHERE content IS NOT NULL"
+    )
+    present = cur.fetchall()
+
+    cur.execute(
+        """
+        UPDATE models SET content = NULL
+         WHERE content IS NOT NULL
+           AND id NOT IN (
+               SELECT s.model_id FROM submissions s
+                WHERE s.model_id IS NOT NULL
+                  AND (s.is_active = 1
+                       OR s.id IN (
+                           SELECT v.submission_a FROM versus_records v
+                             JOIN records r ON r.id = v.record_id
+                            WHERE r.state IN ('created','dispatched')
+                           UNION
+                           SELECT v.submission_b FROM versus_records v
+                             JOIN records r ON r.id = v.record_id
+                            WHERE r.state IN ('created','dispatched')))
+           )
+        """
+    )
+    if cur.rowcount == 0:
+        return []
+
+    kept = {row[0] for row in cur.execute(
+        "SELECT id FROM models WHERE content IS NOT NULL")}
+    return [(digest, size) for (model_id, digest, size) in present
+            if model_id not in kept]
+
+
+def write_model_file(models_dir: str, *, digest: str, content: bytes) -> str:
+    """Put the bytes where `modelRef` points. Returns the path.
+
+    **The server writes the file; the payload only carries the path.** That is
+    contract §1.3 ①: a 64 MiB model never travels in JSON, and the driver reads
+    the same-machine file directly.
+
+    Content-addressed (`<sha256>.bin`), so two players uploading the same model
+    write the same file and there is no ordering question between them: an
+    existing file with the right name already has the right bytes, and the
+    hash is what named it.
+
+    Written via a temporary file in the same directory and renamed, so the
+    driver can never see a half-written blob: `os.replace` is atomic within a
+    filesystem, and a partially uploaded model read by a running game would be
+    a corrupt model, not a missing one.
+    """
+    import os
+    import tempfile
+
+    os.makedirs(models_dir, exist_ok=True)
+    path = os.path.join(models_dir, f"{digest}.bin")
+    if os.path.exists(path):
+        return path
+    handle, temporary = tempfile.mkstemp(dir=models_dir, suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as f:
+            f.write(content)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return path
 
 
 def active_submission(cur, *, user_id: int, problem_id: str,
@@ -76,7 +282,7 @@ def active_submission(cur, *, user_id: int, problem_id: str,
     """
     cur.execute(
         "SELECT id, code, code_hash, size_bytes, submitted_at, frozen_at,"
-        "       language"
+        "       language, model_id, model_bytes"
         "  FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
         (user_id, problem_id, track),
@@ -85,7 +291,7 @@ def active_submission(cur, *, user_id: int, problem_id: str,
     if row is None:
         return None
     (submission_id, code, digest, size, submitted_at, frozen_at,
-     language) = row
+     language, model_id, model_bytes) = row
     cur.execute(
         "SELECT COUNT(*) FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND frozen_at IS NOT NULL",
@@ -101,6 +307,11 @@ def active_submission(cur, *, user_id: int, problem_id: str,
         "track": track,
         "frozen": frozen_at is not None,
         "ever_frozen": cur.fetchone()[0] > 0,
+        # The model this submission carries (v11). `model_id` is None when it
+        # has none; `model_bytes` is what it paid, which the quota total needs
+        # and which is deliberately not recomputed from `models`.
+        "model_id": model_id,
+        "model_bytes": model_bytes,
     }
 
 

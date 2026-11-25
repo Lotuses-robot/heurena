@@ -28,6 +28,7 @@ from heurena_server.dispatch import api as dispatch_api
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
 from heurena_server.versus import advance as versus_advance
 from heurena_server.versus import api as versus_api, settle
+from heurena_server.versus import store as versus_store
 from heurena_server.versus.rules import languages as versus_languages
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 
@@ -39,7 +40,8 @@ COOKIE = "heurena_session"
 
 
 def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
-               static_dir: str | None = None, conn=None) -> FastAPI:
+               static_dir: str | None = None, conn=None,
+               models_dir: str | None = None) -> FastAPI:
     """Build the application.
 
     The SQLite connection is opened lazily, on startup, because it must belong
@@ -48,6 +50,9 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     `check_same_thread` exists to catch -- and it did.
 
     `conn` is accepted for tests, which drive the app in one thread.
+
+    `models_dir` is where `model.bin` blobs live and where `modelRef` points.
+    Defaulted from the configuration so a deployment sets it in one place.
     """
     dispatch_api.configure(
         handlers={"versus": settle.apply},
@@ -55,6 +60,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         problems_dir=problems_dir,
         gate=cfg.max_running_per_problem,
     )
+    dispatch_api.configure_models_dir(
+        models_dir if models_dir is not None else cfg.models_dir)
     core_api.configure(problems_dir=problems_dir)
 
     @asynccontextmanager
@@ -182,14 +189,33 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     #: no client sends a Content-Type with an empty body.
     _BODYLESS = {("POST", "/api/auth/logout")}
 
+    def _is_multipart_upload(request: Request) -> bool:
+        """Whether this request is the submission upload, in multipart form.
+
+        Matched on the **path suffix** rather than an exact string: the route
+        has `{problem_id}` and `{track}` in it, and the paths are the ones that
+        end in `/mysubmission`. Only that endpoint accepts multipart; a
+        multipart body sent anywhere else is still refused with 415, which is
+        what keeps the CSRF story to one route.
+        """
+        if request.method != "PUT":
+            return False
+        if not request.url.path.endswith("/mysubmission"):
+            return False
+        return request.headers.get("content-type", "").startswith(
+            "multipart/form-data")
+
     @app.middleware("http")
     async def _json_content_type(request: Request, call_next):
         # A write with a body must declare it as JSON: an HTML form cannot send
         # that content type, which is what blocks cross-site posts without a
-        # CSRF token.
+        # CSRF token. The one exception is the submission upload, which takes
+        # multipart as well -- a browser form upload is exactly what that format
+        # is for, and it is still blocked from cross-site use by `SameSite=Lax`
+        # plus the same-origin rule (docs/server-接口契约.md).
         if request.method in ("POST", "PUT") and (
             request.method, request.url.path
-        ) not in _BODYLESS:
+        ) not in _BODYLESS and not _is_multipart_upload(request):
             ctype = request.headers.get("content-type", "")
             if not ctype.startswith("application/json"):
                 # Read the body before answering, even though the answer does
@@ -394,24 +420,127 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     @app.put("/api/problem/{problem_id}/tracks/{track}/mysubmission")
     async def put_submission(problem_id: str, track: str, request: Request):
-        require_json(request)
+        """Store a submission: code, language, and optionally `model.bin`.
+
+        **Two content types, on purpose** (`规格-model.bin提交.md` §3.3):
+
+            application/json      {"code": ..., "language": ...}
+                                  the original client; still exactly right
+                                  when there is no model
+
+            multipart/form-data   code / language / model (a file, optional)
+                                  the only way to send a 64 MiB model without
+                                  base64 (which would be 85 MiB on the wire)
+
+        The content-type check is not the JSON-only middleware below any more:
+        this route is the one exception, because a browser's form upload cannot
+        declare itself JSON, and a CSRF attacker cannot forge a multipart body
+        either (the `SameSite=Lax` cookie + the same-origin rule are what stop
+        it, not the content type -- see docs/server-接口契约.md).
+        """
         user_id = await require_user(request)
-        payload = await body_of(request)()
+        ctype = request.headers.get("content-type", "")
         now = clock.now()
+
+        if ctype.startswith("multipart/form-data"):
+            code, language, model = await _multipart_submission(request)
+        else:
+            require_json(request)
+            payload = await body_of(request)()
+            code = payload.get("code")
+            language = payload.get("language")
+            model = None
+
+        # The blobs freed by collection are unlinked **after** `query` returns,
+        # which means after the transaction committed. Deleting them inside
+        # would unlink a file the rollback then restores as a row.
+        collected: list = []
+
         def work(cur):
             result = versus_api.put_submission(
                 cur,
                 user_id=user_id,
                 problem_id=problem_id,
                 track=track,
-                code=payload.get("code"),
-                language=payload.get("language"),
+                code=code,
+                language=language,
                 now=now,
                 max_bytes=cfg.code_max_bytes,
+                model=model,
+                collected=collected,
             )
             nudge(cur, now)
             return result
-        return await query(request, work)
+
+        try:
+            return await query(request, work)
+        finally:
+            if collected:
+                versus_api.collect_model_files(collected)
+
+    async def _multipart_submission(request: Request):
+        """Read the three parts of a submission form.
+
+        **`Content-Length` is checked before the body is read.** `body_of` has
+        no limit and the design's measurement was 170.7 MiB of peak memory for
+        a 64 MiB upload through `json.loads` (`规格-model.bin提交.md` §3.4);
+        multipart streams most of that away, but an unbounded reader is still
+        an unbounded allocation. The limit is the code's allowance plus a
+        model's plus 1 MiB of framing -- a correct request cannot exceed it.
+
+        The model part is read into memory, not spooled to a temp file: 64 MiB
+        is fine on a machine that admits 512 MB players, and the bytes are
+        written once to their content-addressed home anyway.
+
+        A malformed multipart body is a 400, and `python-multipart` missing is
+        a 500 with a message that says so -- FastAPI's own message ("install
+        python-multipart") points at the wrong layer when the deployment forgot
+        the dependency.
+        """
+        declared = request.headers.get("content-length")
+        limit = cfg.code_max_bytes + versus_store.MODEL_MAX_BYTES + 1024 * 1024
+        if declared is not None:
+            try:
+                if int(declared) > limit:
+                    raise errors.ApiError(
+                        413, "request_too_large",
+                        f"请求体超过 {limit} 字节（代码 + model.bin + 表单开销）")
+            except ValueError:
+                raise errors.ApiError(
+                    400, "bad_request", "Content-Length 不是整数") from None
+
+        try:
+            form = await request.form(max_files=1, max_fields=8)
+        except Exception as exc:                    # noqa: BLE001
+            raise errors.ApiError(
+                400, "bad_request", f"multipart 解析失败：{exc}") from exc
+
+        try:
+            code = form.get("code")
+            language = form.get("language")
+            upload = form.get("model")
+            model = None
+            if upload is not None and not isinstance(upload, str):
+                model = await upload.read()
+                if len(model) > versus_store.MODEL_MAX_BYTES:
+                    raise errors.ApiError(
+                        413, "model_too_large",
+                        f"model.bin 超过 "
+                        f"{versus_store.MODEL_MAX_BYTES // (1024 * 1024)} MiB")
+            elif isinstance(upload, str):
+                # A text part named `model` is a client bug; refuse rather than
+                # encode a string as if it were bytes.
+                raise errors.ApiError(
+                    400, "bad_request", "model 必须作为文件上传，不能是文本字段")
+        finally:
+            await _close_form(form)
+        return code, language, model
+
+    async def _close_form(form) -> None:
+        """Release the spooled temp files `request.form()` created."""
+        close = getattr(form, "close", None)
+        if close is not None:
+            await close()
 
     @app.get("/api/problem/{problem_id}/tracks/{track}/match")
     async def get_match(problem_id: str, track: str, request: Request):

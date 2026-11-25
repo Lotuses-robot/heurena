@@ -344,5 +344,78 @@ class TestSubmissionDigests(UpgradeCase):
         )
 
 
+class TestModelsTable(UpgradeCase):
+    """v11: `models` plus `submissions.model_id` / `model_bytes`.
+
+    The property that matters is the same one §TheTwoPathsAgree asserts for
+    everything else, applied here: an upgraded database and a fresh one must
+    agree, and every pre-v11 row must read as "paid nothing, no model".
+    """
+
+    def test_the_version_reaches_eleven(self):
+        migrations.run(self.conn)
+        self.assertGreaterEqual(migrations.latest_version(), 11)
+
+    def test_a_pre_v11_submission_has_no_model_and_paid_nothing(self):
+        """`model_bytes` is `NOT NULL DEFAULT 0` on purpose: every row that
+        existed before models did paid nothing, and that is the truth."""
+        migrations.run(self.conn)
+        rows = self.conn.execute(
+            "SELECT model_id, model_bytes FROM submissions ORDER BY id"
+        ).fetchall()
+        self.assertEqual(rows, [(None, 0), (None, 0)])
+
+    def test_a_model_survives_a_cleared_content(self):
+        """Collection sets `content = NULL`; the row and hash stay so the
+        reference is still valid."""
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO models (id,hash,content,size_bytes,created_at)"
+            " VALUES (1,'abc',X'00',1,?)", (NOW,))
+        self.conn.execute("UPDATE submissions SET model_id=1, model_bytes=1"
+                          " WHERE id=10")
+        self.conn.execute("UPDATE models SET content=NULL WHERE id=1")
+        row = self.conn.execute(
+            "SELECT m.hash, m.size_bytes, s.model_bytes"
+            "  FROM submissions s JOIN models m ON m.id=s.model_id"
+            " WHERE s.id=10").fetchone()
+        self.assertEqual(row, ("abc", 1, 1))
+
+    def test_a_model_row_cannot_be_deleted_while_referenced(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO models (id,hash,content,size_bytes,created_at)"
+            " VALUES (1,'abc',X'00',1,?)", (NOW,))
+        self.conn.execute("UPDATE submissions SET model_id=1 WHERE id=10")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("DELETE FROM models WHERE id=1")
+
+    def test_the_hash_is_unique(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO models (id,hash,content,size_bytes,created_at)"
+            " VALUES (1,'abc',X'00',1,?)", (NOW,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO models (id,hash,content,size_bytes,created_at)"
+                " VALUES (2,'abc',X'01',1,?)", (NOW,))
+
+    def test_a_fresh_database_has_the_same_model_columns(self):
+        """The `TestTheTwoPathsAgree` check in miniature, named after v11 so a
+        failure points at the right migration."""
+        upgraded = open_memory()
+        fresh = open_memory()
+        try:
+            build_v1(upgraded)
+            migrations.run(upgraded)
+            build_v2(fresh)
+            self.assertEqual(shape(upgraded)["models"], shape(fresh)["models"])
+            self.assertEqual(shape(upgraded)["submissions"],
+                             shape(fresh)["submissions"])
+        finally:
+            upgraded.close()
+            fresh.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (8, "008_submission_digest.sql"),
     (9, "009_submission_language.sql"),
     (10, "010_snapshot_language.sql"),
+    (11, "011_models.sql"),
 )
 
 

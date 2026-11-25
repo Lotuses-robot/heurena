@@ -6,6 +6,25 @@
 -- Nothing in core or dispatch may reference these tables (see
 -- docs/server-模块划分.md §五).
 
+-- A submission's optional `model.bin` (v11). Its own table because it is up to
+-- 64 MiB of bytes, and putting that on the submission row would make every
+-- `SELECT code` a 64 MiB read. `hash` is sha256 of the content, for the player
+-- to compare; `id` is the foreign key `submissions.model_id` points at.
+--
+-- **Rows are never deleted.** Collection sets `content = NULL` and keeps `id`,
+-- `hash` and `size_bytes`, so the reference stays valid and the interface can
+-- still say what the model was. See migrations/011_models.sql for the full
+-- reasoning, including why the quota lives on the submission.
+CREATE TABLE models (
+  id         INTEGER PRIMARY KEY,
+  hash       TEXT    NOT NULL UNIQUE,
+  content    BLOB,
+  size_bytes INTEGER NOT NULL,
+  created_at TEXT    NOT NULL
+);
+
+CREATE INDEX models_with_content ON models(id) WHERE content IS NOT NULL;
+
 -- One row per submission. The history is kept: when something goes wrong,
 -- "what did he submit at the time" is worth having.
 --
@@ -27,6 +46,15 @@ CREATE TABLE submissions (
   -- Python, which is what the default states. Read by name only: the server
   -- never interprets the source itself.
   language     TEXT    NOT NULL DEFAULT 'python',
+  -- The optional model.bin this submission carries (v11), and how much upload
+  -- quota this row paid for it. `model_bytes` is on the submission, not
+  -- derived from `models`, because quota is charged per submission and never
+  -- refunded -- summing the models would silently deduplicate.
+  --
+  -- `model_bytes` is NOT NULL DEFAULT 0, so a row written before v11 (or one
+  -- that reused the previous model) pays nothing, which is the truth.
+  model_id     INTEGER REFERENCES models(id),
+  model_bytes  INTEGER NOT NULL DEFAULT 0,
   submitted_at TEXT    NOT NULL,
   is_active    INTEGER NOT NULL DEFAULT 1,
   frozen_at    TEXT
@@ -36,6 +64,10 @@ CREATE TABLE submissions (
 -- unique index is what enforces it; the application never has to check.
 CREATE UNIQUE INDEX submissions_one_active
   ON submissions(user_id, problem_id, track) WHERE is_active = 1;
+
+-- The quota query sums `model_bytes` for one (user, problem); this keeps it a
+-- range scan over that player's rows rather than a table scan.
+CREATE INDEX submissions_model_bytes ON submissions(user_id, problem_id);
 
 -- The rows the startup backfill has not filled in yet (v8). Partial, so a
 -- database with no NULLs pays nothing to keep it.

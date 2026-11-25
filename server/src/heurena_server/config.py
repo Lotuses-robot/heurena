@@ -39,6 +39,15 @@ class Config:
     code_max_bytes: int = 256 * 1024
     password_min_length: int = 8
 
+    #: Where `model.bin` blobs live, and the root `modelRef` is built from.
+    #:
+    #: **An absolute path on a native filesystem, not `/mnt`.** The driver
+    #: reads these files during an evaluation and the whole point of the path
+    #: contract is that same-machine reads are cheap; on 9p they are not, and
+    #: the repository itself lives on `/mnt/d` (`CLAUDE.md`'s deployment note
+    #: already says SQLite cannot live there for the same class of reason).
+    models_dir: str = "/srv/heurena/models"
+
     #: Set by --secure-cookies in production. Off by default so local http
     #: development works; forgetting it in production sends the cookie in the
     #: clear, which docs/server-接口契约.md records as an accepted limitation.
