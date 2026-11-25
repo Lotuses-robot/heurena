@@ -103,31 +103,23 @@ class TestCompileCommands(unittest.TestCase):
         self.assertIn("*link_args", runner)
 
     def test_the_memory_ceilings_match_checkpack(self):
-        """The same cross-repository number, in a third place.
+        """**Obsolete since the isolate migration, and kept as a tombstone.**
 
-        `languages.py` raises a compiled player to 512; `checkpack` has to
-        check the budget against that number but cannot import the sandbox.
-        The two are kept in step by a comment on each side and this test --
-        a silent drift makes `--check-pack` pass a pack that OOMs in
-        production, which is exactly what M3 was.
+        This test existed because `checkpack` had its own copy of the sandbox's
+        per-language memory ceiling (`DEFAULT_LANGUAGE_MEM_MB`). With
+        `playerMemMb` in `meta.json` there is one number per pack and no
+        per-language adjustment left to compare: the driver applies
+        `limits.playerMemMb` to every player's box, whatever it is written in.
+
+        It now asserts the absence, so the old mechanism cannot come back by
+        accident -- a pack's `playerMemMb` **is** the box's limit.
         """
         from heurena_server.core import checkpack
 
-        for name, language in self.table.LANGUAGES.items():
-            base = {"memMb": 1}             # the smallest a pack could declare
-            raised = language.limits(base)["memMb"]
-            if raised <= base["memMb"]:
-                self.assertNotIn(
-                    name, checkpack.DEFAULT_LANGUAGE_MEM_MB,
-                    f"{name} does not raise the ceiling, but checkpack has a "
-                    f"default for it")
-                continue
-            self.assertEqual(
-                checkpack.DEFAULT_LANGUAGE_MEM_MB.get(name), raised,
-                f"{name}: the sandbox raises a player to {raised} MB but "
-                f"checkpack's default is "
-                f"{checkpack.DEFAULT_LANGUAGE_MEM_MB.get(name)!r}; the budget "
-                f"check would use the wrong number")
+        self.assertFalse(
+            hasattr(checkpack, "DEFAULT_LANGUAGE_MEM_MB"),
+            "checkpack must not carry a per-language memory table any more: "
+            "meta.json's limits.playerMemMb is the only per-player number")
 
 
 class TestValidation(unittest.TestCase):
