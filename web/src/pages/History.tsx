@@ -1,13 +1,4 @@
-/**
- * `/problem/:id/:track/history?user=<name>`.
- *
- * The path says what to look at, the query says which one.
- *
- * **Everything is in this file on purpose.** The data half (segments, runs,
- * axis scale) has no React in it, but nothing else imports it -- splitting it
- * out only meant two files to open when changing one chart. If a second chart
- * ever needs these helpers, that is the moment to move them out, not before.
- */
+/** `/problem/:id/:track/history?user=<name>` */
 import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type TouchEvent } from 'react';
 import { Link, useLoaderData } from 'react-router';
 import { api } from '../api/client';
@@ -19,12 +10,7 @@ import EloRating from '../components/EloRating';
 // ── data: events to points and segments ─────────────────────────────
 type HistoryItem = HistorySubmitEvent | HistoryGameEvent;
 
-/**
- * 一段代码的对局区间：从这次提交开始，到下一次提交之前。
- *
- * 为什么按提交分段而不是按时间：选手真正想知道的是「换代码前后有没有变好」，
- * 而换代码的时刻就是提交事件。时间轴上的空白（几天没打）不携带这个信息。
- */
+/** 一段代码的对局区间：这次提交开始，下次提交之前。 */
 type Segment = {
     index: number;
     /** 这一段跑的提交 id / 代码哈希 / 语言；段开头没有提交事件时为 null。 */
@@ -85,12 +71,7 @@ function newSegment(index: number): Segment {
 }
 
 
-/**
- * 一次遍历，同时得到分段和对局点。
- *
- * 为什么只遍历一次：`items` 是按时间排好的，边扫边分段比「先分组再排序」
- * 少一次排序，也少一个「顺序不一致」的可能。
- */
+/** 遍历一次，得到分段和对局点。 */
 function buildSeries(items: HistoryItem[]): Series {
     const segments: Segment[] = [];
     let current = newSegment(0);
@@ -151,13 +132,7 @@ function buildSeries(items: HistoryItem[]): Series {
     return { points, segments, games, skipped };
 }
 
-/**
- * 把点按「连续局号」切成几段折线。
- *
- * 为什么不画一条穿到底的线：rating 模式下缺评分的局（违规、历史数据）
- * 中间会留空。把左右两点直接连起来，等于声称那几局的评分是线性变化的，
- * 而实际上它根本没结算。断开比撒谎好。
- */
+/** 按连续局号切成几段线：缺评分的局（违规）断开，不连过去。 */
 function splitRuns(points: Point[]): Point[][] {
     const runs: Point[][] = [];
     let run: Point[] = [];
@@ -183,15 +158,7 @@ function niceStep(span: number, target: number): number {
     return mult * pow;
 }
 
-/**
- * 给一组值算纵轴：包含全部值的「好看」区间和刻度。
- *
- * `minSpan` 是**最小可见跨度**。没有它，一段 1502 → 1504 的评分会被拉满
- * 整个画布，看起来像大起大落。给一个下限，等于承诺「小于这个幅度的变化
- * 看起来就是平的」。
- *
- * `min` / `max` 用来卡死边界，胜率用它锁在 0..100%。
- */
+/** 算纵轴区间和刻度。`minSpan` 保证小幅波动不会被拉满画布。 */
 function niceScale(
     values: number[],
     options: { minSpan?: number; target?: number; min?: number; max?: number } = {},
@@ -231,9 +198,7 @@ function niceScale(
 
 
 // ── drawing ──────────────────────────────────────────────────────────
-/** Plain SVG, no chart library: a line, axes and a hover is not worth a
- * dependency tree. Colours come from PicoCSS variables so light and dark both
- * work without a second palette. */
+/** 纯 SVG，不引图表库。颜色用 PicoCSS 变量，深浅主题自动跟随。 */
 
 /** 画布尺寸。用 viewBox 缩放，所以这里写多少都不影响实际像素宽度。 */
 const W = 760;
@@ -242,13 +207,7 @@ const M = { top: 16, right: 16, bottom: 30, left: 48 };
 const INNER_W = W - M.left - M.right;
 const INNER_H = H - M.top - M.bottom;
 
-/**
- * 评分纵轴的最小可见跨度。
- *
- * 没有它，1502 → 1504 的变化会被拉满整个画布，看起来像崩盘。
- * 100 分 ≈ 三个 K 值（32）的波动，也是「实力明显不同」的常用门槛：
- * 小于 100 分的变化，图上看起来就该是平的。
- */
+/** 纵轴最小跨度，否则 2 分的变化会被拉满整个画布。 */
 const RATING_MIN_SPAN = 100;
 
 /** 点太多时不画每个点（否则是一条粗线），只保留悬停高亮和末点。 */
@@ -264,12 +223,10 @@ function fmtDateTime(iso: string): string {
 
 
 function RatingChart({ series, id }: { series: Series; id: string }) {
-    // `null` 表示没有悬停，读数区显示最后一点。
-    // 悬停索引是**点数组**的索引，不是局号：点数组会跳过错过的局，两者不能混用。
+    // `null` = 没有悬停，显示最后一点。索引是点数组的，不是局号。
     const [hovered, setHovered] = useState<number | null>(null);
 
-    // 依赖只写 `series`：`series.points` 是 `series` 的一部分，
-    // 而 `series.points.map(...)` 每次渲染都是新数组，写进依赖等于白算。
+    // 依赖只写 `series`，`points.map` 每次都是新数组。
     const scale = useMemo(
         () => niceScale(series.points.map(p => p.value), { minSpan: RATING_MIN_SPAN, target: 5 }),
         [series],
@@ -288,15 +245,7 @@ function RatingChart({ series, id }: { series: Series; id: string }) {
     }
 
     const games = series.games;
-    /**
-     * The x axis is the game number, not the clock.
-     *
-     * A player reads this chart as "how am I doing", and the unit of that is
-     * games played. Spacing by time would squeeze the active stretches into a
-     * corner whenever there is a quiet week. The real id of each game
-     * (`recordId`) rides on the point itself, shown on hover and linked to
-     * its record page.
-     */
+    // 横轴是局序号；真实局编号（recordId）在悬停读数里。
     const dx = games > 1 ? INNER_W / (games - 1) : 0;
     const xFor = (game: number) => M.left + (game - 1) * dx;
     const yFor = (value: number) => M.top
@@ -312,21 +261,11 @@ function RatingChart({ series, id }: { series: Series; id: string }) {
     const xTicks: number[] = [];
     for (let g = 1; g <= games; g += xStep) xTicks.push(g);
 
-    /**
-     * A boundary sits halfway between the last game of one segment and the
-     * first of the next. Nothing happens in between, so that midpoint is the
-     * submit moment without needing a timestamp.
-     */
+    // 段边界落在两段之间的中点；中间没有对局，中点就是提交时刻。
     const boundaries = series.segments.slice(1).map(seg =>
         seg.firstGame > 0 ? xFor(seg.firstGame - 0.5) : null);
 
-    /**
-     * Pointer position -> nearest point, by game number.
-     *
-     * The hit layer is a `<rect>` covering the plot, so its CSS width is
-     * `INNER_W` viewBox units rendered. The x axis is the game number, so the
-     * position maps to a game and the nearest point is the one closest to it.
-     */
+    // 鼠标位置按点击层宽度换算成局号，取最近的点。
     const nearest = (clientX: number, rect: DOMRect): number => {
         const ratio = rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
         const targetGame = 1 + Math.min(1, Math.max(0, ratio)) * (games - 1);
@@ -536,12 +475,7 @@ function RatingChart({ series, id }: { series: Series; id: string }) {
     );
 }
 
-/**
- * 每段代码的战绩表。
- *
- * 图给形状，表给准确数字；同时照顾读屏和色觉障碍——不靠颜色也能拿到
- * 每个数。这也是数据可视化里「图不能是唯一的读数途径」的做法。
- */
+/** 每段代码的战绩表：图给形状，表给准确数字。 */
 function SegmentTable({ series, id }: { series: Series; id: string }) {
     if (series.segments.length === 0) return null;
     return (

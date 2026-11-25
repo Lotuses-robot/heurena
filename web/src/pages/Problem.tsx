@@ -160,8 +160,7 @@ function MatchRouter({ submission, match, actionData, track }: { submission: Sub
  * 1. **可选的文件输入**（`accept=".bin"`）。不选 = 沿用上一次的模型。
  * 2. **上传前的本地检查**：超过 64 MiB 直接拦下，不浪费一次上传；
  *    并显示「这次会扣多少配额」。
- * 3. **配额与模型状态**：加载时读 `/mysubmission` 的四个字段，提交后用
- *    回执里的四个字段更新——两者形状一样，所以 `ModelState` 只写一次。
+ * 3. **配额与模型状态**：读 `/mysubmission` 的四个字段。
  */
 function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }: {
     user: null | User,
@@ -339,7 +338,7 @@ function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }
                     ? (<button disabled>{ <>代码已提交 - { receipt.language }-{ receipt.codeHash.substring(0, 7) }</> }</button>)
                     : (<button>提交！</button>) }
 
-            {shown && <SubmitStatus submission={shown} receipt={receipt} />}
+            {shown && <SubmitStatus submission={shown} model={submission ?? null} />}
         </Form>
     );
 }
@@ -350,11 +349,22 @@ function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }
  * 分三行而不是挤成一句，因为它们是三个不同的问题：
  * 「我刚才那次提交成功了吗」「我现在挂着哪个模型」「我还有多少额度」。
  */
-function SubmitStatus({ submission, receipt }: { submission: SubmissionMeta, receipt: SubmissionReceipt | null }) {
+function SubmitStatus({ submission, model }: {
+    submission: SubmissionMeta;
+    /** The model as `/mysubmission` reports it, not as the receipt does.
+     *
+     * The two `modelBytes` mean different things: the receipt's is "what this
+     * submit was charged" (0 when it reused the previous model), the
+     * endpoint's is "how big the current model is". Showing the receipt's
+     * here made every page load say "本次上传" -- after a refresh there was no
+     * submit, only a model that exists. */
+    model: SubmissionMeta | null;
+}) {
     const hasQuota = submission.quotaTotalBytes > 0;
+    const shownModel = model ?? submission;
     return (
         <div className="submit-status">
-            <ModelState modelBytes={submission.modelBytes} modelHash={submission.modelHash} />
+            <ModelState modelBytes={shownModel.modelBytes} modelHash={shownModel.modelHash} />
             {hasQuota
                 ? <QuotaBar used={submission.quotaUsedBytes} total={submission.quotaTotalBytes} label="本赛道上传配额" />
                 : (
@@ -362,9 +372,6 @@ function SubmitStatus({ submission, receipt }: { submission: SubmissionMeta, rec
                         读不到配额（提交还没有返回模型信息）。刷新页面再试。
                     </small>
                 )}
-            {receipt?.replacedId
-                ? <small className="muted">顶替了提交 #{receipt.replacedId}。</small>
-                : null}
         </div>
     );
 }
@@ -782,26 +789,13 @@ export function ModelState({ modelBytes, modelHash }: {
     modelHash: string | null;
 }) {
     if (!modelHash) return null;
-
-    const inherited = modelBytes === 0;
     return (
         <div className="model-state">
             <div className="model-state-line">
-                {inherited ? (
-                    <>
-                        <span className="tag tag--outline tag--sm">沿用上次</span>
-                        {' '}这条提交没有更换模型，<b>不扣配额</b>。
-                    </>
-                ) : (
-                    <>
-                        <span className="tag tag--primary tag--sm">本次上传</span>
-                        {' '}模型 {formatMiB(modelBytes)}，<b>已扣配额</b>。
-                    </>
-                )}
+                当前模型 <b>{formatMiB(modelBytes)}</b>
             </div>
             <div className="model-state-line model-hash">
-                模型哈希 <code>{modelHash.slice(0, 16)}…</code>
-                {/* 哈希是公开的（清单 §3.3）：让人能确认「换没换模型」而看不见内容。 */}
+                <code>{modelHash.slice(0, 16)}…</code>
             </div>
         </div>
     );

@@ -527,3 +527,60 @@ h3 a:focus-visible {
     .history-user input { width: 100%; }
     .chart-readout { font-size: .8125rem; }
 }
+/* ---------------------------------------------------------------------------
+ * Markdown in dark mode.
+ *
+ * `github-markdown-css` defines its colours as custom properties on
+ * `.markdown-body` -- but only the light values, and its own
+ * `prefers-color-scheme: dark` block is empty (the package ships the dark
+ * palette as a separate file). So in dark mode the text stays near-black
+ * while Pico has already turned the page background dark, and code blocks
+ * become unreadable: dark text on a dark panel.
+ *
+ * Rather than importing a second stylesheet that would also override the
+ * light theme, point the same variables at Pico's own colours. Pico is the
+ * one that knows whether it is in dark mode, so there is one source of truth.
+ * The selectors mirror Pico's own: an explicit `data-theme` wins, otherwise
+ * the OS preference decides.
+ */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .markdown-body {
+        --fgColor-default: var(--pico-color);
+        --fgColor-muted: var(--pico-muted-color);
+        --fgColor-accent: var(--pico-primary);
+        --bgColor-default: transparent;
+        --bgColor-muted: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+        --bgColor-neutral-muted: rgba(127, 127, 127, .2);
+        --borderColor-default: var(--pico-muted-border-color);
+        --borderColor-muted: var(--pico-muted-border-color);
+    }
+}
+
+[data-theme="dark"] .markdown-body {
+    --fgColor-default: var(--pico-color);
+    --fgColor-muted: var(--pico-muted-color);
+    --fgColor-accent: var(--pico-primary);
+    --bgColor-default: transparent;
+    --bgColor-muted: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+    --bgColor-neutral-muted: rgba(127, 127, 127, .2);
+    --borderColor-default: var(--pico-muted-border-color);
+    --borderColor-muted: var(--pico-muted-border-color);
+}
+
+/* Highlight.js ships one theme per file and we import the light one, whose
+ * `.hljs` rule hard-codes `color:#24292e; background:#fff`. In dark mode that
+ * is near-black text on a white block inside a dark page -- the code looks
+ * missing. The token colours are left alone: they were chosen to be legible
+ * on a light panel, and at 100% opacity on Pico's dark surface most of them
+ * still are. Only the two hard-coded values are replaced. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .hljs {
+        color: var(--pico-color);
+        background: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+    }
+}
+
+[data-theme="dark"] .hljs {
+    color: var(--pico-color);
+    background: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+}
