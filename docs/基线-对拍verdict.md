@@ -46,13 +46,23 @@ reverse 的三行迁移后仍应是 `b_win / reversed:five` / `b_win / reversed:
 
 ## 三、迁移后必须成立的五条
 
-1. **gomoku 的 7 行 verdict 逐字一致**（`a_win / five_in_a_row` 等）。
-2. **reverse 的 7 行 verdict 逐字一致**（含那 3 个「FAIL」行）。
+> **§五 的勘误改了这一节第 1、2 条里的 `player-crashes` 两行。**
+> 那两行现在应复现 `a_violation / crashed`，不是 `unresponsive`。
+
+1. **gomoku 的 7 行 verdict**：6 行逐字一致，`player-crashes` 是
+   `a_violation / crashed`（§五）。
+2. **reverse 的 7 行 verdict**：同上（含那 3 个「FAIL」行）。
 3. **`recovers-from-outage` 仍然 19 秒左右**——它是唯一测长轮询恢复的用例。
 4. **`player-burns-cpu` 仍是 `a_violation / limit:cpu`**——这是 CPU 预算的锚点。
    注意 gomoku 10.1 s、reverse 5.1 s，**这正是两个包 `cpuMs` 不同的体现**
    （10000 和 5000），迁移后应保持同样的比例。
 5. **跑完 `/var/lib/isolate` 和 cgroup 全空**（隔离层换了，泄漏判据不变）。
+
+**外加一条 §五 之后新增的**：
+
+6. **正常结束的对局，双方玩家有真实的 `cpuMs` / `memPeakKb`**。
+   这是验收查出的 B1（`kill()` 用 SIGKILL 导致 isolate 没写 meta），
+   已修（执行层 `2c0bbdf`）。判据：`cpuMs > 0` 且 `status != internal_error`。
 
 ---
 
@@ -66,3 +76,64 @@ reverse 的三行迁移后仍应是 `b_win / reversed:five` / `b_win / reversed:
 
 **教训**：跨仓库的配套改动不能分两次上线。这次两个 commit 都在了（`8d20728` + `86ea996`），
 生产没问题，但下次要一次做完、一起验。
+
+---
+
+## 五、勘误：`player-crashes` 那两行（2026-11-25）
+
+**这张表里有两行不是「设计的行为」，是竞态的副产品。** 原文保留在下面，
+但这张表的这两行不再作为判据。
+
+| 包 | 本表记录的 | 迁移后实际 |
+|---|---|---|
+| gomoku | `a_violation / unresponsive` | `a_violation / crashed` |
+| gomoku-reverse | `a_violation / unresponsive` | `a_violation / crashed` |
+
+### 为什么说新值才是对的
+
+**判据不是「新代码跑出来什么」，是 `judge.py` 自己想要什么。** 两处证据：
+
+**证据一，`DEATHS` 表的注释（`problems/gomoku/judge.py:63-65`）**：
+
+> `killed` 和 `ok` **故意不在表里**。`killed` 表示 judge 结束了进程
+> （对局结束时它杀掉双方），`ok` 表示它干净退出——**两者都不是「对局中死亡」**。
+
+**证据二，`_refine` 的注释（`judge.py:446-448`）**：
+
+> 事实里有具体原因时就写具体原因；**`crashed` 读起来比一个泛泛的词好**，
+> 写提交的人值得知道那是 CPU 超限还是段错误。
+
+`unresponsive` 是 `DEATHS.get(status, "unresponsive")` 的**兜底**——给「状态不在表里」
+留的出口，不是给某个场景设计的答案。
+
+### 旧值是怎么来的
+
+`kill()` 在子进程死后 **0 ms** 到达时，读到 `killed`；**50 ms** 到达时读到 `nonzero_exit`。
+这个竞态 `judge.py:415-419` 自己写了实测记录。旧实现撞 0 ms → `killed` →
+不在 `DEATHS` 里 → 兜底 `unresponsive`。
+
+**玩家其实已经崩溃了（`NameError`，exit 1）**，只是诊断数据被 `kill()` 抢了先。
+
+### 实测的确定性
+
+新实现连跑 **20 次，20 次都是 `crashed`**：
+
+```bash
+# server/tools/dev/race_player_crashes.sh
+run 1:  REGRESSION player-crashes  0.2s  a_violation / crashed
+...
+run 20: REGRESSION player-crashes  0.2s  a_violation / crashed
+```
+
+不是「这次跑到另一侧了」，是**新实现稳定地给出表里那个值**。
+
+### 所以
+
+**判据表改成：这两行应复现 `a_violation / crashed`。**
+
+理由不是「新代码就这样」，是**旧值来自一个竞态，而新值正是 `DEATHS` 表写的答案**。
+两者判负方向完全一致（都是 `a_violation`），只有 reason 的措辞变了——
+而题面只说「程序崩溃或异常退出」（`statement.md:96`），两种措辞都在这个描述内。
+
+**改基线不等于降低标准。** 如果新实现给出的是 `unresponsive`，那才是回归——
+说明它又掉回兜底了。
