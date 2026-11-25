@@ -6,11 +6,13 @@
   "startsAt": "2026-11-23T00:00:00Z",
   "endsAt": "2027-06-01T00:00:00Z",
   "estimatedDurationMs": 20000,
-  "totalMemoryMb": 1152,
-  "languageMemMb": {
-    "cpp": 512,
-    "c": 512
+  "limits": {
+    "cpuMs": 5000,
+    "wallMs": 30000,
+    "playerMemMb": 512,
+    "procLimit": 8
   },
+  "judgeMemMb": 64,
   "resources": [
     "demo.py",
     "demo.cpp",
