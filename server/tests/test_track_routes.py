@@ -173,6 +173,11 @@ class TestSubmissions(TrackRouteCase):
         The old response carried `code`, which made this endpoint the one way
         to recover a submission. That is gone: a client keeps its own copy,
         and the hash is enough to tell "unchanged" from "different".
+
+        **The exact key set is asserted on purpose.** It is a lock, not a
+        convenience: a field added here without thinking would be a way to
+        leak the source back out. The model fields below were added
+        deliberately (v11) and carry no content -- size and hash only.
         """
         self.put("ai", "print('secret algorithm')")
         body = self.client().get(
@@ -181,9 +186,18 @@ class TestSubmissions(TrackRouteCase):
         self.assertNotIn("secret algorithm", json.dumps(body))
         # `language` joined the identity fields in v9: it names what the
         # program is written in, not what it says.
+        #
+        # `model*` and `quota*` joined in v11. Reusing the last model is the
+        # default on resubmit, so a freshly loaded page has to be able to say
+        # whether one is attached and how much quota is gone -- quota is never
+        # refunded, so not showing it is how someone overruns it.
         self.assertEqual(set(body), {"id", "codeHash", "submittedAt",
-                                     "sizeBytes", "language", "frozen"})
+                                     "sizeBytes", "language", "frozen",
+                                     "modelBytes", "modelHash",
+                                     "quotaUsedBytes", "quotaTotalBytes"})
         self.assertEqual(body["language"], "python")
+        self.assertEqual(body["modelBytes"], 0)
+        self.assertIsNone(body["modelHash"])
 
     def test_an_unknown_track_is_404(self):
         response = self.put("nope")

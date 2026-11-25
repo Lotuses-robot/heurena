@@ -244,5 +244,78 @@ class TestQuotaOverHTTP(RouteCase):
         self.assertEqual(body["quotaUsedBytes"], MIB)
 
 
+class TestTheModelIsVisibleWithoutUploading(RouteCase):
+    """`GET /mysubmission` has to answer "what am I carrying".
+
+    Resubmitting without a file reuses the previous model and charges nothing,
+    so a client that has just loaded the page cannot otherwise tell whether a
+    model is attached or how much of the 512 MiB quota is gone. Quota is never
+    refunded, so this is not cosmetic.
+    """
+
+    get_path = "/api/problem/gomoku/tracks/main/mysubmission"
+
+    def get(self):
+        return self.client().get(self.get_path).json()
+
+    def test_a_page_load_after_an_upload_sees_the_model(self):
+        uploaded = self.put_form(model=b"WEIGHTS" * 1000).json()
+        body = self.get()
+        self.assertEqual(body["modelBytes"], uploaded["modelBytes"])
+        self.assertEqual(body["modelHash"], uploaded["modelHash"])
+        self.assertEqual(body["quotaUsedBytes"], uploaded["quotaUsedBytes"])
+
+    def test_a_reused_model_still_shows_its_size(self):
+        """`model_bytes` on this row is 0 (nothing was charged), but the model
+        it inherited is still attached and must still be visible."""
+        self.put_form(model=b"W" * 5000)
+        self.put_form(code="a second submission, no file")
+        body = self.get()
+        self.assertEqual(body["modelBytes"], 0,
+                         "this row paid nothing, by design")
+        self.assertIsNotNone(body["modelHash"],
+                             "the inherited model is still attached")
+
+    def test_a_submission_without_a_model_reports_none(self):
+        self.put_form(code="no model here")
+        body = self.get()
+        self.assertEqual(body["modelBytes"], 0)
+        self.assertIsNone(body["modelHash"])
+
+    def test_the_quota_total_is_the_store_constant(self):
+        self.put_form(model=b"x")
+        self.assertEqual(self.get()["quotaTotalBytes"],
+                         store.UPLOAD_QUOTA_BYTES)
+
+
+class TestCollectedModelsStayAnswerable(RouteCase):
+    """Collection drops the content, not the row (`011_models.sql`).
+
+    The size and hash survive so "this program carried a 16.8 MB model, hash
+    abc…" stays true after the bytes are gone. That is the whole reason the
+    row is never deleted.
+    """
+
+    def test_the_public_detail_reports_the_model_without_the_bytes(self):
+        model = b"WEIGHTS" * 100          # 7 bytes each
+        body = self.put_form(model=model, code="print(1)").json()
+        sid = body["id"]
+
+        detail = self.client().get(
+            f"/api/problem/gomoku/submission/{sid}").json()
+        self.assertEqual(detail["modelBytes"], len(model))
+        self.assertEqual(detail["modelHash"], body["modelHash"])
+        # The bytes are not in the response, and neither is the internal id.
+        self.assertNotIn("models", json.dumps(detail))
+        self.assertNotIn("modelId", detail)
+
+    def test_a_submission_without_a_model_says_zero(self):
+        sid = self.put_form(code="print(2)").json()["id"]
+        detail = self.client().get(
+            f"/api/problem/gomoku/submission/{sid}").json()
+        self.assertEqual(detail["modelBytes"], 0)
+        self.assertIsNone(detail["modelHash"])
+
+
 if __name__ == "__main__":
     unittest.main()

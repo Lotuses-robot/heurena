@@ -36,7 +36,28 @@ class Config:
     long_poll_retry_seconds: float = 1.0
 
     session_ttl_days: int = 30
+
+    #: The most source one submission may carry, in UTF-8 bytes.
+    #:
+    #: **This is the line between "enough for an algorithm" and "not enough
+    #: for a model", and that is deliberate.** The number comes from
+    #: `docs/设计-大代码提交格式.md`: 256 KiB holds roughly 100k float32
+    #: parameters once compressed, which is enough for a toy policy network
+    #: and not enough to beat a search. Weights belong in `model.bin`
+    #: (64 MiB per upload, 512 MiB per person per problem), not in the source.
+    #:
+    #: Raising it would also cost real memory on every dispatch: the code is
+    #: read and inlined into the `/work` payload, and every submission row
+    #: keeps its code forever. For scale, the reference player is 11.6 KiB and
+    #: the packs' judges are 23 KiB -- real code sits 20x under the limit.
+    #:
+    #: **Known and accepted:** a player can hide ~190 KiB of data inside the
+    #: source (base64), which does not count against the model quota. It is
+    #: not worth blocking -- the payoff (190 KiB) against the quota (512 MiB)
+    #: is negligible, and the source is public, so a hidden weight is not
+    #: hidden.
     code_max_bytes: int = 256 * 1024
+
     password_min_length: int = 8
 
     #: Where `model.bin` blobs live, and the root `modelRef` is built from.

@@ -100,6 +100,17 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
     `codeHash` is what makes the id useful: two submissions with the same
     hash are the same program, so a client can tell "unchanged" from
     "different" without seeing either.
+
+    **The model fields are here because "reuse the last one" needs them.**
+    Uploading again without a file reuses the previous model and charges
+    nothing (`设计-model.bin数据结构与流程.md` §2.3), so a client that has just
+    loaded the page cannot otherwise tell whether a model is attached, how big
+    it is, or how close the player is to the 512 MiB quota. Quota is never
+    refunded, so not showing it is not a cosmetic gap -- it is how someone
+    overruns it by accident.
+
+    `modelHash` survives collection: the row keeps its hash and size after the
+    content is dropped, so "it was this file" stays answerable.
     """
     row = store.active_submission(
         cur, user_id=user_id, problem_id=problem_id, track=track
@@ -113,6 +124,11 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
         "sizeBytes": row["size_bytes"],
         "language": row["language"],
         "frozen": row["frozen"],
+        "modelBytes": row["model_bytes"],
+        "modelHash": store.model_hash_of(cur, row["model_id"]),
+        "quotaUsedBytes": store.upload_quota_used(
+            cur, user_id=user_id, problem_id=problem_id),
+        "quotaTotalBytes": store.UPLOAD_QUOTA_BYTES,
     }
 
 

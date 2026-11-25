@@ -127,6 +127,26 @@ UPLOAD_QUOTA_BYTES = 512 * 1024 * 1024
 MODEL_MAX_BYTES = 64 * 1024 * 1024
 
 
+def model_hash_of(cur, model_id: int | None) -> str | None:
+    """The sha256 of a `models` row, or None when there is no model.
+
+    **Kept after collection.** Collection sets `content = NULL` and leaves the
+    row, so this answers "which file was it" for a model that is no longer on
+    disk (`011_models.sql`). The interface can therefore say "carried a 16.8 MB
+    model, hash abc…" forever, which is the whole reason the row is not
+    deleted.
+
+    A `model_id` that names no row means the database and the schema disagree;
+    that is not this function's problem to report, and None is the honest
+    answer for "no model to name".
+    """
+    if model_id is None:
+        return None
+    row = cur.execute(
+        "SELECT hash FROM models WHERE id=?", (model_id,)).fetchone()
+    return row[0] if row is not None else None
+
+
 def upload_quota_used(cur, *, user_id: int, problem_id: str) -> int:
     """How much upload quota this player has spent on this problem.
 
@@ -1067,7 +1087,8 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
     """
     cur.execute(
         "SELECT s.id, s.user_id, s.problem_id, s.track, s.submitted_at,"
-        "       s.is_active, s.frozen_at, s.code_hash, s.size_bytes, s.language"
+        "       s.is_active, s.frozen_at, s.code_hash, s.size_bytes, s.language,"
+        "       s.model_id"
         "  FROM submissions s WHERE s.id=?",
         (submission_id,),
     )
@@ -1075,7 +1096,7 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
     if row is None:
         return None
     (sid, user_id, problem_id, track, submitted_at, is_active, frozen_at,
-     digest, size, language) = row
+     digest, size, language, model_id) = row
 
     cur.execute(
         "SELECT tag, count FROM submission_stats WHERE submission_id=?",
@@ -1110,6 +1131,24 @@ def submission_stats(cur, *, submission_id: int) -> dict | None:
         "submittedAt": submitted_at,
         "isActive": bool(is_active),
         "frozen": frozen_at is not None,
+        # The model this program carried (v11). **Size and hash only, never the
+        # content and never `models.id`.**
+        #
+        # Size is meaningful contest information: a 60 MiB network and a 2 KiB
+        # hand-written heuristic are two different answers to the same problem,
+        # and every other part of a submission is already public. The hash lets
+        # a spectator tell "same model" from "swapped it" without seeing the
+        # bytes, which is what stops a quiet swap.
+        #
+        # `models.id` stays private: it is an internal key, and publishing it
+        # would leak how many models the platform has ever stored.
+        #
+        # Both fields survive collection -- the row keeps hash and size when
+        # the content is dropped -- so this reads the same before and after.
+        "modelBytes": cur.execute(
+            "SELECT size_bytes FROM models WHERE id=?",
+            (model_id,)).fetchone()[0] if model_id is not None else 0,
+        "modelHash": model_hash_of(cur, model_id),
         "games": games,
         "outcomes": outcomes,
         # Whatever the pack's judge named, with the platform's five removed:
