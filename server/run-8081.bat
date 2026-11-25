@@ -5,6 +5,10 @@ REM Why a .bat and not a one-liner: `Start-Process` does not inherit
 REM PYTHONPATH from this shell, so the module is not importable. Setting it
 REM here keeps the launch command in one place -- the same shape the operator
 REM used by hand.
+REM --trust-forwarded-for: every request arrives through Caddy (public host)
+REM and an SSH tunnel, so the socket address is always the tunnel. Without it
+REM the login limiter sees one client for the whole site and the 50-attempt
+REM budget is shared. Caddy's reverse_proxy sets X-Forwarded-For by default.
 set PYTHONPATH=D:\Fatalis\Projects\Heurena\server\src
 cd /d D:\Fatalis\Projects\Heurena\server
 
@@ -15,4 +19,5 @@ start "" /b "D:\Fatalis\Projects\Heurena\server\.venv-win\Scripts\python.exe" ^
   --static-dir D:/Fatalis/Projects/Heurena/web/dist ^
   --models-dir C:/Users/robot/heurena-data/models ^
   --host 0.0.0.0 --port 8081 --log-level info ^
+  --trust-forwarded-for ^
   >> C:\Users\robot\heurena-data\server.log 2>&1

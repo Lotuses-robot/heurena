@@ -38,6 +38,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--static-dir", default=None, help="built frontend (optional)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--trust-forwarded-for", action="store_true",
+                   help="believe X-Forwarded-For when identifying a client. "
+                        "Required behind a reverse proxy, or every request "
+                        "looks like it came from the proxy: one shared "
+                        "login-attempt budget for the whole site. Never turn "
+                        "this on when the server is directly reachable -- a "
+                        "client can forge the header and get a fresh identity "
+                        "per request.")
     p.add_argument("--secure-cookies", action="store_true",
                    help="set Secure on the login cookie (required in production)")
     p.add_argument("--log-level", default="INFO")
@@ -70,7 +78,10 @@ def main(argv: list[str] | None = None) -> int:
         from heurena_server.core import checkpack
         return checkpack.main(args.check_pack)
 
-    cfg = config_module.Config(secure_cookies=args.secure_cookies)
+    cfg = config_module.Config(
+        secure_cookies=args.secure_cookies,
+        trust_forwarded_for=args.trust_forwarded_for,
+    )
     app = create_app(db_path=args.db, cfg=cfg, problems_dir=args.problems_dir,
                      static_dir=args.static_dir, models_dir=args.models_dir)
     # One worker, always: the scheduler and the long-poll registry live in this
