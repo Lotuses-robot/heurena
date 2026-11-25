@@ -253,10 +253,14 @@ class TestStartingGames(VersusCase):
         for value in files.values():
             self.assertEqual(set(value), {"submissionId"})
 
-        # Resolved: the code the players had when the game was created.
+        # Resolved: the code the players had when the game was created, in the
+        # contract's per-side shape (§1.1). The filename is what decides the
+        # side and the language.
         resolved = versus_api.resolve_files(self.cur, files)
-        self.assertEqual(resolved["player_a.py"], "# alice")
-        self.assertEqual(resolved["player_b.py"], "# bob")
+        self.assertEqual(resolved["a"]["source"], "# alice")
+        self.assertEqual(resolved["a"]["language"], "python")
+        self.assertEqual(resolved["b"]["source"], "# bob")
+        self.assertEqual(resolved["b"]["language"], "python")
 
     def test_a_resubmission_does_not_change_a_game_already_created(self):
         """The reference is a snapshot, and it holds because rows are never deleted."""
@@ -277,7 +281,7 @@ class TestStartingGames(VersusCase):
 
         resolved = versus_api.resolve_files(
             self.cur, rec.get(self.cur, record_id).files)
-        self.assertEqual(resolved["player_a.py"], "# old",
+        self.assertEqual(resolved["a"]["source"], "# old",
                          "the game plays the code it was created with")
 
     def test_the_match_owner_is_player_a(self):
@@ -766,20 +770,67 @@ if __name__ == "__main__":
     unittest.main()
 
 class TestFileReferences(unittest.TestCase):
-    """L63: `records.files` holds submission ids; dispatch expands them."""
+    """L63: `records.files` holds submission ids; dispatch expands them.
 
-    def test_a_literal_file_is_passed_through(self):
-        """An older record (or another problem type) may still store code."""
+    Since the isolate migration the expansion is not a flat map any more: the
+    contract (§1.1) shapes it as `players.<side>.{source, language}`. These
+    tests pin the two halves -- the reference resolution and the reshape.
+    """
+
+    def test_a_literal_file_is_reshaped_by_its_name(self):
+        """An older record (or another problem type) may still store code.
+
+        The filename is the only thing left that can say which side it is and
+        what language it is written in, so `player_a.cpp` -> side `a`,
+        language `cpp`.
+        """
         import sqlite3
         from heurena_server.versus import api as versus_api
 
         c = sqlite3.connect(":memory:", isolation_level=None)
         try:
             resolved = versus_api.resolve_files(
-                c.cursor(), {"player_a.py": "code", "config.json": "{}"})
+                c.cursor(), {"player_a.py": "code", "player_b.cpp": "cpp code"})
         finally:
             c.close()
-        self.assertEqual(resolved, {"player_a.py": "code", "config.json": "{}"})
+        self.assertEqual(resolved["a"],
+                         {"source": "code", "language": "python",
+                          "modelId": None})
+        self.assertEqual(resolved["b"],
+                         {"source": "cpp code", "language": "cpp",
+                          "modelId": None})
+
+    def test_a_file_that_is_not_a_player_file_is_skipped(self):
+        """Z1, on the resolver side: there is no general-purpose channel.
+
+        A record that carries `judge.py` (or any name that is not
+        `player_<side>.<supported-suffix>`) must not produce a player entry --
+        the contract says a player's code has exactly one entry point.
+        """
+        import sqlite3
+        from heurena_server.versus import api as versus_api
+
+        c = sqlite3.connect(":memory:", isolation_level=None)
+        try:
+            resolved = versus_api.resolve_files(
+                c.cursor(),
+                {"judge.py": "evil", "renju.py": "also evil",
+                 "player_a.py": "real"},)
+        finally:
+            c.close()
+        self.assertEqual(set(resolved), {"a"})
+
+    def test_an_unsupported_suffix_is_skipped(self):
+        import sqlite3
+        from heurena_server.versus import api as versus_api
+
+        c = sqlite3.connect(":memory:", isolation_level=None)
+        try:
+            resolved = versus_api.resolve_files(
+                c.cursor(), {"player_a.rs": "fn main(){}"})
+        finally:
+            c.close()
+        self.assertEqual(resolved, {})
 
     def test_a_dangling_reference_raises(self):
         """A record pointing at a submission that is gone must fail loudly.
@@ -791,7 +842,8 @@ class TestFileReferences(unittest.TestCase):
         from heurena_server.versus import api as versus_api
 
         c = sqlite3.connect(":memory:", isolation_level=None)
-        c.execute("CREATE TABLE submissions (id INTEGER PRIMARY KEY, code TEXT)")
+        c.execute("CREATE TABLE submissions"
+                  " (id INTEGER PRIMARY KEY, code TEXT, model_id INTEGER)")
         try:
             with self.assertRaises(KeyError):
                 versus_api.resolve_files(

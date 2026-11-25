@@ -7,6 +7,20 @@ between "marked finished" and "rating updated" cannot be repaired afterwards.
 
 Neither knows what a versus game is. The handler comes from a registry that
 `api/app.py` fills in.
+
+**The `/work` body is `docs/契约-work载荷与judge接口.md` §1.1**, and the shape
+is load-bearing:
+
+    judge.entry + judge.files   the pack's own files, and only those
+    players.<side>.source       a player's code, inline, and the only way in
+    players.<side>.modelRef     an absolute path to the model, or null
+    limits / judgeMemMb / evaluationWallMs / maxPlayers
+
+It replaced a single flat `files` map that merged the pack and the players
+together. That merge was the whole of Z1: a player could submit a file named
+`judge.py`, win the merge, and have it run as the judge -- as root, outside the
+sandbox, holding the RPC socket. There is no merge any more, so there is
+nothing to win.
 """
 
 from __future__ import annotations
@@ -39,6 +53,13 @@ _advancers: dict[str, object] = {}
 #: than shipping a pack with no judge.
 _problems_dir = "/"
 
+#: Where model blobs are written, as a directory prefix for `modelRef`.
+#:
+#: An absolute path on the same machine as the driver (`最终架构-isolate.md`
+#: §七: same machine, so the payload carries a path and the bytes never travel
+#: in JSON). The default is the deployment's; a test passes a temp dir.
+_models_dir = "/srv/heurena/models"
+
 
 #: How many matches may run per problem. Opaque to dispatch -- it exists only
 #: to be handed to an advancer, which is the only thing that understands it,
@@ -49,12 +70,35 @@ _gate = 1
 
 
 def configure(*, handlers: dict, problems_dir: str,
-              advancers: dict | None = None, gate: int = 1) -> None:
-    global _handlers, _advancers, _problems_dir, _gate
+              advancers: dict | None = None, gate: int = 1,
+              models_dir: str | None = None) -> None:
+    global _handlers, _advancers, _problems_dir, _gate, _models_dir
     _handlers = dict(handlers)
     _advancers = dict(advancers or {})
     _problems_dir = problems_dir
     _gate = gate
+    if models_dir is not None:
+        _models_dir = models_dir
+
+
+def configure_models_dir(path: str) -> None:
+    """Point `modelRef` at a different directory. For tests and deployments.
+
+    Separate from `configure` because most call sites (every dispatch test)
+    never touch a model and should not have to know the directory exists.
+    """
+    global _models_dir
+    _models_dir = path
+
+
+def models_dir() -> str:
+    """The directory model blobs are written to and `modelRef` is built from.
+
+    `versus.api.put_submission` writes the file and this module builds the
+    path, so they read the same value -- two settings would be a model that
+    uploads successfully and never arrives.
+    """
+    return _models_dir
 
 
 def _authenticate(cur, token: str) -> str:
@@ -144,49 +188,160 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
     if claimed is None:
         return None
 
-    cur.execute(
-        "SELECT judge_path, estimated_duration_ms, total_memory_mb"
-        " FROM problems WHERE id=?",
-        (claimed.problem_id,),
-    )
-    judge_path, duration_ms, memory_mb = cur.fetchone()
-
-    # The deadline depends on the problem, which is only known after the claim.
-    # Setting it now is safe: the caller holds the transaction, so no other
-    # request can observe the provisional value.
-    deadline = _deadline(now, 2 * duration_ms // 1000, grace_seconds)
-    cur.execute("UPDATE records SET deadline_at=? WHERE id=?", (deadline, claimed.id))
-
     try:
-        pack_files = packs.load_pack(
-            f"{_problems_dir}/{claimed.problem_id}"
-        ).files()
+        pack = packs.load_pack(f"{_problems_dir}/{claimed.problem_id}")
     except packs.LoadError as exc:
         # The pack was loadable when the server started. Losing it now is a
         # deployment mistake; failing the dispatch is better than sending a
         # judge-less pack.
         raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
 
+    # The whole evaluation's wall clock. One definition (`packs`), checked by
+    # `checkpack`, sent here -- `evaluationWallMs` and the record's deadline
+    # are the same number, and the contract says it must be greater than twice
+    # one player's clock so a hung player is caught before the outer clock
+    # fires. `estimatedDurationMs` is no longer part of this arithmetic: it
+    # was a third clock nobody compared (`最终架构-isolate.md` §4.3).
+    evaluation_wall_ms = packs.evaluation_wall_ms(pack.limits)
+
+    # The deadline depends on the problem, which is only known after the claim.
+    # Setting it now is safe: the caller holds the transaction, so no other
+    # request can observe the provisional value. Rounded up: `clock` has
+    # second resolution, and rounding down would make the record expire before
+    # the evaluation the driver was told to run.
+    deadline = _deadline(now, _ceil_seconds(evaluation_wall_ms), grace_seconds)
+    cur.execute("UPDATE records SET deadline_at=? WHERE id=?", (deadline, claimed.id))
+
     # `claimed.files` may hold references rather than code (L63). The
     # resolver is injected by the composition point: dispatch must not import
     # `versus` (docs/server-模块划分.md §五), and a problem type that stores
     # literal files needs no resolver at all.
-    player_files = (resolve_files(cur, claimed.files) if resolve_files
-                    else claimed.files)
-    files = {**pack_files, **player_files}
-    files["heurena.json"] = json.dumps({"seed": claimed.seed})
+    #
+    # Its **new** job is the whole `players` block: from the record's files it
+    # returns `{side: {"source", "language", "modelRef"}}`. That is the only
+    # channel by which a player's code reaches the driver, and it is a
+    # different channel from `judge.files` -- which is Z1's fix, not a
+    # tidy-up.
+    players = (resolve_files(cur, claimed.files) if resolve_files
+               else _literal_players(claimed.files))
+    for side, player in players.items():
+        # Contract §1.3 ③ / §1.2: the pack's `resources` reach **both** the
+        # judge's directory and every player's sandbox directory. The server
+        # names them here; the driver copies them into each player's directory
+        # (a player's source is inline, but a resource like `renju.py` is a
+        # file it may `import`). Named on each side rather than once at the top
+        # level so the driver has no cross-references to resolve.
+        player["resources"] = list(pack.resources)
+        # `modelId` -> the contract's `modelRef`, an absolute path on the same
+        # machine as the driver. The bytes never travel in JSON: a model is up
+        # to 64 MiB and contract §1.3 ① says paths, not contents. `None` when
+        # the player has no model at all.
+        player["modelRef"] = _model_ref(cur, player.pop("modelId", None))
+
+    judge_files = pack.judge_files()
+    # The seed: the judge reads `heurena.json` from its working directory to
+    # decide who plays black, so the server writes it beside the judge's own
+    # files. **Through `judge.files`, not a top-level field** -- the contract's
+    # shape (§1.1) has nowhere else to put it, and the driver already writes
+    # every `judge.files` entry into the judge's directory. A pack file may not
+    # be named `heurena.json` (`packs.RESERVED_NAMES`), so nothing can shadow
+    # it.
+    judge_files["heurena.json"] = json.dumps({"seed": claimed.seed})
 
     return Dispatch(
         payload={
             "evaluationId": str(claimed.id),
             "key": claimed.key,
-            "files": files,
-            "entry": judge_path,
-            "killLimits": {"wallMs": 2 * duration_ms, "memMb": memory_mb},
+            "judge": {
+                # The pack's entry file. `judge_files` holds the entry and the
+                # declared resources and nothing else -- never a player's code.
+                "entry": pack.judge_path,
+                "files": judge_files,
+            },
+            "players": players,
+            "limits": dict(pack.limits),
+            "judgeMemMb": pack.judge_mem_mb,
+            "evaluationWallMs": evaluation_wall_ms,
             "maxPlayers": claimed.players,
         },
         dispatched_at=claimed.dispatched_at,
     )
+
+
+def _literal_players(files: dict) -> dict:
+    """The `players` block for a record that stores literal files.
+
+    Two shapes reach here: a versus record (always a resolver, in production)
+    and a test or a future problem type that stores code directly. The second
+    has no language and no submission, so the file's own name is the only thing
+    that can say what it is -- `player_a.py` -> side `a`, language `python`.
+
+    A file that is not `player_<side>.<suffix>` is **ignored**: the contract
+    says a player's code has exactly one entry point, and inventing one for an
+    unrecognised name would reopen the door Z1 closed.
+    """
+    players = {}
+    for name, value in files.items():
+        stem, _dot, suffix = name.partition(".")
+        if not stem.startswith("player_") or stem[7:] not in ("a", "b"):
+            continue
+        language = _LANGUAGE_BY_SUFFIX.get(suffix)
+        if language is None:
+            continue
+        players[stem[7:]] = {
+            "source": value,
+            "language": language,
+            # A literal record has no submission and therefore no model. The
+            # key is present so both producers (`resolve_files` and this one)
+            # hand `work()` the same shape; it is popped and replaced with
+            # `modelRef` there.
+            "modelId": None,
+        }
+    return players
+
+
+#: The reverse of `versus.advance.SUFFIX`. Kept local: dispatch must not import
+#: versus, and the mapping is only used by `_literal_players`, which exists for
+#: records written outside the versus path.
+_LANGUAGE_BY_SUFFIX = {"py": "python", "cpp": "cpp", "c": "c"}
+
+
+def _model_ref(cur, model_id: int | None) -> str | None:
+    """The absolute path of a model blob, or None.
+
+    **A path, not the bytes** (contract §1.3 ①): a model is up to 64 MiB, and
+    the payload that used to inline files is exactly what the isolate migration
+    removed. Same-machine deployment is settled (`最终架构-isolate.md` §七), so
+    the driver can read this path directly.
+
+    The filename is the **model's hash**, not its id: the driver logs the path,
+    and the id would leak how many models the platform has ever stored while a
+    hash says nothing an author did not already upload. `models` keeps both.
+
+    `None` for a model that has been garbage-collected (`content IS NULL`): the
+    row and hash survive, but the file is gone, so the player gets no model
+    directory entry. Contract §1.2 allows a null `modelRef`; a path to a file
+    that does not exist would make the driver reject the whole evaluation, and
+    a collected model is not the player's fault.
+    """
+    if model_id is None:
+        return None
+    cur.execute("SELECT hash, content IS NOT NULL FROM models WHERE id=?",
+                (model_id,))
+    row = cur.fetchone()
+    if row is None:
+        # Cannot happen through the write path: `submissions.model_id`
+        # references `models(id)` and rows are never deleted (only their
+        # `content` is cleared). A dangling id means a hand-edited database,
+        # and failing the dispatch is better than a judge reading a
+        # non-existent file mid-game.
+        raise ApiError(
+            500, "internal_error",
+            f"submission refers to model {model_id}, which does not exist")
+    digest, present = row
+    if not present:
+        return None
+    return f"{_models_dir}/{digest}.bin"
 
 
 def result(cur, *, token: str, body: dict, now: str) -> str:
@@ -348,3 +503,14 @@ def _failed(cur, *, key: str, body: dict, now: str) -> str:
 def _deadline(now: str, wall_seconds: int, grace_seconds: int) -> str:
     """`now` + the evaluation's wall clock + the grace for the return trip (S55)."""
     return clock.plus(now, seconds=wall_seconds + grace_seconds)
+
+
+def _ceil_seconds(milliseconds: int) -> int:
+    """Milliseconds rounded **up** to whole seconds.
+
+    `clock` stores second resolution, so a deadline has to pick one. Rounding
+    down would hand the record a deadline earlier than the evaluation the
+    driver was told to run -- a late but correct answer would be reclaimed
+    mid-flight and re-dispatched.
+    """
+    return -(-milliseconds // 1000)

@@ -118,8 +118,26 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
 
 def put_submission(
     cur, *, user_id: int, problem_id: str, track: str, code: object,
-    now: str, max_bytes: int, language: object = None
+    now: str, max_bytes: int, language: object = None,
+    model: bytes | None = None,
+    collected: list | None = None,
 ) -> dict:
+    """Store a submission: the code, and optionally a `model.bin`.
+
+    `model` is the uploaded bytes, already read by the route (multipart is an
+    HTTP concern and this layer does not parse requests). Three cases:
+
+        None            no model this time -- **reuse the previous one**, and
+                        charge no quota (`设计-model.bin数据结构与流程.md` §2.3)
+        b""             the same as None: an empty file is not a model, and
+                        writing a 0-byte `model.bin` would make the player's
+                        `os.path.exists()` lie
+        bytes           a new model, charged in full
+
+    **Quota is charged per upload and never refunded.** Uploading the same
+    content twice costs twice, which is the user's rule; `models` deduplicates
+    the bytes on disk but the charge is recorded per submission.
+    """
     if not isinstance(code, str):
         raise ApiError(400, "bad_request", "code must be a string")
     if not code:
@@ -131,18 +149,62 @@ def put_submission(
     # failure would surface as a judge crash rather than a rejected form.
     language = languages.validate(language)
 
+    if model is not None and len(model) > store.MODEL_MAX_BYTES:
+        # The route's Content-Length pre-check catches an oversized body
+        # before it is read; this is the belt to that braces, for a caller
+        # that assembled the bytes some other way.
+        raise ApiError(
+            413, "model_too_large",
+            f"model.bin 超过 {store.MODEL_MAX_BYTES // (1024 * 1024)} MiB")
+
     _require_problem(cur, problem_id)
     require_track(cur, problem_id, track)
     _require_started(cur, problem_id)
     _require_not_in_match(cur, user_id, track)
+
+    # An empty upload is "no model", not "an empty model" -- see the docstring.
+    if model is not None and not model:
+        model = None
+
+    if model is not None:
+        used = store.upload_quota_used(
+            cur, user_id=user_id, problem_id=problem_id)
+        if used + len(model) > store.UPLOAD_QUOTA_BYTES:
+            raise ApiError(
+                409, "upload_budget_exhausted",
+                f"这道题的上传额度用完了（每人 "
+                f"{store.UPLOAD_QUOTA_BYTES // (1024 * 1024)} MiB，"
+                f"已用 {used // (1024 * 1024)} MiB）")
 
     previous = store.active_submission(
         cur, user_id=user_id, problem_id=problem_id, track=track
     )
     submission_id = store.submit(
         cur, user_id=user_id, problem_id=problem_id, track=track, code=code,
-        language=language, now=now,
+        language=language, now=now, model=model,
     )
+    # The bytes go to disk under their hash; `modelRef` is a path, so the
+    # driver reads the same file. `models` is content-addressed, so this is
+    # idempotent and two players with the same model share one file.
+    if model is not None:
+        stored = store.model_of(cur, submission_id)
+        store.write_model_file(
+            dispatch_models_dir(), digest=stored["hash"], content=model)
+    # After the new row is in and the old one is deactivated: anything with no
+    # active submission and no in-flight record can lose its bytes. Same
+    # transaction, so a crash cannot leave the quota charged and the content
+    # collected (or the reverse).
+    #
+    # **The file deletion waits until the transaction commits.** Doing it here
+    # would unlink a blob the rollback then restores to `models` -- the row
+    # would say the model is present while the file the driver reads is gone.
+    # The caller passes a list it empties after `commit`.
+    freed = store.collect_models(cur)
+    if collected is not None:
+        collected.extend(freed)
+    elif freed:
+        _collect_after_commit(cur, freed)
+
     return {
         "id": submission_id,
         # The digest of what was just stored, so a client can confirm the
@@ -155,7 +217,71 @@ def put_submission(
         "track": track,
         "frozen": False,
         "replacedId": previous["id"] if previous else None,
+        # What was charged and what is left. The interface needs both to tell
+        # "uploaded" from "reused" -- a reused model costs nothing, so a client
+        # showing only the total cannot explain why it did not move.
+        "modelBytes": len(model) if model is not None else 0,
+        "quotaUsedBytes": store.upload_quota_used(
+            cur, user_id=user_id, problem_id=problem_id),
+        "quotaTotalBytes": store.UPLOAD_QUOTA_BYTES,
     }
+
+
+def dispatch_models_dir() -> str:
+    """Where model blobs live: the same setting `/work` builds `modelRef` from.
+
+    Read from `dispatch.api` rather than configured separately, because the
+    two must agree -- a file written to one directory and a path built from
+    another is a model that silently never arrives.
+    """
+    from heurena_server.dispatch import api as dispatch_api
+
+    return dispatch_api.models_dir()
+
+
+def collect_model_files(freed: list[tuple[str, int]]) -> None:
+    """Delete the on-disk blobs `collect_models` just cleared.
+
+    Runs **after** the transaction committed. A failure is logged and
+    swallowed: the row is already cleared, so a leftover file wastes 64 MiB
+    until the next collection tries again -- which it will, because the row has
+    no content and the file name is derived from the hash. Failing the
+    submission instead would punish the player for a `unlink` error.
+
+    Called from the route (`api/app.py`), which is where "the transaction
+    committed" is known; `versus/api.py` cannot see a commit.
+    """
+    import logging
+    import os
+
+    directory = dispatch_models_dir()
+    for digest, _size in freed:
+        path = os.path.join(directory, f"{digest}.bin")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "could not delete collected model %s: %s", path, exc)
+
+
+def _collect_after_commit(cur, freed: list[tuple[str, int]]) -> None:
+    """Fallback for callers that did not pass a `collected` list.
+
+    A direct caller in a test (or a future endpoint) has no route to run the
+    deletion after the commit, so it is deleted immediately. **The production
+    path never comes here**: `api/app.py` passes `collected` and deletes after
+    `commit`, where a rollback cannot leave the row restored and the file
+    already gone.
+    """
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "collecting %d model file(s) inside the transaction: no caller passed "
+        "`collected`, so a rollback could restore a row whose file is gone",
+        len(freed))
+    collect_model_files(freed)
 
 
 # ── matchmaking ──────────────────────────────────────────────────────────────
@@ -316,10 +442,14 @@ def _user_by_name(cur, name: str) -> int:
 
 
 def resolve_files(cur, files: dict) -> dict:
-    """Turn a record's stored `files` into the real map the sandbox needs.
+    """Turn a record's stored `files` into the `/work` `players` block.
 
     Since L63 `records.files` holds `{"player_a.py": {"submissionId": 42}}`
-    rather than the code itself. This is where the code is read back.
+    rather than the code itself. This is where the code is read back -- and,
+    since the isolate migration, where it is reshaped into the contract's
+    per-side object:
+
+        {"a": {"source": ..., "language": "cpp", "modelRef": "/srv/.../17.bin"}}
 
     **The id is a snapshot.** `submissions` keeps every row forever, so the
     submission a game was created from is the submission the game runs --
@@ -327,27 +457,93 @@ def resolve_files(cur, files: dict) -> dict:
     the old per-game copy bought with 121 MB of duplicated text; a foreign key
     buys it with an index lookup.
 
-    Anything that is not a reference is passed through unchanged. That keeps
-    the function usable on records written before this change, whose `files`
-    already hold code, and on a problem type that supplies literal files.
+    **Why the side comes from the filename.** The record was written before
+    the language and the submission id were known here, and the filename is
+    the only thing that carries both without dispatch having to know what a
+    language is. `player_a.cpp` -> side `a`, language `cpp`. An unrecognised
+    name is **skipped**: a player's code has exactly one entry point, and
+    accepting a second spelling would reopen what Z1 closed.
+
+    Anything that is not a reference is passed through as a literal source
+    with no language. That keeps the function usable on records written before
+    L63 and on a problem type that supplies literal files; the caller then
+    has to give it a language (the versioned default is Python).
+
+    `modelRef` is filled in by the caller, not here: the path root is a
+    deployment setting that only `dispatch/api.py` knows.
     """
-    resolved: dict[str, str] = {}
+    players: dict[str, dict] = {}
     for name, value in files.items():
+        side, language = _player_file(name)
+        if side is None:
+            continue
         if isinstance(value, dict) and "submissionId" in value:
-            cur.execute("SELECT code FROM submissions WHERE id=?",
-                        (value["submissionId"],))
-            row = cur.fetchone()
-            if row is None:
-                # Cannot happen through the write path (the id came from the
-                # same transaction), but a hand-edited row must fail loudly
-                # rather than hand the sandbox an empty player.
-                raise KeyError(
-                    f"record refers to submission {value['submissionId']},"
-                    f" which does not exist")
-            resolved[name] = row[0]
+            source, model_id = _submission_of(cur, value["submissionId"])
         else:
-            resolved[name] = value
-    return resolved
+            source, model_id = value, None
+        players[side] = {
+            "source": source,
+            "language": language,
+            # The caller (`dispatch.api.work`) turns this into an absolute
+            # path. Kept as the id here because a path needs the models
+            # directory, which this module deliberately does not know.
+            "modelId": model_id,
+        }
+    return players
+
+
+def _player_file(name: str) -> tuple[str | None, str | None]:
+    """`player_a.cpp` -> (`"a"`, `"cpp"`); anything else -> `(None, None)`.
+
+    The one place that decides which record filenames are player files. A
+    suffix outside the supported languages is refused for both halves, so a
+    record cannot smuggle in a language the server does not support.
+    """
+    stem, _dot, suffix = name.partition(".")
+    side = stem[len("player_"):] if stem.startswith("player_") else None
+    if side not in ("a", "b"):
+        return None, None
+    language = _LANGUAGE_BY_SUFFIX.get(suffix)
+    if language is None:
+        return None, None
+    return side, language
+
+
+def _suffix_table() -> dict[str, str]:
+    """`advance.SUFFIX` inverted, so the write side stays the only definition.
+
+    `advance` owns `{"python": ".py", "cpp": ".cpp", "c": ".c"}` because it is
+    what *names* the record's files. Inverting it here rather than writing a
+    second table means a language added in one place cannot be silently
+    unrecognised in the other -- the write side would produce a filename this
+    side skips, and the game would dispatch with a missing player.
+
+    Imported lazily: `versus.advance` imports `dispatch.record`, so a module
+    level import here would make the whole versus package graph heavier than
+    it needs to be for a constant.
+    """
+    from heurena_server.versus import advance
+
+    return {suffix.lstrip("."): language
+            for language, suffix in advance.SUFFIX.items()}
+
+
+_LANGUAGE_BY_SUFFIX = _suffix_table()
+
+
+def _submission_of(cur, submission_id: int) -> tuple[str, int | None]:
+    """`(code, model_id)` for one submission, or KeyError if it is gone."""
+    cur.execute("SELECT code, model_id FROM submissions WHERE id=?",
+                (submission_id,))
+    row = cur.fetchone()
+    if row is None:
+        # Cannot happen through the write path (the id came from the same
+        # transaction), but a hand-edited row must fail loudly rather than
+        # hand the sandbox an empty player.
+        raise KeyError(
+            f"record refers to submission {submission_id},"
+            f" which does not exist")
+    return row[0], row[1]
 
 
 def game_detail(cur, *, problem_id: str, record_id: int) -> dict:
