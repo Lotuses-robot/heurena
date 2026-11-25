@@ -176,7 +176,9 @@ class PackCase(unittest.TestCase):
         base = {
             "title": "P", "kind": "versus", "statement": "statement.md",
             "judge": "judge.py", "startsAt": iso(-86400), "endsAt": iso(86400),
-            "estimatedDurationMs": 60000, "totalMemoryMb": 512,
+            "estimatedDurationMs": 60000,
+            "limits": {"cpuMs": 10000, "wallMs": 60000,
+                       "playerMemMb": 512, "procLimit": 8},
         }
         base.update(overrides)
         self.write("meta.json", json.dumps(base))

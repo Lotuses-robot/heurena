@@ -23,6 +23,11 @@ from heurena_server.core import packs
 
 log = logging.getLogger(__name__)
 
+#: Players one evaluation can have. The reservation is sized for this, not for
+#: the record's own count, because the gate admits evaluations before a record
+#: exists -- and every versus game is two players.
+MAX_PLAYERS = 2
+
 
 def load_all(cur, *, root: str, now: str) -> list[str]:
     """Load every pack under `root`. Returns the ids that loaded.
@@ -66,12 +71,30 @@ class _ImmutableChanged(Exception):
     """A field that is written once was edited on disk."""
 
 
+def admission_memory_mb(pack: packs.Pack, *, players: int) -> int:
+    """What this pack reserves from the machine when one evaluation runs.
+
+    `playerMemMb` per player plus the judge's own budget. **Not** a cgroup
+    ceiling any more: since the isolate migration each player has its own box
+    with its own `--cg-mem`, so there is no shared total to enforce. What is
+    still needed is the admission question -- "how many evaluations fit at
+    once" -- and that is this sum (`最终架构-isolate.md` §3.3).
+
+    Stored in `problems.total_memory_mb`, which keeps its name but now means
+    this reservation. The column is `NOT NULL`, nothing reads it yet (admission
+    is not implemented), and dropping or renaming it is a schema change this
+    step does not need.
+    """
+    return pack.limits["playerMemMb"] * players + pack.judge_mem_mb
+
+
 def _upsert(cur, pack: packs.Pack, now: str) -> None:
     cur.execute("SELECT fingerprint, ends_at, tracks FROM problems WHERE id=?",
                 (pack.id,))
     row = cur.fetchone()
 
     tracks_json = json.dumps(list(pack.tracks), ensure_ascii=False)
+    memory_mb = admission_memory_mb(pack, players=MAX_PLAYERS)
 
     if row is None:
         cur.execute(
@@ -81,7 +104,7 @@ def _upsert(cur, pack: packs.Pack, now: str) -> None:
             (
                 pack.id, pack.title, pack.kind, pack.statement_path,
                 pack.judge_path, pack.starts_at, pack.ends_at,
-                pack.estimated_duration_ms, pack.total_memory_mb,
+                pack.estimated_duration_ms, memory_mb,
                 tracks_json, pack.fingerprint, now,
             ),
         )
@@ -123,7 +146,7 @@ def _upsert(cur, pack: packs.Pack, now: str) -> None:
         " tracks=?,fingerprint=?,loaded_at=? WHERE id=?",
         (
             pack.title, pack.kind, pack.statement_path, pack.judge_path,
-            pack.starts_at, pack.estimated_duration_ms, pack.total_memory_mb,
+            pack.starts_at, pack.estimated_duration_ms, memory_mb,
             tracks_json, pack.fingerprint, now, pack.id,
         ),
     )

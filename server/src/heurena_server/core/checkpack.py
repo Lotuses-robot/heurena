@@ -12,10 +12,13 @@ What it checks, and why each one has earned its place:
 2. **The judge can be imported without running.** This is the entry-point
    convention (see `_load_judge`), and it is the difference between "has
    tests" and "cannot be tested".
-3. **The budget arithmetic.** The judge's per-player limits against the
-   evaluation's total. A player `wallMs` larger than the evaluation's clock
+3. **The budget arithmetic.** `meta.json`'s `limits` against each other: a
+   player `wallMs` whose doubled value is not above it plus reporting time
    never fires, and a hung player takes the whole evaluation down as
-   `wall_killed` instead of losing the game. This shipped broken once.
+   `wall_killed` instead of losing the game. (The memory arithmetic that used
+   to live here is gone: each player has its own box with its own limit, so
+   the fields no longer have to add up. `packs` checks their own bounds at
+   load time.)
 4. **The outcome contract.** `result`, `reason`, `aTags`, `bTags`. A judge
    missing any of them produces an unusable answer, and until recently that
    wedged the match permanently.
@@ -41,28 +44,6 @@ import re
 import sys
 
 from heurena_server.core import packs
-
-#: Generous allowance for the judge's own memory on top of its players'.
-#: The judge is a Python process reading two source files and holding a board;
-#: 64 MB is far more than it needs, and leaving it unaccounted is how the
-#: evaluation OOMs before any single player exceeds its own limit.
-JUDGE_MEMORY_ALLOWANCE_MB = 64
-
-#: Per-player memory ceiling the sandbox applies to each compiled language,
-#: in MB, used when the pack does not declare `languageMemMb`.
-#:
-#: **Must match `heurena-sandbox/src/heurena_sandbox/languages.py`**, where
-#: each compiled entry is `max(base, 512)`. The two numbers are written in two
-#: repositories and cannot import each other (the server does not depend on
-#: the sandbox), so this is the only thing keeping them in step.
-#:
-#: Python is deliberately absent: its ceiling is the pack's own `LIMITS.memMb`
-#: and needs no adjustment, so it is already covered by the base check.
-DEFAULT_LANGUAGE_MEM_MB = {"cpp": 512, "c": 512}
-
-#: How long the judge is assumed to need to notice a dead player, collect the
-#: facts and report. The number matters only in the comparison below.
-REPORT_OVERHEAD_MS = 5_000
 
 #: The four fields `versus.rules.outcomes.parse_outcome` requires. Kept here
 #: as literals rather than imported: this tool must work on a pack whose
@@ -295,44 +276,47 @@ def _check_entry_point(pack: packs.Pack, judge, report: Report) -> None:
 
 
 def _check_budget(pack: packs.Pack, judge, report: Report) -> None:
-    """The two clocks and the two memory totals.
+    """The clocks and the memory, all declared in `meta.json` now.
 
-    Both are pairs of hand-written numbers: `meta.json` declares the budget,
-    the judge declares what it will spend, and nothing else connects them.
-    The arithmetic that has to hold:
+    Before the isolate migration these were pairs of hand-written numbers:
+    `meta.json` declared one total, the judge declared what it would spend, and
+    nothing connected them. There is one source now -- `meta.json`'s `limits` --
+    so what is left to check is the arithmetic between the fields, and the
+    judge's `LIMITS` is only compared against them as a **warning** if it
+    still exists (it is going away, §三 of the contract).
 
-        player wallMs + overhead  <  evaluation wallMs
-        players' memMb + judge    <  totalMemoryMb
+    The arithmetic that has to hold, per the contract §1.2:
 
-    The first is a **max**, not a sum: both players are spawned at the same
-    moment and unisolate counts each one's clock from its own start, so the
-    two run in parallel. The second *is* a sum -- all of them share one
-    cgroup.
+        evaluationWallMs  >  packs.EVALUATION_WALL_MULTIPLE x limits.wallMs
+
+    A player whose wall clock is larger than the evaluation's never fires; the
+    outer clock kills the whole evaluation as `wall_killed` and nobody is
+    blamed. `checkpack` used to compute the evaluation's clock from
+    `estimatedDurationMs`; `/work` now sends `evaluationWallMs` explicitly, so
+    this is the one place that decides it and the one place that checks it.
+
+    Memory needs no cross-check any more. Each player has its own box with its
+    own `--cg-mem = playerMemMb`, so two players cannot crowd each other or the
+    judge -- which is what `totalMemoryMb`'s `2 x mem + 64` arithmetic existed
+    to prevent. The only memory checks left are the field's own bounds, done at
+    load time in `packs._limits`/`packs.load_pack` (`MIN_PLAYER_MEM_MB` ..
+    `MAX_PLAYER_MEM_MB`).
     """
-    limits = getattr(judge, "LIMITS", None)
-    if not isinstance(limits, dict):
-        report.warn("judge has no `LIMITS` dict; budget arithmetic not checked")
-        return
+    limits = pack.limits
+    wall = limits["wallMs"]
+    cpu = limits["cpuMs"]
 
-    wall = limits.get("wallMs")
-    cpu = limits.get("cpuMs")
-    mem = limits.get("memMb")
-    players = getattr(judge, "MAX_PLAYERS", 2)
-
-    for name, value in (("wallMs", wall), ("cpuMs", cpu), ("memMb", mem)):
-        if not isinstance(value, int) or value <= 0:
-            report.error(f"LIMITS[{name!r}] must be a positive integer, got {value!r}")
-            return
-
-    evaluation_wall = 2 * pack.estimated_duration_ms
-    if wall + REPORT_OVERHEAD_MS >= evaluation_wall:
+    evaluation_wall = packs.evaluation_wall_ms(limits)
+    if not evaluation_wall > packs.EVALUATION_WALL_MULTIPLE * wall:
+        # Cannot happen with the derived value (the overhead term guarantees
+        # it), so this fires only if `packs.evaluation_wall_ms` is changed to
+        # drop that term -- the assertion is here so that change cannot ship
+        # silently.
         report.error(
-            f"a hung player cannot be caught: LIMITS wallMs={wall} + reporting "
-            f"({REPORT_OVERHEAD_MS}) is not below the evaluation's "
-            f"{evaluation_wall} ms (2 x estimatedDurationMs={pack.estimated_duration_ms}). "
-            f"The outer clock fires first, the result is wall_killed, and "
-            f"nobody is blamed. Lower wallMs or raise estimatedDurationMs."
-        )
+            f"the evaluation clock ({evaluation_wall} ms) is not above "
+            f"{packs.EVALUATION_WALL_MULTIPLE} x limits.wallMs={wall}. A hung "
+            f"player would never be caught. This is a bug in "
+            f"`packs.evaluation_wall_ms`, not in the pack.")
     else:
         report.ok(
             f"a hung player is caught at {wall} ms, inside the evaluation's "
@@ -340,67 +324,58 @@ def _check_budget(pack: packs.Pack, judge, report: Report) -> None:
 
     if wall < cpu * 4:
         report.warn(
-            f"LIMITS wallMs={wall} is less than 4x cpuMs={cpu}; a program "
-            f"doing real work may hit the wall clock instead of the CPU limit")
+            f"limits.wallMs={wall} is less than 4x limits.cpuMs={cpu}; a "
+            f"program doing real work may hit the wall clock instead of the "
+            f"CPU limit")
 
-    players_mem = mem * players
-    room = pack.total_memory_mb - players_mem
-    if room <= JUDGE_MEMORY_ALLOWANCE_MB:
-        report.error(
-            f"the players alone can use {players_mem} MB ({mem} x {players}), "
-            f"leaving {room} MB of totalMemoryMb={pack.total_memory_mb} for "
-            f"the judge. The shared cgroup OOMs and the sandbox reports "
-            f"mem_killed, which is a failed evaluation rather than a player "
-            f"over its own limit. Raise totalMemoryMb above "
-            f"{players_mem + JUDGE_MEMORY_ALLOWANCE_MB}.")
-    else:
-        report.ok(
-            f"memory: {players_mem} MB of players + judge fits in "
-            f"{pack.total_memory_mb} MB")
+    report.ok(
+        f"memory: {limits['playerMemMb']} MB per player, "
+        f"{pack.judge_mem_mb} MB for the judge (separate boxes)")
 
-    _check_language_budget(pack, mem, players, report)
+    _check_judge_limits_stale(pack, judge, report)
 
 
-def _check_language_budget(pack: packs.Pack, mem: int, players: int,
-                           report: Report) -> None:
-    """The same arithmetic again, at each compiled language's real ceiling.
+def _check_judge_limits_stale(pack: packs.Pack, judge, report: Report) -> None:
+    """A judge that still carries `LIMITS` disagrees with `meta.json`.
 
-    `mem` is the pack's own `LIMITS.memMb` -- the Python figure. The sandbox
-    raises a compiled player to a higher ceiling (`languages.py`), and this
-    tool could not see that: it reported ok on a pack where two C++ players
-    asked for twice the whole budget. That is M3, and it is why this check
-    exists.
+    Contract §三: **judge.py no longer has a `LIMITS` constant.** The numbers
+    live in `meta.json` once, `checkpack` checks them, the driver enforces
+    them. A judge written before the migration still has one, and until it is
+    rewritten the two sources can disagree -- silently, because nothing reads
+    the judge's copy any more.
 
-    The pack may declare its own figures in `languageMemMb`; whatever it does
-    not declare falls back to `DEFAULT_LANGUAGE_MEM_MB`, the numbers the
-    sandbox actually applies. A language whose ceiling is not above the base
-    needs no second check -- the arithmetic above already covers it.
+    A warning, not an error: during the migration a pack that still works is
+    not broken, it is behind. The message names the difference so the author
+    can see which number is stale.
     """
-    declared = {**DEFAULT_LANGUAGE_MEM_MB, **pack.language_mem_mb}
+    limits = getattr(judge, "LIMITS", None)
+    if limits is None:
+        return
+    if not isinstance(limits, dict):
+        report.warn(
+            "judge has a `LIMITS` that is not a dict; meta.json's `limits` is "
+            "the only budget now, so this is dead code to delete")
+        return
 
-    for language in sorted(declared):
-        per = declared[language]
-        if per <= mem:
-            continue
-        players_mem = per * players
-        room = pack.total_memory_mb - players_mem
-        if room <= JUDGE_MEMORY_ALLOWANCE_MB:
-            report.error(
-                f"{language} players can use {players_mem} MB ({per} x "
-                f"{players}), leaving {room} MB of totalMemoryMb="
-                f"{pack.total_memory_mb} for the judge. The sandbox raises "
-                f"every {language} player to {per} MB because the compiler "
-                f"needs it, and this pack's total was never raised to match. "
-                f"The shared cgroup OOMs and the sandbox reports mem_killed, "
-                f"which aborts the match and blames nobody. Raise "
-                f"totalMemoryMb above "
-                f"{players_mem + JUDGE_MEMORY_ALLOWANCE_MB} (2 x {per} + "
-                f"{JUDGE_MEMORY_ALLOWANCE_MB}), or drop {language} from the "
-                f"languages this pack offers.")
-        else:
-            report.ok(
-                f"memory: {language} players use {players_mem} MB ({per} x "
-                f"{players}) + judge fits in {pack.total_memory_mb} MB")
+    differences = []
+    for name, declared in (("cpuMs", limits.get("cpuMs")),
+                           ("wallMs", limits.get("wallMs")),
+                           ("playerMemMb", limits.get("memMb")),
+                           ("procLimit", limits.get("procLimit"))):
+        if declared is not None and declared != pack.limits[name]:
+            differences.append(
+                f"{name}: judge {declared} vs meta.json {pack.limits[name]}")
+
+    if differences:
+        report.warn(
+            "judge still declares `LIMITS`, which nothing reads any more, and "
+            "it disagrees with meta.json: " + "; ".join(differences)
+            + ". meta.json's `limits` is authoritative (contract §三); delete "
+              "the constant.")
+    else:
+        report.warn(
+            "judge still declares `LIMITS`; meta.json's `limits` is the only "
+            "budget now (contract §三). The constant is dead -- delete it.")
 
 
 def _check_outcome_contract(pack: packs.Pack, report: Report) -> None:

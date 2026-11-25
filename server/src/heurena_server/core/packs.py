@@ -20,7 +20,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -59,8 +59,54 @@ REQUIRED = (
     "startsAt",
     "endsAt",
     "estimatedDurationMs",
-    "totalMemoryMb",
+    "limits",
 )
+
+#: The four limits every pack must declare, all positive integers.
+#:
+#: They are the whole of the resource budget now. `cpuMs` is the CPU a player
+#: may burn, `wallMs` the wall clock it may take, `playerMemMb` the memory of
+#: **one** player (there is no longer a shared total -- `playerMemMb` maps onto
+#: one isolate box's `--cg-mem`), and `procLimit` how many processes/threads it
+#: may start.
+LIMIT_NAMES = ("cpuMs", "wallMs", "playerMemMb", "procLimit")
+
+#: Memory a pack gives its judge when it does not declare `judgeMemMb`.
+#:
+#: The judge is a Python process reading two programs and holding a board; 64
+#: MB was the allowance `checkpack` used before this field existed, so an
+#: undeclared pack keeps the budget it had.
+DEFAULT_JUDGE_MEM_MB = 64
+
+#: The range `playerMemMb` may take. The floor is the smallest a Python
+#: interpreter plus a program has ever measured in a box; the ceiling stops a
+#: typo (or a pack written for a bigger machine) from reserving an impossible
+#: amount. Both are admission arithmetic, not sandbox limits.
+MIN_PLAYER_MEM_MB = 64
+MAX_PLAYER_MEM_MB = 4096
+
+#: How much wall clock the whole evaluation gets, as a multiple of one player's
+#: `limits.wallMs`, plus a fixed allowance for the judge to report.
+#:
+#: **The same number in two places is the bug this constant prevents.** The
+#: contract's rule is `evaluationWallMs > 2 x limits.wallMs`, `/work` has to
+#: send the value it checked, and `checkpack` has to check the value `/work`
+#: sends -- so both read this function.
+#:
+#: The multiple is two because the players run concurrently: each gets its own
+#: `wallMs` from its own start, so the outer clock has to be at least their
+#: max. The overhead is what makes the comparison **strict**: after the slower
+#: player is stopped, the judge still has to notice, collect the facts and
+#: answer. A value of exactly `2 x wallMs` would leave that reporting inside
+#: the players' own budget, and a judge that finishes just as the last player
+#: times out would be killed before it could say which player hung -- the
+#: record would say `wall_killed` and blame nobody.
+EVALUATION_WALL_MULTIPLE = 2
+
+#: The judge's reporting window, in milliseconds, on top of the players' max.
+#: It is `checkpack`'s old `REPORT_OVERHEAD_MS`: the number that was already
+#: being subtracted when the comparison lived on the other side.
+EVALUATION_REPORT_OVERHEAD_MS = 5_000
 
 KNOWN_KINDS = frozenset({"versus"})
 
@@ -89,7 +135,7 @@ class Pack:
     starts_at: str
     ends_at: str
     estimated_duration_ms: int
-    total_memory_mb: int
+    limits: dict[str, int]
     resources: list[str]
     fingerprint: str
     directory: str
@@ -101,18 +147,14 @@ class Pack:
     #: has not declared a vocabulary gets exactly what the counts say.
     stats_tags: tuple[str, ...] = ()
 
-    #: Per-language per-player memory the pack accepts, in MB.
+    #: Memory the judge process may use, in MB. Optional in `meta.json`,
+    #: defaulting to `DEFAULT_JUDGE_MEM_MB`.
     #:
-    #: The judge's `LIMITS` states the base (Python) figure; the sandbox raises
-    #: a compiled player to its language's ceiling. `--check-pack` cannot see
-    #: that adjustment -- it reads only this repo, and the language table lives
-    #: in `heurena-sandbox`. So a pack that offers compiled languages declares
-    #: the raised figure here and the budget is checked against it.
-    #:
-    #: Empty means "not declared"; `checkpack` then applies
-    #: `DEFAULT_LANGUAGE_MEM_MB`, so an older pack is still checked against the
-    #: numbers the sandbox would actually use.
-    language_mem_mb: dict[str, int] = field(default_factory=dict)
+    #: The judge runs outside the players' sandbox, so this reserves nothing in
+    #: a cgroup; it is the number the driver puts on the judge's own box (and,
+    #: with the players, the admission reservation -- `最终架构-isolate.md`
+    #: §3.3).
+    judge_mem_mb: int = DEFAULT_JUDGE_MEM_MB
 
     #: The pack's own renderer, if it ships one. Served like a resource; the
     #: frontend loads it and calls its `render(data)` with what the judge put
@@ -124,11 +166,44 @@ class Pack:
 
         Read fresh each call: a pack directory is small and the alternative is
         a cache whose staleness nobody can predict.
+
+        **Includes the statement and view even though the judge does not need
+        them.** `/work` now selects what the judge gets through `judge_files`;
+        this method is the raw directory read, used by the resource endpoints
+        too, where the whole pack is the right answer.
         """
         result = {}
         for name in sorted(os.listdir(self.directory)):
             if name == "meta.json":
                 continue
+            path = os.path.join(self.directory, name)
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                result[name] = f.read()
+        return result
+
+    def judge_files(self) -> dict[str, str]:
+        """What the judge is given: its entry file and every declared resource.
+
+        **Not the players' code, and not anything else the directory happens to
+        hold.** This is the fix for Z1: the old dispatch merged the pack's
+        files and the players' files into one map, so a submission named
+        `judge.py` would overwrite the judge -- as root, outside the sandbox,
+        holding the RPC socket. Here the judge's map is built from the pack
+        alone, and a player's only entry point is `players.<side>.source`.
+
+        `statement.md` and the view are deliberately absent: they are for
+        people and the browser, and the judge has never read them.
+
+        A declared resource missing from disk is skipped rather than raised on.
+        `load_pack` already proved it was there; losing it between startup and
+        dispatch is a deployment mistake that the dispatch path turns into a
+        500, and that is the honest answer.
+        """
+        names = [self.judge_path, *self.resources]
+        result = {}
+        for name in names:
             path = os.path.join(self.directory, name)
             if not os.path.isfile(path):
                 continue
@@ -183,12 +258,14 @@ def load_pack(directory: str) -> Pack:
     if raw["endsAt"] <= raw["startsAt"]:
         raise LoadError("endsAt must be after startsAt")
 
-    for field in ("estimatedDurationMs", "totalMemoryMb"):
-        value = raw[field]
-        if not isinstance(value, int) or value <= 0:
-            raise LoadError(f"{field} must be a positive integer, got {value!r}")
+    if not isinstance(raw["estimatedDurationMs"], int) or isinstance(
+            raw["estimatedDurationMs"], bool) or raw["estimatedDurationMs"] <= 0:
+        raise LoadError(
+            f"estimatedDurationMs must be a positive integer, "
+            f"got {raw['estimatedDurationMs']!r}")
 
-    language_mem_mb = _language_mem_mb(raw.get("languageMemMb"))
+    limits = _limits(raw["limits"])
+    judge_mem_mb = _judge_mem_mb(raw.get("judgeMemMb"))
 
     for field in ("statement", "judge"):
         path = os.path.join(directory, raw[field])
@@ -217,43 +294,82 @@ def load_pack(directory: str) -> Pack:
         starts_at=raw["startsAt"],
         ends_at=raw["endsAt"],
         estimated_duration_ms=raw["estimatedDurationMs"],
-        total_memory_mb=raw["totalMemoryMb"],
+        limits=limits,
         resources=list(raw.get("resources", [])),
         view=view,
         stats_tags=tuple(stats_tags),
-        language_mem_mb=language_mem_mb,
+        judge_mem_mb=judge_mem_mb,
         fingerprint=fingerprint(directory),
         directory=directory,
         tracks=_tracks(raw.get("tracks")),
     )
 
 
-def _language_mem_mb(raw: object) -> dict[str, int]:
-    """Validate `meta.json`'s optional `languageMemMb`, defaulting to empty.
+def _limits(raw: object) -> dict[str, int]:
+    """Validate `meta.json`'s `limits`, the pack's whole resource budget.
 
-    Shape only: `{"cpp": 512, "c": 512}`. Which languages exist is the
-    sandbox's business -- an unknown key is not refused here, because a pack
-    written before a language was added (or after one was removed) should still
-    load; `--check-pack` warns about keys it has no default for.
+    Every one of `LIMIT_NAMES` is required and must be a positive integer.
+    Refused rather than defaulted: a pack that forgot `playerMemMb` would
+    otherwise be handed one silently, and the number that runs the evaluation
+    would not be the number anybody wrote down -- which is exactly the
+    two-meanings problem (`totalMemoryMb`) this field replaces.
 
-    Refused rather than coerced: a string `"512"` or a zero would silently
-    disable the budget check that this field exists to enable.
+    `bool` is refused explicitly: `True` is an `int` in Python, and a pack
+    declaring `"cpuMs": true` deserves an error, not a one-millisecond budget.
+    """
+    if not isinstance(raw, dict):
+        raise LoadError(f"limits must be an object, got {type(raw).__name__}")
+    missing = [name for name in LIMIT_NAMES if name not in raw]
+    if missing:
+        raise LoadError(f"limits is missing {', '.join(missing)}")
+    result = {}
+    for name in LIMIT_NAMES:
+        value = raw[name]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise LoadError(f"limits.{name} must be a positive integer, got {value!r}")
+        result[name] = value
+
+    # `playerMemMb` has bounds the others do not: it is not a runtime knob but
+    # the per-player box size and, through `problems.admission_memory_mb`, the
+    # admission reservation. A typo of 51200 would reserve 100 GB and stall the
+    # gate for everyone; 8 would kill every interpreter at startup.
+    memory = result["playerMemMb"]
+    if not MIN_PLAYER_MEM_MB <= memory <= MAX_PLAYER_MEM_MB:
+        raise LoadError(
+            f"limits.playerMemMb must be between {MIN_PLAYER_MEM_MB} and "
+            f"{MAX_PLAYER_MEM_MB} MB, got {memory}")
+    return result
+
+
+def _judge_mem_mb(raw: object) -> int:
+    """Validate `meta.json`'s optional `judgeMemMb`, defaulting to 64.
+
+    Optional because most packs need no more than the default, and requiring it
+    would be a field every author copies without thinking. Present-and-wrong is
+    still an error: a string `"64"` or a zero would silently change the judge's
+    box to something nobody declared.
     """
     if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise LoadError(
-            f"languageMemMb must be an object of language -> MB, got "
-            f"{type(raw).__name__}")
-    result = {}
-    for language, value in raw.items():
-        if not isinstance(language, str) or not language:
-            raise LoadError(f"languageMemMb keys must be non-empty strings, got {language!r}")
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise LoadError(
-                f"languageMemMb[{language!r}] must be a positive integer, got {value!r}")
-        result[language] = value
-    return result
+        return DEFAULT_JUDGE_MEM_MB
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw <= 0:
+        raise LoadError(f"judgeMemMb must be a positive integer, got {raw!r}")
+    return raw
+
+
+def evaluation_wall_ms(limits: dict[str, int]) -> int:
+    """The whole evaluation's wall clock, from one player's.
+
+    **The one definition.** `/work` sends this; `checkpack` checks it; the
+    record's deadline is computed from it. Three places that used to derive
+    the number differently (`estimatedDurationMs x 2`, `LIMITS.wallMs`, and a
+    deadline in `dispatch`) are now one function (`最终架构-isolate.md` §4.3).
+
+    It is `EVALUATION_WALL_MULTIPLE x wallMs + EVALUATION_REPORT_OVERHEAD_MS`,
+    which is strictly greater than `2 x wallMs` -- the contract's rule, and
+    the reason the overhead term exists rather than a bare multiple.
+    """
+    return (EVALUATION_WALL_MULTIPLE * limits["wallMs"]
+            + EVALUATION_REPORT_OVERHEAD_MS)
 
 
 def _check_all_files_readable(directory: str) -> None:

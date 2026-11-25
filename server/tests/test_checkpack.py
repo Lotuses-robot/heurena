@@ -29,13 +29,35 @@ def real_pack(name="gomoku") -> str:
 
 
 class Scratch:
-    """A writable copy of a pack, cleaned up by the test."""
+    """A writable copy of a pack, cleaned up by the test.
+
+    **The copy is brought to the current `meta.json` format on the way in.**
+    The shipped packs are rewritten by a different team (D), and until they
+    land every copy would fail at load with `limits is missing` -- which would
+    make every check below report the same unrelated error and prove nothing
+    about the check it names. Normalising here keeps these tests about the
+    checker; `TestTheRealPacksPass` is the one that is *supposed* to fail while
+    the packs are stale, and it reads the real directory directly.
+    """
 
     def __init__(self, source="gomoku"):
         self.dir = tempfile.mkdtemp(prefix="checkpack-")
         self.path = os.path.join(self.dir, "p")
         shutil.copytree(real_pack(source), self.path,
                         ignore=shutil.ignore_patterns("__pycache__"))
+        self._normalise_meta()
+
+    def _normalise_meta(self) -> None:
+        path = os.path.join(self.path, "meta.json")
+        with open(path, encoding="utf-8") as f:
+            meta = json.load(f)
+        meta.pop("totalMemoryMb", None)
+        meta.pop("languageMemMb", None)
+        meta.setdefault("limits", {"cpuMs": 10000, "wallMs": 60000,
+                                   "playerMemMb": 512, "procLimit": 8})
+        meta.setdefault("judgeMemMb", 64)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(meta, f, ensure_ascii=False)
 
     def edit_judge(self, old: str, new: str, *, count: int = 1) -> None:
         path = os.path.join(self.path, "judge.py")
@@ -114,86 +136,81 @@ class TestTheRealPacksPass(CheckCase):
 
 
 class TestBudgetArithmetic(CheckCase):
-    def test_a_player_wall_clock_above_the_evaluation_is_an_error(self):
-        self.scratch.edit_judge('"wallMs": 60_000', '"wallMs": 900_000')
-        self.assert_error(self.report(), "a hung player cannot be caught")
+    """The clocks. Memory no longer has a cross-field check: each player has
+    its own box with its own limit, so the fields do not have to add up.
 
-    def test_a_memory_total_the_players_alone_exhaust_is_an_error(self):
-        self.scratch.edit_meta(totalMemoryMb=400)
-        self.assert_error(self.report(), "players alone can use")
-
-    def test_a_tight_but_valid_budget_passes(self):
-        # Two compiled players at 512 = 1024, plus the 64 MB judge allowance:
-        # 1088 is the minimum, and the check requires strictly more than that.
-        self.scratch.edit_meta(totalMemoryMb=1089)
-        self.assert_no_error(self.report())
-
-    def test_600_mb_is_no_longer_enough(self):
-        """The same total that passed before M3: it fits two Python players
-        and not two compiled ones, which is why the second check exists."""
-        self.scratch.edit_meta(totalMemoryMb=600)
-        self.assert_error(self.report(), "players can use")
-
-
-class TestLanguageBudget(CheckCase):
-    """M3: the sandbox raises a compiled player's `memMb`; this tool must see it.
-
-    `checkpack` used to read only the pack's own `LIMITS.memMb` (the Python
-    figure) and report ok while `languages.py` raised every C/C++ player to
-    512. Two of those is 1024 MB, and `gomoku-reverse` declared 512 in total.
+    `evaluationWallMs` is **derived** (`packs.evaluation_wall_ms`) rather than
+    declared, which is what makes the contract's `> 2 x wallMs` rule always
+    true by construction. `checkpack` asserts the derivation still holds --
+    a `packs` change that dropped the reporting term would otherwise ship
+    silently, and every hung player would take the evaluation down.
     """
 
-    def test_a_pack_that_cannot_hold_two_compilers_is_an_error(self):
-        """The exact reverse-pack bug: 512 total, two players at 512 each."""
-        self.scratch.edit_meta(totalMemoryMb=512)
+    def test_a_valid_pack_reports_the_hung_player_is_caught(self):
         report = self.report()
-        self.assert_error(report, "cpp players can use 1024 MB")
         self.assertTrue(
-            any("1088" in message for message in report.errors),
-            f"the error should say the minimum is 1088: {report.errors}")
+            any("hung player is caught" in message
+                for message in report.passed),
+            f"the clock check should pass: {report.passed}")
 
-    def test_the_base_check_still_passes_at_that_total(self):
-        """The old arithmetic alone did not catch it -- that is the whole bug.
+    def test_the_reported_evaluation_clock_is_strictly_above_the_rule(self):
+        """The published number has to satisfy the contract's `>` rule."""
+        limits = {"cpuMs": 10000, "wallMs": 60000,
+                  "playerMemMb": 512, "procLimit": 8}
+        wall = packs.evaluation_wall_ms(limits)
+        self.assertGreater(wall, packs.EVALUATION_WALL_MULTIPLE * 60000)
 
-        Built from `gomoku-reverse`, whose `LIMITS.memMb` is 128: 2 x 128 + 64
-        fits in 512, so the base check says ok while two compiled players ask
-        for 1024. (The `gomoku` fixture uses 256 per player, where 512 fails
-        the base check too and the point would be lost.)
-        """
-        scratch = Scratch("gomoku-reverse")
+    def test_a_broken_derivation_is_an_error(self):
+        """If `evaluation_wall_ms` stopped adding the reporting term, the
+        derivation would be exactly `2 x wallMs` -- not `>`, and the failure
+        must be loud rather than shipping as a wall-kill."""
+        from heurena_server.core import packs as packs_module
+
+        original = packs_module.evaluation_wall_ms
+        packs_module.evaluation_wall_ms = lambda limits: (
+            packs_module.EVALUATION_WALL_MULTIPLE * limits["wallMs"])
         try:
-            scratch.edit_meta(totalMemoryMb=512)
-            report = checkpack.check(scratch.path)
-            self.assertTrue(
-                any("256 MB of players + judge fits in 512 MB" in message
-                    for message in report.passed),
-                f"the base check should still pass: {report.passed}")
-            self.assert_error(report, "cpp players can use 1024 MB")
+            report = self.report()
+            self.assert_error(report, "not above")
         finally:
-            scratch.close()
+            packs_module.evaluation_wall_ms = original
 
-    def test_a_declared_language_above_the_default_is_checked(self):
-        """A pack may declare its own ceiling; the check uses the larger."""
-        self.scratch.edit_meta(languageMemMb={"rust": 900})
+    def test_a_wall_clock_less_than_a_quarter_of_cpu_is_warned_about(self):
+        self.scratch.edit_meta(limits={"cpuMs": 60000, "wallMs": 20000,
+                                       "playerMemMb": 512, "procLimit": 8})
         report = self.report()
-        self.assert_error(report, "rust players can use")
+        self.assertFalse(report.failed, report.errors)
+        self.assertTrue(
+            any("4x limits.cpuMs" in message for message in report.warnings),
+            report.warnings)
 
-    def test_a_language_below_the_base_is_not_double_reported(self):
-        """A ceiling at or under `LIMITS.memMb` is already covered, and a
-        second identical error trains the author to ignore the output."""
-        self.scratch.edit_meta(languageMemMb={"python": 256})
+
+class TestJudgeLimitsConstant(CheckCase):
+    """The judge's `LIMITS` is dead now; `--check-pack` says so.
+
+    Contract §三: the numbers live in `meta.json` once. A judge written before
+    the migration still has the constant, and nothing reads it -- warning is
+    how an author learns it is stale. An **error** would refuse a pack that
+    still works, which is not what "behind" means during migration.
+    """
+
+    def test_a_judge_with_limits_is_warned_about(self):
         report = self.report()
-        self.assertFalse(
-            any("python players" in message for message in report.errors),
-            f"python needs no separate check: {report.errors}")
+        self.assertFalse(report.failed, report.errors)
+        self.assertTrue(
+            any("LIMITS" in message for message in report.warnings),
+            f"a stale LIMITS should be warned about: {report.warnings}")
 
-    def test_both_shipped_packs_are_clean_at_1152(self):
-        for name in ("gomoku", "gomoku-reverse"):
-            report = checkpack.check(real_pack(name))
-            self.assertFalse(
-                any("players can use" in message for message in report.errors),
-                f"{name} should fit two compiled players in its total: "
-                f"{report.errors}")
+    def test_a_disagreement_names_the_differing_field(self):
+        """The migrated judge still carries `memMb`; `meta.json` has
+        `playerMemMb`. The warning must say which number is stale, or the
+        author cannot tell what to delete."""
+        report = self.report()
+        warnings = [m for m in report.warnings if "disagrees" in m]
+        if not warnings:
+            self.skipTest("fixture judge declares no LIMITS to disagree with")
+        self.assertTrue(any("playerMemMb" in m or "wallMs" in m
+                            for m in warnings), warnings)
 
 
 class TestOutcomeContract(CheckCase):
@@ -281,7 +298,8 @@ class TestExitCodes(unittest.TestCase):
     def test_a_failing_pack_exits_one(self):
         scratch = Scratch()
         try:
-            scratch.edit_meta(totalMemoryMb=1)
+            scratch.edit_meta(limits={"cpuMs": 0, "wallMs": 60000,
+                                      "playerMemMb": 512, "procLimit": 8})
             self.assertEqual(checkpack.main([scratch.path]), 1)
         finally:
             scratch.close()

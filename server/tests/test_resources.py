@@ -33,7 +33,9 @@ class ResourcesCase(unittest.TestCase):
           "title": "Demo", "kind": "versus",
           "statement": "statement.md", "judge": "judge.py",
           "startsAt": "2026-01-01T00:00:00Z", "endsAt": "2027-01-01T00:00:00Z",
-          "estimatedDurationMs": 60000, "totalMemoryMb": 512,
+          "estimatedDurationMs": 60000,
+          "limits": {"cpuMs": 10000, "wallMs": 60000,
+                     "playerMemMb": 512, "procLimit": 8},
           "resources": ["template.py", "helper.py"]
         }""")
         self.write("statement.md", "# Demo\n")
