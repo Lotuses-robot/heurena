@@ -19,9 +19,11 @@ requested pack at the front of `sys.path` and drops the module from
 the reverse rules rather than the cached ordinary ones.
 """
 
+import ast
 import os
 import sys
 import types
+import unittest
 
 PACKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "problems")
 
@@ -59,8 +61,55 @@ def pack_dir(pack: str) -> str:
     return os.path.join(PACKS, pack)
 
 
+#: Where the sandbox package lives, so a judge under test can `import
+#: languages` exactly as it does in production.
+#:
+#: The sandbox copies `rpc_client.py` and `languages.py` into the evaluation
+#: directory before the judge runs (see `evaluation._copy_rpc_client`). Tests
+#: have to reproduce that or the import fails -- which is what happened the day
+#: the judges started asking for a language table.
+SANDBOX = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..", "..", "..", "heurena-execution", "heurena-sandbox", "src",
+    "heurena_sandbox")
+
+
+def languages():
+    """The real `languages` module, imported from the sandbox package.
+
+    Deliberately the real one, not a stub. The table holds the compile
+    commands and per-language limits, and a stub would let a test pass while
+    the shipped numbers were wrong. The module imports nothing but the
+    standard library, so it loads outside a sandbox.
+    """
+    existing = sys.modules.get("languages")
+    if existing is not None:
+        return existing
+
+    import importlib.util
+
+    path = os.path.join(SANDBOX, "languages.py")
+    if not os.path.isfile(path):
+        raise unittest.SkipTest(
+            f"the sandbox package is not beside this repo ({path}); a judge "
+            f"that runs submissions cannot be tested without it")
+    spec = importlib.util.spec_from_file_location("languages", path)
+    module = importlib.util.module_from_spec(spec)
+    # **Before** exec_module: `languages.py` defines dataclasses, and the
+    # decorator looks its own module up in `sys.modules` to resolve
+    # annotations. Registered after the call, that lookup returns None and the
+    # import dies with an AttributeError from inside dataclasses.
+    sys.modules["languages"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("languages", None)   # leave no half-built module
+        raise
+    return module
+
+
 def load_judge(pack="gomoku", name="judge_under_test", sandbox=None):
-    """Exec a pack's judge source with `main()` removed.
+    """Exec a pack's judge source with its entry-point call removed.
 
     `sandbox` is what `rpc_client.Sandbox()` should return, for tests that
     need to run `main()`. Left out, the judge's `Sandbox` is a bare object and
@@ -68,8 +117,28 @@ def load_judge(pack="gomoku", name="judge_under_test", sandbox=None):
 
     `name` should be unique per pack+test so two loaded judges are distinct
     modules rather than one overwriting the other.
+
+    **The entry call is removed by AST, not by string surgery.** A judge is
+    meant to be run, so it ends by calling `main()`. The obvious fix -- strip
+    the trailing `"main()"` -- only understands one spelling of that, and it
+    mangles the other:
+
+        main()                             stripped to nothing, fine
+        if __name__ == "__main__":         stripped to a bare `if` with no
+            main()                         body  ->  SyntaxError
+
+    The second is the *idiomatic* Python guard, so the naive strip meant a
+    judge written the normal way could not be tested at all, and the failure
+    pointed at the `if` line rather than at the loader. Replacing the call
+    node instead handles both spellings, and also a bare `main()` in the
+    middle of the file.
+
+    The replacement is `pass`, not deletion: a module-level `main()` call
+    removed outright would leave an `if` with an empty body, which is the same
+    SyntaxError one level up.
     """
     rpc = rpc_client()
+    languages()                     # the sandbox ships this beside rpc_client
     if sandbox is not None:
         rpc.Sandbox = sandbox
 
@@ -86,11 +155,51 @@ def load_judge(pack="gomoku", name="judge_under_test", sandbox=None):
     sys.path.insert(0, directory)
 
     with open(judge, encoding="utf-8") as f:
-        source = f.read().rstrip()
-    if source.endswith("main()"):
-        source = source[: -len("main()")]
+        source = f.read()
+
+    tree = ast.parse(source, filename=judge)
+    _drop_main_calls(tree)
+    source = ast.unparse(tree)
 
     module = types.ModuleType(name)
     module.__file__ = judge
     exec(compile(source, judge, "exec"), module.__dict__)
     return module
+
+
+def _drop_main_calls(tree) -> None:
+    """Replace every module-level call to `main()` with `pass`, in place.
+
+    Module level only: a `main()` call inside a class or function body is the
+    judge's own business and is not the entry point. The `if __name__ ==
+    "__main__":` block is walked into because that is where the call lives in
+    the guarded spelling.
+    """
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for index, statement in enumerate(body):
+            if _is_main_call(statement):
+                body[index] = ast.Pass()
+
+    # `ast.unparse` needs source locations for nodes it did not create; the
+    # parsed tree has them, and the replacement `Pass()` gets them on the
+    # next parse below. Fill them in so unparse does not choke on Python
+    # versions that require it.
+    for node in ast.walk(tree):
+        if not hasattr(node, "lineno") or node.lineno is None:
+            node.lineno = 1
+            node.col_offset = 0
+            node.end_lineno = 1
+            node.end_col_offset = 0
+
+
+def _is_main_call(node) -> bool:
+    """`main()` as a bare expression statement."""
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "main"
+    )

@@ -282,9 +282,30 @@ class TestResourceLimits(unittest.TestCase):
         """2 x 128 MB for the players plus room for the judge."""
         self.assertGreaterEqual(judge.total_memory_mb(), 2 * 128 + 128)
 
+    def test_a_player_hang_is_caught_before_the_evaluation_dies(self):
+        """The two wall clocks, and which one is meant to fire.
 
-if __name__ == "__main__":
-    unittest.main()
+        `test_renju_limits.py` asserts this for the ordinary pack. That was
+        the whole problem: the assertion existed, pointed at `gomoku` only,
+        and this pack had `wallMs: 60000` against an evaluation clock of
+        40000 ms -- so a hung player took the entire evaluation down as
+        `wall_killed` instead of losing the game.
+
+        The constraint is a **max**, not a sum: both players are spawned
+        together and unisolate counts each one's clock from its own start.
+        """
+        per_player = judge.LIMITS["wallMs"]
+        budget = judge.evaluation_wall_ms()
+        overhead = 5_000          # discover, collect facts, POST, plenty
+        self.assertLess(
+            per_player + overhead, budget,
+            f"a hung player needs {per_player} ms plus reporting to finish "
+            f"inside the evaluation's {budget} ms, or the outer clock fires "
+            f"first and the result is wall_killed instead of naming the side")
+
+    def test_the_player_wall_clock_is_far_above_the_cpu_limit(self):
+        self.assertGreaterEqual(judge.LIMITS["wallMs"], judge.LIMITS["cpuMs"] * 4)
+
 
 class TestAFullGame(unittest.TestCase):
     """The judge's play loop, driven by scripted players.
@@ -482,3 +503,7 @@ class TestABlockedFourIsNotOpen(unittest.TestCase):
         self.assertIsNone(renju.foul(board, 2, 6, renju.WHITE),
                           "white at (2,6) commits no foul")
         self.assertIsNone(renju.evaluate(board, 2, 6, renju.WHITE))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -94,7 +94,7 @@ class TestTheListStaysJson(ResourceFileCase):
         self.assertTrue(response.headers["content-type"].startswith(
             "application/json"))
         names = [f["name"] for f in response.json()["files"]]
-        self.assertEqual(names, ["demo.py", "renju.py"])
+        self.assertEqual(names, ["demo.py", "demo.cpp", "renju.py"])
 
 
 class TestRefusals(ResourceFileCase):

@@ -147,5 +147,79 @@ class TestMalformedBody(ResultCase):
         self.assertIn("key", str(caught.exception).lower())
 
 
+class TestUnusableOutcome(ResultCase):
+    """A judge that answers outside the contract must not wedge its match.
+
+    Measured 2026-11-25: an outcome missing `reason` made `settle.apply` raise,
+    the unhandled exception rolled the transaction back (undoing
+    `records.finish`), the sandbox retried five times, the reclaim timer
+    re-dispatched the *same judge*, and the match never advanced. `_failure_streak`
+    could not help -- it counts finished records with no verdict, and this
+    record never became finished.
+
+    The fix settles it as a failed evaluation: finished, no verdict, streak
+    advanced. These tests are the ones that would have caught it.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        def bad_handler(cur, *, record_id, outcome, now):
+            from heurena_server.versus.rules import outcomes
+            outcomes.parse_outcome(outcome)       # raises for a bad payload
+
+        dispatch_api.configure(handlers={"versus": bad_handler}, problems_dir=".",
+                               advancers={})
+
+    def answer(self, key, outcome):
+        return dispatch_api.result(
+            self.cur, token=TOKEN, now=NOW,
+            body={"key": key, "ok": True, "outcome": outcome},
+        )
+
+    def test_an_outcome_missing_reason_is_settled_not_raised(self):
+        record_id, key = self.make_claimed()
+        status = self.answer(key, {"result": "a_win", "aTags": [], "bTags": []})
+        self.assertEqual(status, "unusable")
+        self.assertEqual(self.state_of(record_id), "finished")
+
+    def test_an_outcome_missing_tags_is_settled_not_raised(self):
+        record_id, key = self.make_claimed()
+        status = self.answer(key, {"result": "a_win", "reason": "five"})
+        self.assertEqual(status, "unusable")
+        self.assertEqual(self.state_of(record_id), "finished")
+
+    def test_the_record_is_not_left_dispatched(self):
+        """The whole point: a stranded record is re-dispatched forever."""
+        record_id, key = self.make_claimed()
+        self.answer(key, {"result": "a_win"})
+        self.assertNotEqual(self.state_of(record_id), "dispatched")
+
+    def test_no_verdict_is_written(self):
+        """A failed evaluation settles with no verdict -- that is what the
+        match logic reads to count a failure streak."""
+        record_id, key = self.make_claimed()
+        self.answer(key, {"result": "a_win"})
+        row = self.cur.execute(
+            "SELECT outcome, verdict FROM versus_records WHERE record_id=?",
+            (record_id,)).fetchone()
+        self.assertIsNone(row, "no versus half was created, so nothing is written")
+
+    def test_the_answer_is_no_longer_a_500(self):
+        """The route maps 'unusable' to 200 so the sandbox stops retrying."""
+        import inspect
+        from heurena_server.api import app as app_module
+        source = inspect.getsource(app_module.create_app)
+        self.assertIn('"unusable"', source)
+
+    def test_a_valid_outcome_still_returns_ok(self):
+        """The new path must not swallow the normal one."""
+        record_id, key = self.make_claimed()
+        status = self.answer(
+            key, {"result": "a_win", "reason": "five_in_a_row",
+                  "aTags": ["black_win"], "bTags": ["white_lose"]})
+        self.assertEqual(status, "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

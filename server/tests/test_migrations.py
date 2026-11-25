@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from heurena_server import migrations
-from heurena_server.core.db import create_schema
+from heurena_server.core.db import create_schema, transaction as db_transaction
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
@@ -268,6 +268,80 @@ class TestTheNewUniqueness(UpgradeCase):
         rows = self.conn.execute(
             "SELECT track FROM ratings WHERE user_id=1 ORDER BY track").fetchall()
         self.assertEqual(rows, [("human",), ("main",)])
+
+
+class TestSubmissionDigests(UpgradeCase):
+    """v8 stores each submission's digest and size beside its source.
+
+    The property that matters is not "the columns exist" -- it is that the
+    stored values are the ones `store.code_hash`/`store.size_bytes` produce
+    for that source. A stored digest that disagrees with the code is worse
+    than no digest at all: every endpoint would report a program's identity
+    wrongly, and nothing would ever recompute it.
+    """
+
+    def test_both_columns_start_null_for_pre_v8_rows(self):
+        """The migration makes room; it cannot hash, so it must not invent."""
+        migrations.run(self.conn)
+        rows = self.conn.execute(
+            "SELECT code_hash, size_bytes FROM submissions ORDER BY id"
+        ).fetchall()
+        self.assertEqual(rows, [(None, None), (None, None)])
+
+    def test_the_startup_pass_fills_them_and_they_match_the_source(self):
+        from heurena_server import lifecycle
+        from heurena_server.versus import store
+
+        migrations.run(self.conn)
+        with db_transaction(self.conn) as cur:
+            filled = lifecycle._backfill_submission_digests(cur)
+        self.assertEqual(filled, 2)
+        for code, digest, size in self.conn.execute(
+                "SELECT code, code_hash, size_bytes FROM submissions ORDER BY id"):
+            self.assertEqual(digest, store.code_hash(code))
+            self.assertEqual(size, store.size_bytes(code))
+
+    def test_size_is_utf8_bytes_not_characters(self):
+        """The reason `LENGTH(code)` is the wrong function, made concrete.
+
+        SQLite's `LENGTH` on TEXT counts characters. A submission of Chinese
+        characters would report fewer "bytes" than the limit that admitted it,
+        so the column has to be written from the encoded form.
+        """
+        from heurena_server import lifecycle
+
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO submissions (id,user_id,problem_id,code,submitted_at,"
+            " is_active) VALUES (12,1,'gomoku','打印',?,0)", (NOW,))
+        with db_transaction(self.conn) as cur:
+            lifecycle._backfill_submission_digests(cur)
+        size = self.conn.execute(
+            "SELECT size_bytes FROM submissions WHERE id=12").fetchone()[0]
+        self.assertEqual(size, 6)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT LENGTH(code) FROM submissions WHERE id=12").fetchone()[0],
+            2,
+        )
+
+    def test_running_the_pass_twice_changes_nothing(self):
+        from heurena_server import lifecycle
+
+        migrations.run(self.conn)
+        with db_transaction(self.conn) as cur:
+            lifecycle._backfill_submission_digests(cur)
+        first = self.conn.execute(
+            "SELECT id, code_hash, size_bytes FROM submissions ORDER BY id"
+        ).fetchall()
+        with db_transaction(self.conn) as cur:
+            self.assertEqual(lifecycle._backfill_submission_digests(cur), 0)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT id, code_hash, size_bytes FROM submissions ORDER BY id"
+            ).fetchall(),
+            first,
+        )
 
 
 if __name__ == "__main__":

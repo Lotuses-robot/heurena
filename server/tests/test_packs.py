@@ -151,6 +151,52 @@ class TestRejections(PackCase):
                 self.expect_error(field)
 
 
+class TestLanguageMemMb(PackCase):
+    """`languageMemMb` is optional, and absent means "use the built-in default".
+
+    M3: `--check-pack` could not see the sandbox raising a compiled player's
+    `memMb`, so a pack whose total was too small for two compilers passed.
+    The pack declares the raised figure here; a pack that does not declare it
+    still gets checked, against `checkpack.DEFAULT_LANGUAGE_MEM_MB`.
+    """
+
+    def test_defaults_to_empty(self):
+        self.assertEqual(load_pack(self.pack).language_mem_mb, {})
+
+    def test_reads_the_declared_figures(self):
+        write(self.pack, "meta.json", json.dumps(
+            meta(languageMemMb={"cpp": 512, "c": 512}), ensure_ascii=False))
+        self.assertEqual(load_pack(self.pack).language_mem_mb,
+                         {"cpp": 512, "c": 512})
+
+    def test_a_non_object_is_refused(self):
+        write(self.pack, "meta.json", json.dumps(meta(languageMemMb=[512])))
+        with self.assertRaises(LoadError) as caught:
+            load_pack(self.pack)
+        self.assertIn("languageMemMb", str(caught.exception))
+
+    def test_a_non_positive_value_is_refused(self):
+        for value in (0, -1, "512", None, True):
+            with self.subTest(value=value):
+                write(self.pack, "meta.json", json.dumps(
+                    meta(languageMemMb={"cpp": value})))
+                with self.assertRaises(LoadError) as caught:
+                    load_pack(self.pack)
+                self.assertIn("positive integer", str(caught.exception))
+
+    def test_the_shipped_packs_declare_the_sandbox_ceiling(self):
+        """Both packs must declare what `languages.py` actually applies, or
+        the budget check runs on a number the sandbox will not use."""
+        packs_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "problems")
+        for name in ("gomoku", "gomoku-reverse"):
+            pack = load_pack(os.path.join(packs_dir, name))
+            self.assertEqual(pack.language_mem_mb, {"cpp": 512, "c": 512},
+                             f"{name} must declare the compiled ceilings")
+            self.assertGreaterEqual(pack.total_memory_mb, 2 * 512 + 64,
+                                    f"{name} must fit two compiled players")
+
+
 class TestFingerprint(PackCase):
     def test_changes_when_content_changes(self):
         before = fingerprint(self.pack)

@@ -179,8 +179,11 @@ class TestSubmissions(TrackRouteCase):
             "/api/problem/gomoku/tracks/ai/mysubmission").json()
         self.assertNotIn("code", body)
         self.assertNotIn("secret algorithm", json.dumps(body))
+        # `language` joined the identity fields in v9: it names what the
+        # program is written in, not what it says.
         self.assertEqual(set(body), {"id", "codeHash", "submittedAt",
-                                     "sizeBytes", "frozen"})
+                                     "sizeBytes", "language", "frozen"})
+        self.assertEqual(body["language"], "python")
 
     def test_an_unknown_track_is_404(self):
         response = self.put("nope")
@@ -434,6 +437,30 @@ class TestSubmissionStats(TrackRouteCase):
                          "the API sends counts, not ratios (L64)")
         self.assertIsNone(body["firstGameAt"])
         self.assertEqual(len(body["codeHash"]), 64)
+
+    def test_the_identity_fields_match_what_was_submitted(self):
+        """The digest and size describe *that* program, and agree everywhere.
+
+        Regression guard for v8: these used to be recomputed from the source
+        on every read, so any reader could not disagree. Now they are stored,
+        and three paths read them -- PUT's echo, GET `/mysubmission`, and this
+        stats route. All three must report the same numbers, and `sizeBytes`
+        must be UTF-8 bytes rather than a character count.
+        """
+        import hashlib
+
+        code = "print('统计')"
+        created = self.submit(code)
+        body = self.client().get(
+            f"/api/problem/gomoku/submission/{created['id']}").json()
+        mine = self.client().get(
+            "/api/problem/gomoku/tracks/ai/mysubmission").json()
+
+        expected_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        expected_size = len(code.encode("utf-8"))
+        for seen in (created, body, mine):
+            self.assertEqual(seen["codeHash"], expected_hash)
+            self.assertEqual(seen["sizeBytes"], expected_size)
 
     def test_an_unknown_submission_is_404(self):
         response = self.client().get(
