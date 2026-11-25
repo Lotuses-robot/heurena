@@ -133,7 +133,7 @@ def main() -> int:
             print(f"\n  budget {budget/1000:.0f}s -> nothing above fits")
 
     print()
-    print("  Compare with docs/资源档位提交设计.md, which says the ceiling is")
+    print("  Compare with docs/02-提交格式与资源/资源档位提交设计.md, which says the ceiling is")
     print("  5.3M params / 20 MB. That figure divided the budget by 225 moves.")
     print(f"  A real game gives each side {MOVES_MEDIAN} (median) to "
           f"{MOVES_P95} (p95) moves.")

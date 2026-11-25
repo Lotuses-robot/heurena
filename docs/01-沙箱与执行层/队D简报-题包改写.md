@@ -1,6 +1,6 @@
 # 队 D 简报：题包改写
 
-> 等队 B 的 `spawn` 接口定稿后派发。**派发前先读 `docs/契约-work载荷与judge接口.md`
+> 等队 B 的 `spawn` 接口定稿后派发。**派发前先读 `docs/01-沙箱与执行层/契约-work载荷与judge接口.md`
 > 和队 B 的实现，确认下面每一处都对应得上。**
 
 ---
@@ -47,14 +47,14 @@
 ### 1.5 两个 `statement.md`
 
 找到 numpy 那段警告，把「不要用 numpy，import 会崩」改成
-**「BLAS 被强制单线程」**。依据 `docs/最终架构-isolate.md` §6.2。
+**「BLAS 被强制单线程」**。依据 `docs/01-沙箱与执行层/最终架构-isolate.md` §6.2。
 
 ---
 
 ## 二、判据
 
 1. `--check-pack` 对两个题包都通过
-2. 真对局跑通，verdict 和 `docs/基线-对拍verdict.md` 逐字一致
+2. 真对局跑通，verdict 和 `docs/01-沙箱与执行层/基线-对拍verdict.md` 逐字一致
 3. `grep -rn "languages\|COMPILE_FAILED_EXIT\|_load_player\|PLAYER_RESOURCES" problems/` **零命中**
 4. 两个 judge 行数应该明显下降（预计各减 40–60 行）
 

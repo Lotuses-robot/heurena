@@ -70,7 +70,7 @@ print()
 
 # ── 5. what the design assumed ─────────────────────────────────────────────
 print("5. WHAT THE DESIGN ASSUMED")
-print("   docs/资源档位提交设计.md: '可玩上限 530 万参数 / 20 MB'")
+print("   docs/02-提交格式与资源/资源档位提交设计.md: '可玩上限 530 万参数 / 20 MB'")
 print("   measured now:            26.5M params / 101 MB fits a 5 s budget")
 print("   the difference: the design divided the budget by 225 moves;")
 print("   real games give each side 14 (median) / 32 (p95) moves.")

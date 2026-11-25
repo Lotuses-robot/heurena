@@ -8,7 +8,7 @@ between "marked finished" and "rating updated" cannot be repaired afterwards.
 Neither knows what a versus game is. The handler comes from a registry that
 `api/app.py` fills in.
 
-**The `/work` body is `docs/契约-work载荷与judge接口.md` §1.1**, and the shape
+**The `/work` body is `docs/01-沙箱与执行层/契约-work载荷与judge接口.md` §1.1**, and the shape
 is load-bearing:
 
     judge.entry + judge.files   the pack's own files, and only those

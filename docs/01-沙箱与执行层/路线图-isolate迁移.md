@@ -1,7 +1,7 @@
 # 实现路线图：isolate 迁移 + model.bin
 
 > 2026-11-25。**排期与验收文件**，不是设计。
-> 设计见 `docs/最终架构-isolate.md`；接口见 `docs/契约-work载荷与judge接口.md`。
+> 设计见 `docs/01-沙箱与执行层/最终架构-isolate.md`；接口见 `docs/01-沙箱与执行层/契约-work载荷与judge接口.md`。
 > 用户决定：本地分支 + PR 文档；judge 收源码；**含 model.bin**；只支持新接口。
 
 ---
@@ -43,7 +43,7 @@ def run_in_box(box: int, ev_dir: str, argv: list[str], limits: dict,
 def reset_box(box: int) -> None: ...      # 两阶段之间的 --init
 ```
 
-**这条接口写进 `docs/契约-work载荷与judge接口.md` 之前，B 和 C 都不能开工。**
+**这条接口写进 `docs/01-沙箱与执行层/契约-work载荷与judge接口.md` 之前，B 和 C 都不能开工。**
 我把它补进去。
 
 ---
@@ -136,9 +136,9 @@ def reset_box(box: int) -> None: ...      # 两阶段之间的 --init
 ## 四、交付物
 
 ```
-docs/PR-server.md            A 队的 PR 文档
-docs/PR-execution.md         B/C 队的 PR 文档
-docs/验收报告-isolate.md      E 队的测试结果
+docs/04-前端/PR-server.md            A 队的 PR 文档
+docs/01-沙箱与执行层/PR-execution.md         B/C 队的 PR 文档
+docs/01-沙箱与执行层/验收报告-isolate.md      E 队的测试结果
 ```
 
 每个 PR 文档含：commit 列表、diff 统计、每个 commit 的一句话说明、

@@ -169,7 +169,7 @@ cd web && node --experimental-strip-types tools/check_rating_data.ts
 
 ---
 
-## 五、验收结果（`docs/验收报告-isolate.md`）
+## 五、验收结果（`docs/01-沙箱与执行层/验收报告-isolate.md`）
 
 14 行基线 verdict：
 
@@ -200,7 +200,7 @@ numpy 可用、`recovers-from-outage` 19.18s vs 基线 19.2s。
 ### 1. 两个仓库必须一起上线
 
 题包依赖执行层的 `CompileFailed` 和 `languages.py`。**分开上会 `judge_crashed`**
-——这件事今天发生了两次（`docs/事故-生产题包被开发覆盖.md`）。
+——这件事今天发生了两次（`docs/05-事故/事故-生产题包被开发覆盖.md`）。
 
 ### 2. 部署执行层
 

@@ -39,7 +39,7 @@ sudo -u heurena env PYTHONPATH=<exec>/heurena-sandbox/src \
 
 ## 一、14 行 verdict 逐行对照（**最硬的一条**）
 
-判据：`docs/基线-对拍verdict.md`。种子 `e2e-seed`（基线用的同一个，
+判据：`docs/01-沙箱与执行层/基线-对拍verdict.md`。种子 `e2e-seed`（基线用的同一个，
 `random.Random(seed).random() < 0.5` → **a 执黑**，与基线一致）。
 
 ### gomoku（7 行）
@@ -113,7 +113,7 @@ sudo -u heurena env PYTHONPATH=<exec>/heurena-sandbox/src \
 
 ## 三、numpy 能 import
 
-判据：`docs/最终架构-isolate.md` §6.2（强制 `OPENBLAS_NUM_THREADS=1`）。
+判据：`docs/01-沙箱与执行层/最终架构-isolate.md` §6.2（强制 `OPENBLAS_NUM_THREADS=1`）。
 
 玩家进程（真沙箱、`procLimit: 8`、`playerMemMb: 512`）自报：
 
@@ -351,7 +351,7 @@ $ sudo python3 tests/e2e/run_e2e.py --pack <legacy-pack> --only player-crashes
 **稳定性**：新路径连跑 8 次，8/8 都是 `crashed`（不是竞态）。
 
 **严重程度判断**：verdict 的**结果**（`a_violation`，a 判负）是对的，
-只有 `reason` 这个给人看的词变了。按 `docs/基线-对拍verdict.md`「逐字复现」
+只有 `reason` 这个给人看的词变了。按 `docs/01-沙箱与执行层/基线-对拍verdict.md`「逐字复现」
 的判据它是回归；按「判负结果是否仍然正确」它是通过。**两条我都列出来，
 由你判断这条要不要接受。**
 
@@ -510,7 +510,7 @@ sudo -u heurena env PYTHONPATH=<server>/src python3 -m heurena_server \
 玩家自己 `exit 1` 崩溃报 `crashed`，比旧实现的兜底 `unresponsive` 更准确，
 判负方向也完全一致。
 
-**要改的是基线，不是代码。** 这需要用户拍板：`docs/基线-对拍verdict.md`
+**要改的是基线，不是代码。** 这需要用户拍板：`docs/01-沙箱与执行层/基线-对拍verdict.md`
 的那两行要不要更新成 `crashed`。
 
 ### A1 是部署清单，不是代码

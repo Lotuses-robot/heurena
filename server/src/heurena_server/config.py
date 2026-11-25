@@ -41,7 +41,7 @@ class Config:
     #:
     #: **This is the line between "enough for an algorithm" and "not enough
     #: for a model", and that is deliberate.** The number comes from
-    #: `docs/设计-大代码提交格式.md`: 256 KiB holds roughly 100k float32
+    #: `docs/02-提交格式与资源/设计-大代码提交格式.md`: 256 KiB holds roughly 100k float32
     #: parameters once compressed, which is enough for a toy policy network
     #: and not enough to beat a search. Weights belong in `model.bin`
     #: (64 MiB per upload, 512 MiB per person per problem), not in the source.
