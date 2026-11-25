@@ -285,7 +285,18 @@ def write_model_file(models_dir: str, *, digest: str, content: bytes) -> str:
     import os
     import tempfile
 
-    os.makedirs(models_dir, exist_ok=True)
+    try:
+        os.makedirs(models_dir, exist_ok=True)
+    except PermissionError as e:
+        # The default path is `/srv/heurena/models`, which a non-root server
+        # cannot create. Without this the caller gets a bare 500 whose only
+        # clue is a traceback in the log; the operator needs to know the two
+        # ways out (chown it, or pass `--models-dir`).
+        raise RuntimeError(
+            f"cannot create the model directory {models_dir!r}: {e}. Either "
+            f"make it writable by this user, or start the server with "
+            f"--models-dir pointing at one that already is."
+        ) from e
     path = os.path.join(models_dir, f"{digest}.bin")
     if os.path.exists(path):
         return path
