@@ -20,6 +20,7 @@ DB="$DATA_DIR/heurena.db"
 # 想改回来就设 HEURENA_BACKEND_PORT 覆盖。
 PORT=${HEURENA_BACKEND_PORT:-8081}
 PY="$SERVER_DIR/.venv-win/Scripts/python.exe"
+WEB_DIST="/d/Fatalis/Projects/Heurena/web/dist"
 SERVER_LOG="$DATA_DIR/server.log"
 PIDFILE="$DATA_DIR/server.pid"
 WSL_DISTRO="Ubuntu-24.04"
@@ -52,12 +53,18 @@ start_server() {
     # the daemon inherits this script's stdout -- so a caller piping the
     # script's output (`| tail`) never sees EOF, because the pipe stays open
     # in a process that lives forever.
+    #
+    # `--static-dir` is not optional in practice: without it the server
+    # answers the API but serves no frontend, and every page load returns a
+    # 404. It was missing here for a while, so a restart through this script
+    # took the site down while the API looked healthy.
     (
         cd "$SERVER_DIR" || exit 1
         export PYTHONPATH=src PYTHONUNBUFFERED=1
         "$PY" -m heurena_server \
             --db "$DB" \
             --problems-dir problems \
+            --static-dir "$WEB_DIST" \
             --host 0.0.0.0 --port "$PORT" \
             --log-level info \
             < /dev/null >> "$SERVER_LOG" 2>&1 &

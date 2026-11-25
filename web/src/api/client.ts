@@ -60,11 +60,11 @@ class API {
             body: null
         });
     }
-    async problems_id_tracks_id_submission_put(id: string, track: string, code: string): Promise<Response> {
+    async problems_id_tracks_id_submission_put(id: string, track: string, code: string, language: string): Promise<Response> {
         return await fetch(`/api/problem/${id}/tracks/${track}/mysubmission`, {
             method: 'PUT',
             headers: headers,
-            body: JSON.stringify({ code: code })
+            body: JSON.stringify({ code: code, language: language })
         });
     }
 }

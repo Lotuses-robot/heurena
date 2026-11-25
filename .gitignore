@@ -16,3 +16,8 @@ server/.venv*/
 *.db
 *.db-wal
 *.db-shm
+
+# Local debris: proxy logs, scratch players, generated HTML
+frpc.log
+/player.py
+/docs/html/

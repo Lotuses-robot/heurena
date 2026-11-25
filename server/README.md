@@ -11,14 +11,31 @@ one field of the judge's answer: who won or who broke the rules.
 ```
 docs/            design: module split, data model, API, architecture, pack format
 src/heurena_server/
-  core/          accounts, problem packs, DB, clock, errors
+  core/          accounts, problem packs, DB, clock, errors, pack checking
   dispatch/      `records` and the dispatch state machine, /work and /result
   versus/        everything only a two-player match needs
   api/app.py     composition point
-tests/           165 unit tests
+tests/           543 unit tests
 tools/           e2e loop, edge cases, and integration helpers
-problems/gomoku/ a working problem pack: statement, template, judge
+problems/        the real packs: gomoku, gomoku-reverse
 ```
+
+---
+
+## Checking a problem pack
+
+```sh
+PYTHONPATH=src .venv/bin/python -m heurena_server --check-pack problems/*
+```
+
+Validates every pack without starting the server or touching a database: that
+it loads, that its judge imports without running a game, that its wall-clock
+and memory arithmetic hold, that its outcomes carry the four fields the
+platform requires, and that its renderer reads keys the judge actually writes.
+Exits non-zero on the first pack with an error.
+
+`docs/出题指南.md` is the authoring guide; `docs/server-题包格式.md` is the
+format reference.
 
 ---
 
@@ -96,6 +113,7 @@ interface (edit the database) · serve a frontend (that is `web/`).
 
 | Document | Answers |
 |---|---|
+| `docs/出题指南.md` | **how to write a problem**: decide the rules, write the judge, verify it |
 | `docs/server-模块划分.md` | three packages, table ownership, the two seams, dependency rules |
 | `docs/server-数据模型.md` | every table, state machine, transaction boundary, 14 invariants |
 | `docs/server-接口契约.md` | every endpoint, response shape, error code |

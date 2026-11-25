@@ -35,3 +35,20 @@ export async function loadProblem({ params, context }: { params: Params, context
 
     return { problem: problem, ...context.get(authContext), ...files };
 }
+
+export async function loadRecord({ params, context }: { params: Params, context: RouterContextProvider }) {
+    if (!context.get(authContext).user) return redirect('/NotLoginError');
+    const { id, rid } = params;
+    if (!id || !rid) return redirect('/');
+    const record = await api.problems_id_record_rid(id, rid).then(e=>e.json());
+    const problem = await api.problems_id(id).then(e=>e.json());
+    const render = await api.problems_id_viewjs(id).catch(() => null);
+    return { record: record, problem: problem, ...context.get(authContext), render: render };
+}
+
+export async function loadSubmission({ params, context }: { params: Params, context: RouterContextProvider }) {
+    if (!context.get(authContext).user) return redirect('/NotLoginError');
+    const { id, sid } = params;
+    if (!id || !sid) return { ...context.get(authContext) };
+    return { ...context.get(authContext), submission: { ...(await api.problems_id_submission_sid(id, sid).then(e=>e.json())) }, sid: sid, id: id };
+}

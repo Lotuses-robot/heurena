@@ -5,10 +5,10 @@
  * 而这里只有几个形状。等接口稳定后再考虑 `openapi-typescript` 自动生成。
  */
 
-/** `status` 的三个取值，含义见契约 §`GET /api/problems`。 */
+/** `status` 的三个取值，含义见契约 §`GET /api/problem`。 */
 export type ProblemStatus = 'upcoming' | 'ongoing' | 'ended';
 
-/** 题目列表里的一项（`GET /api/problems` 的 `items[]`）。 */
+/** 题目列表里的一项（`GET /api/problem` 的 `items[]`）。 */
 export type ProblemSummary = {
     id: string;
     title: string;
@@ -17,7 +17,7 @@ export type ProblemSummary = {
     endsAt: string;
 };
 
-/** `GET /api/problems` 的响应体。 */
+/** `GET /api/problem` 的响应体。 */
 export type ProblemListResponse = {
     items: ProblemSummary[];
 };
