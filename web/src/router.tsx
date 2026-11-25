@@ -7,10 +7,11 @@ import Login from "./pages/Login.js";
 import Register from "./pages/Register.js";
 import ProblemList from "./pages/ProblemList.js";
 import Problem from "./pages/Problem.js";
+import History from "./pages/History.js";
 import Record from "./pages/Record.js";
 import Submission from "./pages/Submission.js";
 
-import { authMiddleware, loadAuthContext, loadLoginRedirect, loadProblem, loadProblemList, loadRecord, loadSubmission } from "./api/context.js";
+import { authMiddleware, loadAuthContext, loadHistory, loadLoginRedirect, loadProblem, loadProblemList, loadProblemRedirect, loadRecord, loadSubmission } from "./api/context.js";
 
 import { actionLogin } from "./pages/Login.action.js";
 import { actionLogout } from "./pages/Logout.action.js";
@@ -29,9 +30,11 @@ export const router = createBrowserRouter([
             {
                 path: 'problem/:id',
                 children: [
-                    { index: true, loader: loadProblem, element: <Problem />, action: actionProblem, },
                     { path: 'record/:rid', loader: loadRecord, element: <Record /> },
                     { path: 'submission/:sid', loader: loadSubmission, element: <Submission /> },
+                    { path: ':track/history', loader: loadHistory, element: <History /> },
+                    { path: ':track', loader: loadProblem, element: <Problem />, action: actionProblem, },
+                    { index: true, loader: loadProblemRedirect },
                 ]
             },
 

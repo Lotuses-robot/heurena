@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { useLoaderData, useParams } from "react-router";
+import { Link, useLoaderData, useParams } from "react-router";
 import { CopyButton, DiffElement, TableRow } from "../components/Utils.js";
 import EloRating from "../components/EloRating.js";
-import { ModelBadge } from "../components/Quota.js";
 import { api } from "../api/client.js";
 
 function Vanilla({ node }: { node: HTMLElement }) {
@@ -76,7 +75,7 @@ function ModelCompare({ problemId, sidA, sidB, playerA, playerB }: {
 
 export default function Record() {
     const data = useLoaderData();
-    const {render, record} = data;
+    const {render, record, problem} = data;
     const params = useParams();
     const [board] = useState(() => data.record.data && render ? render.render(data.record.data, { replay: true }) : null);
 
@@ -91,11 +90,11 @@ export default function Record() {
                 <h4>Game Imformations</h4>
                 <table>
                     <tbody>
-                        <TableRow a='Pid' b={params.id ?? ''} />
+                        <TableRow a='Pid' b={ <Link to={`/problem/${params.id}`}>{problem?.title ?? params.id}</Link> } />
                         <TableRow a='Rid' b={params.rid ?? ''} />
                         <TableRow a='Track' b={record.track} />
-                        <TableRow a={ <>A - <EloRating rating={record.ratingAAfter}>{record.playerA}</EloRating> · {record.languageA}</>} b={<DiffElement before={record.ratingABefore} after={record.ratingAAfter}></DiffElement>} />
-                        <TableRow a={ <>B - <EloRating rating={record.ratingBAfter}>{record.playerB}</EloRating> · {record.languageB}</> } b={<DiffElement before={record.ratingBBefore} after={record.ratingBAfter}></DiffElement>} />
+                        <TableRow a={ <>A - <Link className="player-link" to={`/problem/${params.id}/${record.track}/history?user=${encodeURIComponent(record.playerA)}`}><EloRating rating={record.ratingAAfter}>{record.playerA}</EloRating></Link> · {record.languageA}</>} b={<DiffElement before={record.ratingABefore} after={record.ratingAAfter}></DiffElement>} />
+                        <TableRow a={ <>B - <Link className="player-link" to={`/problem/${params.id}/${record.track}/history?user=${encodeURIComponent(record.playerB)}`}><EloRating rating={record.ratingBAfter}>{record.playerB}</EloRating></Link> · {record.languageB}</> } b={<DiffElement before={record.ratingBBefore} after={record.ratingBAfter}></DiffElement>} />
                         <TableRow a='Result' b={record.result} />
                         <TableRow a='End At' b={ new Date(record.finishedAt).toLocaleString() } />
                         {/* 老对局的 `submissionA/B` 是 null（L64 之前写的行），
@@ -113,4 +112,25 @@ export default function Record() {
             </div>
         </div>
     )
+}
+
+/** Fixed MiB: quotas are always large numbers, so a unit that moves around
+ * makes them hard to compare. */
+function formatMiB(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+export function ModelBadge({ modelBytes, modelHash }: {
+    modelBytes: number;
+    modelHash: string | null;
+}) {
+    if (!modelHash || modelBytes <= 0) {
+        return <span className="muted">无模型</span>;
+    }
+    return (
+        <span title={`sha256: ${modelHash}`}>
+            {formatMiB(modelBytes)}
+            {' '}<code className="model-hash-short">{modelHash.slice(0, 7)}</code>
+        </span>
+    );
 }

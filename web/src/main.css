@@ -266,6 +266,19 @@ button.tag {
     color: var(--pico-muted-color);
 }
 
+/* The record id is a link, but it sits in a line of readout text where an
+ * underline would fight with the values around it. Hover restores it. */
+.chart-readout-link {
+    --pico-text-decoration: none;
+    color: var(--pico-muted-color);
+    font-variant-numeric: tabular-nums;
+}
+.chart-readout-link:hover,
+.chart-readout-link:focus-visible {
+    --pico-text-decoration: underline;
+    color: var(--pico-primary);
+}
+
 .chart-legend {
     display: flex;
     flex-wrap: wrap;
@@ -307,7 +320,12 @@ button.tag {
 .history-controls {
     display: flex;
     flex-wrap: wrap;
-    align-items: end;
+    /* `center`, not `end`: with an input present the row is tall, and `end`
+       lines the text up with the input's bottom edge. With `?user=` there is
+       no input, the row is short, and the same text sits somewhere else --
+       which read as "the name jumped up". Centring is the same position in
+       both cases. */
+    align-items: center;
     gap: 1rem;
     margin-bottom: var(--pico-spacing);
 }
@@ -461,6 +479,47 @@ button.tag {
 
 .muted {
     color: var(--pico-muted-color);
+}
+
+/* ---------------------------------------------------------------------------
+ * Links that sit inside table cells and headings: no underline.
+ *
+ * Why not every link: in prose an underline is what tells a reader "this is a
+ * link" -- remove it everywhere and the statement's links stop looking like
+ * links. But a table full of usernames and record ids is already a grid of
+ * clickable things, and underlining every one of them turns the table into
+ * noise. The rule is about *where the link lives*, not what it is.
+ *
+ * PicoCSS styles anchors through `--pico-text-decoration`, so overriding that
+ * variable (rather than `text-decoration` itself) keeps Pico's hover and
+ * focus behaviour intact -- the underline comes back on hover, which is also
+ * how a reader confirms the target before clicking.
+ *
+ * `player-link` had been used on usernames for a while without ever being
+ * defined, so those were drawing Pico's default underline.
+ */
+.player-link,
+table a,
+h1 a,
+h2 a,
+h3 a {
+    --pico-text-decoration: none;
+}
+
+/* Hover and keyboard focus put it back. Focus matters more than hover here:
+ * a keyboard user tabs through a table of names and needs to see which one
+ * they are on. */
+.player-link:hover,
+.player-link:focus-visible,
+table a:hover,
+table a:focus-visible,
+h1 a:hover,
+h1 a:focus-visible,
+h2 a:hover,
+h2 a:focus-visible,
+h3 a:hover,
+h3 a:focus-visible {
+    --pico-text-decoration: underline;
 }
 
 /* 平板/手机上，表单里的小字不要挤成一行。 */

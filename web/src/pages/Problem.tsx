@@ -1,13 +1,10 @@
-import { Form, Link, useActionData, useLoaderData, useParams } from "react-router";
+import { Form, Link, useActionData, useLoaderData, useNavigate, useParams } from "react-router";
 import MarkdownView from "../components/MarkdownView";
 import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import { api } from "../api/client";
 import { DiffElement, SubmissionLink } from "../components/Utils.js";
-import { formatBytes } from "../components/format.js";
-import { roundTo } from "./Utils.js";
+import { formatBytes, roundTo } from "./Utils.js";
 import EloRating from "../components/EloRating.js";
-import { ModelState, QuotaBar } from "../components/Quota.js";
-import HistoryPanel from "../components/HistoryPanel.js";
 import type { MySubmission, SubmissionReceipt, Track } from "../api/types.js";
 
 type Match = {
@@ -304,9 +301,6 @@ function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }
             </div>
 
             <div className="model-upload">
-                <label htmlFor="model-file" className="model-upload-label">
-                    模型文件（可选，≤ {formatBytes(MODEL_MAX_BYTES)}）
-                </label>
                 <input
                     ref={fileRef}
                     // 回执一变就换一个 DOM 节点：文件输入的值只有浏览器能清，
@@ -322,8 +316,8 @@ function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }
                 />
                 <small className="muted">
                     {model
-                        ? <>已选 <b>{model.name}</b>（{formatBytes(model.size)}）。提交后<b>扣 {formatBytes(model.size)}</b> 配额，且<b>不退还</b>。</>
-                        : <>不选文件 = <b>沿用上一次的模型</b>，不扣配额。</>}
+                        ? <>已选 <b>{model.name}</b>（{formatBytes(model.size)}）</>
+                        : <>沿用上一次的模型或不使用模型</>}
                 </small>
                 {localError && <small className="error-text">{localError}</small>}
                 {overQuota && shown && model && (
@@ -360,13 +354,6 @@ function SubmitStatus({ submission, receipt }: { submission: SubmissionMeta, rec
     const hasQuota = submission.quotaTotalBytes > 0;
     return (
         <div className="submit-status">
-            <div className="submit-status-line">
-                <span className="tag tag--sm">{ submission.language }</span>
-                <code>{ submission.codeHash.substring(0, 7) }</code>
-                <span className="muted">
-                    {' · '}代码 {formatBytes(submission.sizeBytes)} / {formatBytes(CODE_MAX_BYTES)}
-                </span>
-            </div>
             <ModelState modelBytes={submission.modelBytes} modelHash={submission.modelHash} />
             {hasQuota
                 ? <QuotaBar used={submission.quotaUsedBytes} total={submission.quotaTotalBytes} label="本赛道上传配额" />
@@ -409,7 +396,7 @@ function ResourcesTable({ id, files, user }: { id: string, files: { name: string
     );
 }
 
-function LadderTable({ id, ladder, user, refLive }: { id:string, ladder: Ladder | null, user: null | User, refLive: RefObject<Live> }) {
+function LadderTable({ id, ladder, user, refLive, track }: { id:string, ladder: Ladder | null, user: null | User, refLive: RefObject<Live>, track: string }) {
     const items = ladder?.items;
     const ladderElements: ReactElement[] = [];
     const oldLadder = new Map<string, LadderItem>();
@@ -426,10 +413,15 @@ function LadderTable({ id, ladder, user, refLive }: { id:string, ladder: Ladder 
 
             const oldItem = oldLadder.get(e.username);
 
+            // Every name in the ladder links to that player's history on this track.
+            // The page already knows the problem and the track, so the link is
+            // relative to where we are.
+            const name = <PlayerLink id={id} username={e.username} rating={e.rating} track={track} />;
+
             ladderElements.push((
                 <tr key={e.username}>
                     <th><LayoutMe v={`${e.rank}`} /></th>
-                    <th><LayoutMe v={ <EloRating rating={e.rating}>{ e.username }</EloRating>  } /></th>
+                    <th><LayoutMe v={ name } /></th>
                     <th><LayoutMe v={<DiffElement before={oldItem?.rating ?? null} after={e.rating} />} /></th>
                     <th><LayoutMe v={<DiffElement before={oldItem ? (oldItem.wins * 100 / (oldItem.wins + oldItem.draws + oldItem.losses)) : null} after={(e.wins * 100 / (e.wins + e.draws + e.losses))} proceed={roundTo} />} /></th>
                     <th><LayoutMe v={<DiffElement before={oldItem ? (oldItem.draws * 100 / (oldItem.wins + oldItem.draws + oldItem.losses)) : null} after={(e.draws * 100 / (e.wins + e.draws + e.losses))}  proceed={roundTo} />} /></th>
@@ -462,11 +454,11 @@ function LadderTable({ id, ladder, user, refLive }: { id:string, ladder: Ladder 
         </div>
     );
 }
-function MiniGamesTable({ id, games, user }: { id: string, games: Game[] | null, user: User | null }) {
+function MiniGamesTable({ id, games, user, track }: { id: string, games: Game[] | null, user: User | null, track: string }) {
     const gameElements: ReactElement[] = [];
     if (games && games?.forEach && user) {
         games.forEach(e => {
-            const [opponent, oppoRating, hash, lang, sid, before, after, result ] = e.playerA === user.username ? [ e.playerB, e.ratingBAfter, e.codeHashB, e.languageB, e.submissionB, e.ratingABefore, e.ratingAAfter, e.result === 'a_win' ] : [ e.playerA, e.ratingAAfter, e.codeHashA, e.languageA, e.submissionA, e.ratingBBefore, e.ratingBAfter, e.result === 'b_win' ];
+            const [opponent, oppoRating, lang, sid, before, after, result ] = e.playerA === user.username ? [ e.playerB, e.ratingBAfter, e.languageB, e.submissionB, e.ratingABefore, e.ratingAAfter, e.result === 'a_win' ] : [ e.playerA, e.ratingAAfter, e.languageA, e.submissionA, e.ratingBBefore, e.ratingBAfter, e.result === 'b_win' ];
 
             let resultElement, deltaElement;
             if (e.result !== 'a_win' && e.result !== 'b_win') {
@@ -479,9 +471,9 @@ function MiniGamesTable({ id, games, user }: { id: string, games: Game[] | null,
 
             gameElements.push((
                 <tr key={ e.recordId }>
-                    <th>{ <Link to={`./record/${e.recordId}`} >{ e.recordId }</Link> }</th>
+                    <th>{ <Link to={`../record/${e.recordId}`} >{ e.recordId }</Link> }</th>
                     <th>{ resultElement }</th>
-                    <th>{ <EloRating rating={oppoRating}>{opponent}</EloRating> } - <SubmissionLink id={id} sid={sid}>{`${lang}-${hash.substring(0, 7)}`}</SubmissionLink></th>
+                    <th>{ <PlayerLink id={id} username={opponent} rating={oppoRating} track={track} /> } - <SubmissionLink id={id} sid={sid}>{`${lang}`}</SubmissionLink></th>
                     <th>{ deltaElement }</th>
                     <th>{ new Date(e.finishedAt).toLocaleString() }</th>
                 </tr>
@@ -504,17 +496,39 @@ function MiniGamesTable({ id, games, user }: { id: string, games: Game[] | null,
         </table>
     );
 }
-function GamesTable({ id, games }: { id: string, games: Game[] | null }) {
+/**
+ * A player's name, linked to their history on the track you are looking at:
+ * `/problem/gomoku/ai/history?user=alice`.
+ *
+ * The track stays in the path (it already is), the person goes in the query
+ * -- the same split everywhere else in the app. Spelled once here for all
+ * three places a name appears (ladder, mini games, games); three copies is
+ * how one of them ends up pointing somewhere else.
+ */
+function PlayerLink({ id, username, rating, track }: {
+    id: string; username: string; rating: number; track: string;
+}) {
+    return (
+        <Link
+            to={`/problem/${id}/${track}/history?user=${encodeURIComponent(username)}`}
+            className="player-link"
+        >
+            <EloRating rating={rating}>{username}</EloRating>
+        </Link>
+    );
+}
+
+function GamesTable({ id, games, track }: { id: string, games: Game[] | null, track: string }) {
     const gameElements: ReactElement[] = [];
     if (games && games?.forEach) {
         games.forEach(e => {
             gameElements.push((
                 <tr key={ e.finishedAt }>
-                    <th><Link to={`./record/${e.recordId}`}>{ e.recordId }</Link></th>
+                    <th><Link to={`../record/${e.recordId}`}>{ e.recordId }</Link></th>
                     <th>{ e.result }</th>
-                    <th>{ <EloRating rating={e.ratingAAfter}>{e.playerA}</EloRating> } - { <SubmissionLink id={id} sid={e.submissionA}>{`${e.languageA}-${e.codeHashA.substring(0, 7)}`}</SubmissionLink> }</th>
+                    <th>{ <PlayerLink id={id} username={e.playerA} rating={e.ratingAAfter} track={track} /> } - { <SubmissionLink id={id} sid={e.submissionA}>{`${e.languageA}`}</SubmissionLink> }</th>
                     <th><DiffElement before={e.ratingABefore} after={e.ratingAAfter} /></th>
-                    <th>{  <EloRating rating={e.ratingBAfter}>{e.playerB}</EloRating> } - { <SubmissionLink id={id} sid={e.submissionB}>{`${e.languageB}-${e.codeHashB.substring(0, 7)}`}</SubmissionLink> }</th>
+                    <th>{ <PlayerLink id={id} username={e.playerB} rating={e.ratingBAfter} track={track} /> } - { <SubmissionLink id={id} sid={e.submissionB}>{`${e.languageB}`}</SubmissionLink> }</th>
                     <th><DiffElement before={e.ratingBBefore} after={e.ratingBAfter} /></th>
                     <th>{ `${new Date(e.finishedAt).toLocaleString()}` }</th>
                 </tr>
@@ -543,7 +557,7 @@ function GamesTable({ id, games }: { id: string, games: Game[] | null }) {
     );
 }
 
-const pages = ['Description', 'Ladder', 'Games', 'History'];
+const pages = ['Description', 'Ladder', 'Games'];
 function PageSwitchButton({ type, status, setStatus }: { type: number, status: number, setStatus: (type: number) => void }) {
     return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ pages[type] }</button>
 }
@@ -570,11 +584,16 @@ export default function Problem() {
     const initData = useLoaderData();
     const actionData = useActionData() as ActionResult;
     const params = useParams();
+    const navigate = useNavigate();
     const tracks: Track[] = initData.problem.tracks;
 
+    // The track comes from the URL: `/problem/gomoku/ai`. `loadProblem` has
+    // already redirected an unknown one, so this index is always valid; the
+    // fallback only covers a pack that declares no tracks at all.
+    const trackId: string = initData.track;
+    const track = Math.max(0, tracks.findIndex((t) => t.id === trackId));
 
     const [status, setStatus] = useState(0);
-    const [track, setTrack] = useState(0);
     const [base] = useState({ user: initData.user, files: initData.files, problem: initData.problem });
     const [live, setLive] = useState<Live>({});
 
@@ -618,10 +637,36 @@ export default function Problem() {
     return (
         <>
             <div className="container">
-                <h2>{ base.problem.title } · <Link to={`./stats?track=${currentTrack.id}`}>Stats</Link></h2>
+                <h2>{ base.problem.title }</h2>
                 <div>
                     <section className="cluster">
-                        <button className='tag' onClick={() => { setTrack((track + 1) % tracks.length); }}> { '🔁' + currentTrack.name } </button>
+                        {/* A real <button>, not a styled <div>.
+                            A `div` carries only `.tag`'s box model; a button
+                            also picks up Pico's button variables, and the two
+                            are not the same height. That was the "a little
+                            taller" regression.
+
+                            No `type` attribute, matching the original: this
+                            button is not inside a form, so it cannot submit
+                            one, and adding `type="button"` only opts it into
+                            Pico's `[type=button]` selectors.
+
+                            Still an address underneath -- it navigates to
+                            `/problem/gomoku/<next>` rather than flipping local
+                            state, so a track stays bookmarkable. */}
+                        <button
+                            className="tag"
+                            onClick={() => {
+                                if (tracks.length < 2) return;
+                                const next = tracks[(track + 1) % tracks.length];
+                                navigate(`/problem/${params.id}/${next.id}`);
+                            }}
+                            title={tracks.length < 2
+                                ? '这个题目只有一条赛道'
+                                : `切换到 ${tracks[(track + 1) % tracks.length].name}`}
+                        >
+                            {'🔁' + currentTrack.name}
+                        </button>
                         <div className="tag">{ base.problem.status }</div>
                         <div className="tag">{ base.problem.endsAt }</div>
                     </section>
@@ -641,7 +686,7 @@ export default function Problem() {
                         </div>
                         <div className="right-container">
                             <h4>Games</h4>
-                            <MiniGamesTable id={params.id} games={ live?.games?.items ?? null } user={ base.user } />
+                            <MiniGamesTable id={params.id} games={ live?.games?.items ?? null } user={ base.user } track={currentTrack.id} />
                             <hr />
                             <MatchRouter submission={ live?.submission ?? null } match={ live?.match ?? null } actionData={ actionData } track={currentTrack.id} />
                             <hr />
@@ -660,20 +705,105 @@ export default function Problem() {
                     </div>
                 ), (
                     <div className="container">
-                        <LadderTable id={ params.id } ladder={ live?.ladder ?? null } user={ base.user } refLive={refLive} />
+                        <LadderTable id={ params.id } ladder={ live?.ladder ?? null } user={ base.user } refLive={refLive} track={currentTrack.id} />
                     </div>
                 ), (
                     <div className="container">
-                        <GamesTable id={ params.id } games={ live.games?.items ?? null } />
+                        <GamesTable id={ params.id } games={ live.games?.items ?? null } track={currentTrack.id} />
                     </div>
-                ), (
-                    <HistoryPanel
-                        id={ params.id }
-                        track={ currentTrack.id }
-                        me={ base.user?.username ?? null }
-                    />
                 )][status]
             }
         </>
     )
 }
+
+// ── 配额与模型状态 ────────────────────────────────────────────────────
+/**
+ * 警戒阈值。
+ *
+ * 80% 开始变黄、95% 变红。不是为了好看：**配额不退**，撞上 512 MiB 之后
+ * 就再也传不了新模型，只能等下一次比赛。提前一截警告比撞墙后再解释有用。
+ *
+ * 这两个数只在这里定义一次，进度条和文字提示都读它。
+ */
+const WARN_RATIO = 0.8;
+const DANGER_RATIO = 0.95;
+
+function levelOf(ratio: number): 'ok' | 'warn' | 'danger' {
+    if (ratio >= DANGER_RATIO) return 'danger';
+    if (ratio >= WARN_RATIO) return 'warn';
+    return 'ok';
+}
+
+const LEVEL_TEXT = {
+    ok: '',
+    warn: '余额不多了。',
+    danger: '快用完了——配额不会退还，用完就传不了新模型。',
+};
+
+
+/** Fixed MiB: quotas are always large numbers, so a unit that moves around
+ * makes them hard to compare. */
+function formatMiB(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+export function QuotaBar({ used, total, label }: { used: number; total: number; label?: string }) {
+    if (!Number.isFinite(total) || total <= 0) {
+        return (
+            <div className="quota quota--ok">
+                <div className="quota-head">
+                    <span>{label ?? '上传配额'}</span>
+                    <span className="quota-number">读不到配额上限</span>
+                </div>
+            </div>
+        );
+    }
+    const ratio = Math.min(1, Math.max(0, used / total));
+    const level = levelOf(ratio);
+    return (
+        <div className={`quota quota--${level}`}>
+            <div className="quota-head">
+                <span>{label ?? '上传配额'}</span>
+                <span className="quota-number">
+                    {formatMiB(used)} / {formatMiB(total)}
+                    <span className="quota-pct">（{(ratio * 100).toFixed(0)}%）</span>
+                </span>
+            </div>
+            <progress value={used} max={total} aria-label={label ?? '上传配额'} />
+            {LEVEL_TEXT[level] && <small className="quota-warn">{LEVEL_TEXT[level]}</small>}
+        </div>
+    );
+}
+
+
+export function ModelState({ modelBytes, modelHash }: {
+    modelBytes: number;
+    modelHash: string | null;
+}) {
+    if (!modelHash) return null;
+
+    const inherited = modelBytes === 0;
+    return (
+        <div className="model-state">
+            <div className="model-state-line">
+                {inherited ? (
+                    <>
+                        <span className="tag tag--outline tag--sm">沿用上次</span>
+                        {' '}这条提交没有更换模型，<b>不扣配额</b>。
+                    </>
+                ) : (
+                    <>
+                        <span className="tag tag--primary tag--sm">本次上传</span>
+                        {' '}模型 {formatMiB(modelBytes)}，<b>已扣配额</b>。
+                    </>
+                )}
+            </div>
+            <div className="model-state-line model-hash">
+                模型哈希 <code>{modelHash.slice(0, 16)}…</code>
+                {/* 哈希是公开的（清单 §3.3）：让人能确认「换没换模型」而看不见内容。 */}
+            </div>
+        </div>
+    );
+}
+

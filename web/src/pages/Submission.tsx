@@ -1,8 +1,7 @@
-import { useLoaderData } from "react-router";
+import { Link, useLoaderData } from "react-router";
 import { roundTo } from "./Utils";
 import type { ReactElement } from "react";
 import { TableRow } from "../components/Utils";
-import { ModelBadge } from "../components/Quota";
 import type { SubmissionDetail } from "../api/types";
 
 function Group({ data }: { data: object }) {
@@ -14,7 +13,12 @@ function Group({ data }: { data: object }) {
 }
 
 export default function Submisison() {
-    const { submission, id, sid } = useLoaderData() as { submission: SubmissionDetail, id: string, sid: string };
+    const { submission, problem, id, sid } = useLoaderData() as {
+        submission: SubmissionDetail;
+        problem?: { title?: string };
+        id: string;
+        sid: string;
+    };
 
     if (!submission) return <h2>No submission</h2>;
 
@@ -25,7 +29,11 @@ export default function Submisison() {
 
     return (
         <div className="container">
-            <h1> { id } - { submission.track } · {submission.username} </h1>
+            <h2>
+                <Link to={`/problem/${id}`}>{problem?.title ?? id}</Link>
+                {' · '}{submission.track}
+                {' · '}{submission.username}
+            </h2>
             <div className="container lr-container">
                 <div className="left-container">
                     <h2> Reasons </h2>
@@ -46,7 +54,7 @@ export default function Submisison() {
                     <table className="big-table">
                         <tbody>
                             <TableRow a='Sid' b={ sid } />
-                            <TableRow a='By' b={ submission.username } />
+                            <TableRow a='By' b={ <Link className="player-link" to={`/problem/${id}/${submission.track}/history?user=${encodeURIComponent(submission.username)}`}>{submission.username}</Link> } />
                             <TableRow a='Status' b={ submission.isActive ? 'Active' : 'Frozen' } />
                             <TableRow a='Total' b={ submission.games.toString() } />
                             <TableRow a='Language' b={ submission.language } />
@@ -81,5 +89,26 @@ export default function Submisison() {
                 </div>
             ) }
         </div>
+    );
+}
+
+/** Fixed MiB: quotas are always large numbers, so a unit that moves around
+ * makes them hard to compare. */
+function formatMiB(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+export function ModelBadge({ modelBytes, modelHash }: {
+    modelBytes: number;
+    modelHash: string | null;
+}) {
+    if (!modelHash || modelBytes <= 0) {
+        return <span className="muted">无模型</span>;
+    }
+    return (
+        <span title={`sha256: ${modelHash}`}>
+            {formatMiB(modelBytes)}
+            {' '}<code className="model-hash-short">{modelHash.slice(0, 7)}</code>
+        </span>
     );
 }
