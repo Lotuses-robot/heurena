@@ -50,8 +50,23 @@ def rpc_client():
             self.kind = player if kind is None else kind
             super().__init__(f"{self.player}: {self.kind}")
 
+    class CompileFailed(Exception):
+        """What `Sandbox.spawn` raises when a submission does not build.
+
+        Contract §2.2. A judge catches it to word its own verdict; the driver
+        writes the loss either way. The stub carries the name or every
+        migrated judge fails at import and the test module cannot even load.
+        """
+
+        def __init__(self, side, stderr="", reason=""):
+            self.side = side
+            self.stderr = stderr
+            self.reason = reason
+            super().__init__(f"{side}: {reason or 'compilation failed'}")
+
     module.Sandbox = object
     module.Violation = Violation
+    module.CompileFailed = CompileFailed
     sys.modules["rpc_client"] = module
     return module
 

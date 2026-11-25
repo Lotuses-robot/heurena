@@ -325,8 +325,7 @@ class TestLimitsLeaveHeadroom(unittest.TestCase):
         from heurena_server.core import checkpack
 
         report = checkpack.check(PACK)
-        errors = [e for e in report.entries if e.level == "error"]
-        self.assertEqual(errors, [], f"checkpack reports {errors}")
+        self.assertEqual(report.errors, [], f"checkpack reports {report.errors}")
 
 
 if __name__ == "__main__":

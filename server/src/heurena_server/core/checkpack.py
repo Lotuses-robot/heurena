@@ -158,8 +158,24 @@ def _load_judge(pack: packs.Pack, report: Report):
     class SandboxError(Exception):
         pass
 
+    class CompileFailed(Exception):
+        """What `Sandbox.spawn` raises when a submission does not build.
+
+        Contract §2.2. A judge catches it to word its own verdict; the driver
+        writes the loss either way. The stub has to carry the name or every
+        migrated judge fails at import and `--check-pack` reports the pack as
+        broken when it is not.
+        """
+
+        def __init__(self, side, stderr="", reason=""):
+            self.side = side
+            self.stderr = stderr
+            self.reason = reason
+            super().__init__(f"{side}: {reason or 'compilation failed'}")
+
     stub.Violation = Violation
     stub.SandboxError = SandboxError
+    stub.CompileFailed = CompileFailed
     stub.Sandbox = object
     sys.modules["rpc_client"] = stub
 
