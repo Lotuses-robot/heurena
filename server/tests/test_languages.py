@@ -40,11 +40,20 @@ class TestServerAndSandboxAgree(unittest.TestCase):
         self.assertEqual(set(SUFFIX), set(server_languages.SUPPORTED))
 
     def test_the_suffixes_match_the_sandbox(self):
-        for name, language in self.sandbox.LANGUAGES.items():
-            self.assertEqual(
-                SUFFIX[name], language.suffix,
-                f"{name}: the server names the file {SUFFIX[name]!r} but the "
-                f"sandbox expects {language.suffix!r}")
+        """The server names the dispatch file; the driver names the source file.
+
+        These are two different names and they are allowed to be. What must
+        not drift is the *language set*: the server writes `player_a.cpp` and
+        the driver writes `main.cpp`, and both have to agree that `cpp` is a
+        thing that exists. See `test_the_supported_sets_are_identical`.
+        """
+        for name in self.sandbox.LANGUAGES:
+            self.assertIn(name, SUFFIX,
+                          f"{name}: the sandbox runs it but the server has no "
+                          f"dispatch suffix for it")
+            # A driver-side source name is for the sandbox's directory, not
+            # for the wire; check only that it is a plain file name.
+            self.assertNotIn("/", self.sandbox.LANGUAGES[name].source_name)
 
     def test_the_default_is_a_supported_language(self):
         self.assertIn(server_languages.DEFAULT, server_languages.SUPPORTED)
@@ -55,12 +64,18 @@ class TestServerAndSandboxAgree(unittest.TestCase):
         self.assertEqual(server_languages.DEFAULT, "python")
 
 
-class TestCompileCommands(unittest.TestCase):
-    """Every language's command must actually work, not merely exist.
+class TestBuildCommands(unittest.TestCase):
+    """Every language's build must actually work, not merely exist.
 
     The C entry shipped with `-lm` *before* the source for one revision, which
     fails to link `sqrt` -- and nothing caught it until a real C program was
     run. These are the assertions that would have.
+
+    **Rewritten for the isolate migration.** The old table handed a pack a
+    `command()` that named `runner.py` and split its arguments on `--`. Both
+    are gone: the driver builds and runs in two separate `isolate --run`
+    phases, so a language now exposes `build(out)` and `run()`. The invariants
+    below are the same ones, restated against the new shape.
     """
 
     def setUp(self):
@@ -69,38 +84,66 @@ class TestCompileCommands(unittest.TestCase):
         except unittest.SkipTest as exc:
             self.skipTest(str(exc))
 
-    def test_a_compiled_language_puts_link_args_after_the_source(self):
+    def test_a_link_argument_comes_after_the_source(self):
         """Linker libraries follow the object that needs them.
 
-        `runner.py` builds `<compiler> ... -o <out> <source> [link-args]`, so a
-        library that must come last goes after `--`.
+        `gcc -lm main.c` fails to link `sqrt`; `gcc main.c -o prog -lm` works.
+        That ordering was the bug this test was born from, and it survives the
+        rewrite as a positional claim about the real argv.
         """
         for name, language in self.table.LANGUAGES.items():
-            command = language.command()
-            if "--" not in command:
-                continue
-            split = command.index("--")
-            trailing = command[split + 1:]
-            self.assertTrue(trailing, f"{name}: `--` with nothing after it")
-            for flag in trailing:
-                self.assertTrue(flag.startswith("-"),
-                                f"{name}: {flag!r} after `--` is not a flag")
+            if language.build is None:
+                continue                    # interpreted: nothing to link
+            argv = language.build("prog")
+            source_at = next(
+                (i for i, part in enumerate(argv)
+                 if part.endswith((".c", ".cpp", ".cc"))), None)
+            self.assertIsNotNone(source_at, f"{name}: no source in {argv!r}")
+            for i, part in enumerate(argv):
+                if part in ("-lm", "-lpthread", "-ldl"):
+                    self.assertGreater(
+                        i, source_at,
+                        f"{name}: {part} comes before the source in {argv!r}; "
+                        f"the linker will not resolve it")
 
     def test_every_compiled_language_names_a_real_compiler(self):
+        """An absolute path, because isolate does `execve` without `PATH`."""
         for name, language in self.table.LANGUAGES.items():
-            command = language.command()
-            if "runner.py" not in command:
-                continue                    # interpreted, no compiler
-            compiler = command[command.index("runner.py") + 3]
-            self.assertIn(compiler, ("gcc", "g++"),
-                          f"{name}: unexpected compiler {compiler!r}")
+            if language.build is None:
+                continue
+            compiler = language.build("prog")[0]
+            self.assertTrue(
+                compiler.startswith("/"),
+                f"{name}: {compiler!r} is not an absolute path; isolate does "
+                f"not search PATH, so a bare name cannot start")
+            self.assertIn(
+                compiler.rsplit("/", 1)[-1], ("gcc", "g++", "clang", "clang++"),
+                f"{name}: unexpected compiler {compiler!r}")
 
-    def test_the_runner_understands_the_separator(self):
-        runner = self.table.RUNNER_SOURCE
-        self.assertIn('"--"', runner,
-                      "the runner must split on `--`, or link args end up "
-                      "before the source")
-        self.assertIn("*link_args", runner)
+    def test_every_run_command_is_an_absolute_path(self):
+        """Same reason as the compiler: no PATH lookup inside a box."""
+        for name, language in self.table.LANGUAGES.items():
+            argv = language.run()
+            self.assertTrue(argv, f"{name}: empty run command")
+            first = argv[0]
+            self.assertTrue(
+                first.startswith("/") or first.startswith("./"),
+                f"{name}: {first!r} is neither absolute nor a local artifact; "
+                f"isolate cannot resolve it without PATH")
+
+    def test_a_compiled_language_builds_to_the_name_it_is_asked_for(self):
+        """The driver picks a staging name, then renames on success.
+
+        A compiler must not be assumed to write to the artifact name itself:
+        the driver's second check is that the artifact exists.
+        """
+        for name, language in self.table.LANGUAGES.items():
+            if language.build is None:
+                continue
+            argv = language.build("staging.tmp")
+            self.assertIn("staging.tmp", argv,
+                          f"{name}: the requested output name is not in "
+                          f"{argv!r}")
 
     def test_the_memory_ceilings_match_checkpack(self):
         """**Obsolete since the isolate migration, and kept as a tombstone.**

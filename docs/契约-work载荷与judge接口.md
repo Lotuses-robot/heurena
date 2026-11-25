@@ -53,7 +53,8 @@
 |---|---|---|
 | `evaluationId` | 整数，和 `records.id` 一致 | 驱动回传时比对 |
 | `key` | 现有规则不变 | 驱动 |
-| `judge.entry` | `IDENT_RE`，且必须在 `judge.files` 里 | 驱动 |
+| `judge.entry` | **扁平文件名**（不含 `/`，且必须在 `judge.files` 里）| 驱动 |
+| `judge.socket` | 驱动放在 **`judge/` 目录内**，judge 的工作目录就是它（§1.3 ⑤）| 驱动 |
 | `judge.files` | 名字是单个路径分量；值是非空字符串；总大小 ≤ 4 MiB | 驱动（`validate.py`） |
 | `players.<side>` | 键必须 ⊆ `{"a","b"}` 且非空 | 驱动 |
 | `players.<side>.source` | 非空字符串；≤ 256 KiB | 驱动 |
@@ -104,6 +105,17 @@ judge 的工作目录，judge 读它决定谁执黑。它是 Server 产的文件
 驱动要能拒掉自相矛盾的载荷，而 Server 这边永远产出满足不等式的值。
 那 5000 ms 是 judge 报告的余量：两个玩家同时跑，外层钟至少要等于它们的最大值，
 **严格大于**才留得下「发现死玩家、收事实、回话」的时间。
+
+**⑤ judge 的 socket 必须放在 judge 自己的工作目录里。**
+judge 在沙箱里跑，只挂载**它自己的目录**（`judge/`）。socket 放 `EV/` 下
+judge 连不上——它看不见 `EV/`，只知道自己的工作目录。实测踩到。
+
+**⑥ `judge.entry` 不是 `IDENT_RE`。**
+`IDENT_RE` 不含点，而真实入口都叫 `judge.py`。规则是
+「扁平文件名 + 必须在 `judge.files` 里」——防路径穿越，不防点。
+
+**⑦ `run_in_box` 有一个可选的 `stderr` 参数。**
+玩家的 stderr 得有条路出去。默认给管道；judge 的 box 用 `STDOUT` 合并。
 
 ### 1.4 驱动回传的结果
 
@@ -262,7 +274,7 @@ def compile_in_box(
     language: str,        # "python" | "cpp" | "c"
     timeout_ms: int,
 ) -> None:
-    """跑一次 `--run` 编译。成功返回；失败抛 CompileFailed。"""
+    """先 `--init` 再跑一次 `--run` 编译。成功返回；失败抛 CompileFailed。"""
 
 def reset_box(*, box_id: int) -> None:
     """`--init`。清 cg-mem 和 cg-oom-killed，**清空 box 目录**，
@@ -272,24 +284,29 @@ def run_in_box(
     *,
     box_id: int,
     ev_dir: str,
-    argv: list[str],      # 在沙箱内执行，如 ["./prog"] 或 ["python3","-u","-E","-s","main.py"]
+    argv: list[str],      # 在沙箱内执行，**必须是绝对路径**（isolate 不走 PATH）
     limits: dict,         # cpuMs / wallMs / playerMemMb / procLimit
     meta_path: str,       # 绝对路径，写完由 B 解析
     stdin,                # 文件对象，交给 subprocess
     stdout,               # 同上
+    stderr=None,          # 可选；judge 的 box 传 STDOUT 合并
 ) -> subprocess.Popen:
-    """跑一次 `--run`，返回 Popen。调用方负责 wait()、kill()、读 meta。"""
+    """先 `--init` 再跑一次 `--run`，返回 Popen。调用方负责 wait()、kill()、读 meta。"""
 
 def cleanup_box(*, box_id: int) -> bool:
     """`--cleanup`，失败自动重试一次。返回是否成功。
     **必须幂等**，对不存在的 box 返回 True。"""
 ```
 
-**三条不变量，C 保证、B 依赖：**
+**四条不变量，C 保证、B 依赖：**
 
 1. `compile_in_box` 失败时，`ev_dir` 里**没有产物**（B 会用「产物存在」做二次确认）。
 2. `reset_box` 之后，`ev_dir` 里的文件**一个不少**（所以产物必须在 `ev_dir` 而不是 box 目录）。
 3. `run_in_box` 返回的 `Popen` 一旦 `wait()` 返回，`meta_path` 就**已经写完**。
+4. **每个阶段都先 `--init`**。`--run` 要求 box 已经 init 过，而
+   「谁负责第一次 init」在契约里原来是空的——现在写死：`compile_in_box` 和
+   `run_in_box` 各自开头 `--init` 一次。代价是每阶段多 0.85 ms，换来的是
+   调用方永远不用想这件事。
 
 **B 只依赖这三个函数和 `CleanupFailed`，不 import 任何 isolate 细节。**
 C 只依赖 `ev_dir` 是一个可写的绝对路径，不 import 驱动的任何东西。
