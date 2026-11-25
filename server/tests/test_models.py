@@ -148,7 +148,7 @@ class TestReuse(ModelCase):
         self.submit(model=b"WEIGHTS")
         self.submit(code="changed")
         self.assertEqual(store.upload_quota_used(
-            self.cur, user_id=1, problem_id="p"), len(b"WEIGHTS"))
+            self.cur, user_id=1, problem_id="p", track="main"), len(b"WEIGHTS"))
 
     def test_reuse_is_per_track(self):
         """Each track has its own submission, and reuse looks only at that
@@ -176,7 +176,7 @@ class TestQuota(ModelCase):
         self.submit(model=b"x" * size)
         self.submit(model=b"x" * size, code="changed")
         self.assertEqual(
-            store.upload_quota_used(self.cur, user_id=1, problem_id="p"),
+            store.upload_quota_used(self.cur, user_id=1, problem_id="p", track="main"),
             2 * size)
 
     def test_over_the_quota_is_a_409(self):
@@ -196,7 +196,7 @@ class TestQuota(ModelCase):
             used += store.MODEL_MAX_BYTES
         self.assertEqual(used, store.UPLOAD_QUOTA_BYTES)
         self.assertEqual(
-            store.upload_quota_used(self.cur, user_id=1, problem_id="p"),
+            store.upload_quota_used(self.cur, user_id=1, problem_id="p", track="main"),
             store.UPLOAD_QUOTA_BYTES)
 
     def test_going_over_the_total_is_a_409(self):
@@ -220,7 +220,7 @@ class TestQuota(ModelCase):
     def test_the_quota_is_per_person(self):
         self.submit(1, model=b"x" * MIB)
         self.assertEqual(
-            store.upload_quota_used(self.cur, user_id=2, problem_id="p"), 0)
+            store.upload_quota_used(self.cur, user_id=2, problem_id="p", track="main"), 0)
 
     def test_the_quota_is_per_problem(self):
         with db.transaction(self.conn) as cur:
@@ -232,7 +232,63 @@ class TestQuota(ModelCase):
                 " '2027-01-01T00:00:00Z',40000,1120,'fp',?)", (NOW,))
         self.submit(1, model=b"x" * MIB)
         self.assertEqual(
-            store.upload_quota_used(self.cur, user_id=1, problem_id="q"), 0)
+            store.upload_quota_used(self.cur, user_id=1, problem_id="q", track="main"), 0)
+
+    def test_the_quota_is_per_track(self):
+        """The AI and human tracks are separate contests.
+
+        A player may want a different model in each -- a network for the AI
+        track and something hand-built for the human one. Charging one against
+        the other would make entering both cost twice for the same work.
+
+        The consequence is that one person can occupy `tracks x 512 MiB` on a
+        problem. That is the intended reading.
+        """
+        self.submit(model=b"x" * MIB, track="main")
+        self.assertEqual(
+            store.upload_quota_used(
+                self.cur, user_id=1, problem_id="p", track="main"), MIB)
+        self.assertEqual(
+            store.upload_quota_used(
+                self.cur, user_id=1, problem_id="p", track="human"), 0,
+            "a different track must start at zero")
+
+    def test_filling_one_track_leaves_the_other_untouched(self):
+        for index in range(8):                     # 8 x 64 MiB = the full 512
+            self.submit(model=b"x" * store.MODEL_MAX_BYTES, code=f"c{index}",
+                        track="main")
+        from heurena_server.core.errors import ApiError
+        with self.assertRaises(ApiError):
+            self.submit(model=b"y", code="one more", track="main")
+
+        # The human track is a fresh budget.
+        result = self.submit(model=b"y", code="human", track="human")
+        self.assertEqual(result["modelBytes"], 1)
+
+    def test_the_same_model_on_two_tracks_is_stored_once_but_charged_twice(self):
+        """Disk and quota answer different questions, on purpose.
+
+        `_model_id_for` dedups by hash across tracks, so the blob exists once.
+        Quota is about uploads, so each track pays. This test pins both halves
+        so neither can quietly become the other.
+        """
+        weights = b"WEIGHTS" * 100
+        first = self.submit(model=weights, track="main")
+        second = self.submit(model=weights, track="human")
+
+        self.assertEqual(first["modelHash"], second["modelHash"],
+                         "one blob, found by hash")
+        self.assertEqual(
+            self.cur.execute("SELECT COUNT(*) FROM models").fetchone()[0], 1,
+            "the bytes are stored once")
+        self.assertEqual(
+            store.upload_quota_used(
+                self.cur, user_id=1, problem_id="p", track="main"),
+            len(weights))
+        self.assertEqual(
+            store.upload_quota_used(
+                self.cur, user_id=1, problem_id="p", track="human"),
+            len(weights))
 
     def test_the_response_reports_what_was_charged_and_what_is_left(self):
         result = self.submit(model=b"x" * MIB)
@@ -408,7 +464,7 @@ class TestCollection(ModelCase):
         result = self.submit(model=b"WEIGHTS-1", code="again")
         self.assertEqual(result["modelBytes"], len(b"WEIGHTS-1"))
         self.assertEqual(
-            store.upload_quota_used(self.cur, user_id=1, problem_id="p"),
+            store.upload_quota_used(self.cur, user_id=1, problem_id="p", track="main"),
             3 * len(b"WEIGHTS-1"))
 
 

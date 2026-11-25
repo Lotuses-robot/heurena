@@ -147,23 +147,38 @@ def model_hash_of(cur, model_id: int | None) -> str | None:
     return row[0] if row is not None else None
 
 
-def upload_quota_used(cur, *, user_id: int, problem_id: str) -> int:
-    """How much upload quota this player has spent on this problem.
+def upload_quota_used(cur, *, user_id: int, problem_id: str,
+                      track: str) -> int:
+    """How much upload quota this player has spent on **this track**.
 
     Summed over **submissions**, not over `models`: quota is charged per
     upload and never refunded, and summing the models table would
     deduplicate the same content uploaded twice (`设计-model.bin数据结构与流程.md`
     §1.2).
 
-    Never narrowed by track. The user's rule is "512 MiB per person per
-    problem"; a player with one model on the AI track and another on the human
-    track has spent both, and the two tracks are two contests over the same
-    problem storage.
+    **Narrowed by track.** The user's rule is "512 MiB per person per track":
+    the AI track and the human track are separate contests, a player may want
+    a different model in each, and charging one against the other would make
+    entering both tracks cost twice for the same work.
+
+    That means the total a person can occupy on one problem is
+    `tracks x 512 MiB`, which is the intended reading -- not an oversight.
+
+    **Bytes on disk are still shared.** `_model_id_for` dedups by hash across
+    tracks, so uploading one model to both tracks stores it once while
+    charging each track once. That is deliberate: the quota is a policy about
+    uploads, the blob store is a policy about disk, and they are allowed to
+    answer different questions (`_model_id_for`'s docstring).
+
+    No separate quota table. The heaviest real pair is 31 rows (measured
+    2026-11-25 against a production backup), so this is an index scan over a
+    few dozen rows; a denormalised counter would add a second source of truth
+    for a query that costs microseconds.
     """
     cur.execute(
         "SELECT COALESCE(SUM(model_bytes), 0) FROM submissions"
-        " WHERE user_id=? AND problem_id=?",
-        (user_id, problem_id),
+        " WHERE user_id=? AND problem_id=? AND track=?",
+        (user_id, problem_id, track),
     )
     return cur.fetchone()[0]
 

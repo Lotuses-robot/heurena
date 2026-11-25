@@ -51,6 +51,13 @@ ALTER TABLE submissions ADD COLUMN model_id INTEGER REFERENCES models(id);
 ALTER TABLE submissions ADD COLUMN model_bytes INTEGER NOT NULL DEFAULT 0;
 
 -- The quota query is `SELECT COALESCE(SUM(model_bytes),0) FROM submissions
--- WHERE user_id=? AND problem_id=?`; this index makes it a range scan over the
--- player's rows instead of the table.
-CREATE INDEX submissions_model_bytes ON submissions(user_id, problem_id);
+-- WHERE user_id=? AND problem_id=? AND track=?` -- **per track**, because the
+-- AI and human tracks are separate contests and charging one against the
+-- other would make entering both cost twice for the same work.
+--
+-- `track` is the third column so the whole predicate is one index range; a
+-- `(user_id, problem_id)` index would still narrow to the player's rows and
+-- then filter, which is fine at the measured size (the heaviest real pair is
+-- 31 rows) but there is no reason to leave the column out.
+CREATE INDEX submissions_model_bytes
+  ON submissions(user_id, problem_id, track);

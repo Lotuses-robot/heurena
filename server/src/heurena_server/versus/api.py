@@ -127,7 +127,7 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
         "modelBytes": row["model_bytes"],
         "modelHash": store.model_hash_of(cur, row["model_id"]),
         "quotaUsedBytes": store.upload_quota_used(
-            cur, user_id=user_id, problem_id=problem_id),
+            cur, user_id=user_id, problem_id=problem_id, track=track),
         "quotaTotalBytes": store.UPLOAD_QUOTA_BYTES,
     }
 
@@ -184,11 +184,11 @@ def put_submission(
 
     if model is not None:
         used = store.upload_quota_used(
-            cur, user_id=user_id, problem_id=problem_id)
+            cur, user_id=user_id, problem_id=problem_id, track=track)
         if used + len(model) > store.UPLOAD_QUOTA_BYTES:
             raise ApiError(
                 409, "upload_budget_exhausted",
-                f"这道题的上传额度用完了（每人 "
+                f"这个赛道的上传额度用完了（每人每赛道 "
                 f"{store.UPLOAD_QUOTA_BYTES // (1024 * 1024)} MiB，"
                 f"已用 {used // (1024 * 1024)} MiB）")
 
@@ -243,7 +243,7 @@ def put_submission(
         # `models` table for the row it just created.
         "modelHash": model_hash,
         "quotaUsedBytes": store.upload_quota_used(
-            cur, user_id=user_id, problem_id=problem_id),
+            cur, user_id=user_id, problem_id=problem_id, track=track),
         "quotaTotalBytes": store.UPLOAD_QUOTA_BYTES,
     }
 
