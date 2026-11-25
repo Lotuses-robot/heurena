@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from heurena_server import config as config_module
 from heurena_server.core import accounts, api as core_api, clock, db, errors, problems
+from heurena_server.core import login_limit
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
 from heurena_server.dispatch import api as dispatch_api
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
@@ -102,7 +103,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             # startup rather than on the first request.
             await app.state.database.run(lambda cur: None)
             app.state.scheduler = asyncio.create_task(
-                run_forever(app.state.database, cfg)
+                run_forever(app.state.database, cfg, limiter)
             )
         try:
             yield
@@ -115,6 +116,15 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     app = FastAPI(title="Heurena", lifespan=lifespan)
     app.state.cfg = cfg
     app.state.db_path = db_path
+
+    # In memory, per process. One worker (see `__main__`), so one set of
+    # counters -- a second worker would give an attacker twice the allowance.
+    limiter = login_limit.LoginLimiter(
+        attempts=cfg.login_attempts,
+        window_seconds=cfg.login_window_seconds,
+        block_seconds=cfg.login_block_seconds,
+    )
+    app.state.limiter = limiter
 
     # ── the one way a route touches the database ─────────────────────────────
 
@@ -148,6 +158,24 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             status_code=exc.status,
             content={"error": {"code": exc.code, "message": exc.message}},
         )
+
+    def client_ip(request: Request) -> str:
+        """Who to count this request against.
+
+        `request.client.host` is the socket's peer -- behind a reverse proxy
+        that is the proxy, so every user would share one counter. The header
+        fixes that and is also why it is conditional: a client can send
+        `X-Forwarded-For` just as easily as a proxy can, so believing it
+        without a proxy in front hands the attacker a fresh identity per
+        request. `cfg.trust_forwarded_for` is the switch, and it defaults off.
+        """
+        if cfg.trust_forwarded_for:
+            forwarded = request.headers.get("x-forwarded-for")
+            if forwarded:
+                # The left-most entry is the original client; the rest are
+                # proxies that appended themselves.
+                return forwarded.split(",")[0].strip()
+        return request.client.host if request.client else "unknown"
 
     def body_of(request: Request):
         """The JSON body, or {} when there is none -- capped at `json_max_bytes`.
@@ -308,6 +336,14 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     async def login(request: Request):
         payload = await body_of(request)()
         now = clock.now()
+        # Before the password is checked: a blocked client must not cost an
+        # scrypt verification, or the limiter becomes the amplifier.
+        who = client_ip(request)
+        wait = limiter.retry_after(who)
+        if wait is not None:
+            raise errors.ApiError(
+                429, "too_many_attempts",
+                f"登录尝试太频繁，{wait} 秒后再试")
         def work(cur):
             user, token = core_api.login(
                 cur,
@@ -322,7 +358,13 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                  accounts.hash_token(token)),
             )
             return user, token
-        user, token = await query(request, work)
+        try:
+            user, token = await query(request, work)
+        except errors.ApiError as exc:
+            if exc.status == 401:
+                limiter.record_failure(who)
+            raise
+        limiter.record_success(who)
         return _with_cookie({"user": user}, _cookie(token), 200)
 
     @app.post("/api/auth/logout")

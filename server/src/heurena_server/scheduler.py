@@ -57,7 +57,7 @@ def _step(conn, name: str, work):
         return None
 
 
-async def run_forever(database, cfg) -> None:
+async def run_forever(database, cfg, limiter=None) -> None:
     """Tick forever, on the database thread.
 
     `database` is a `core.database.Database`, not a connection: the tick does
@@ -79,6 +79,11 @@ async def run_forever(database, cfg) -> None:
                             gate=cfg.max_running_per_problem)))
             await _step_async(database, "sessions", lambda cur: (
                 accounts.cleanup_sessions(cur, now=moment)))
+            # Not on the database thread: the limiter is a dict behind a
+            # lock, and parking it behind a slow query would let a login
+            # storm's entries outlive their window.
+            if limiter is not None:
+                limiter.sweep()
         except Exception:
             # Each step already guards itself; this catches the bookkeeping
             # around them, which must not kill the loop either.

@@ -71,6 +71,34 @@ class Config:
     #: through this one.
     json_max_bytes: int = 1024 * 1024
 
+    #: Login attempts allowed per client IP inside `login_window_seconds`.
+    #:
+    #: **Counted per IP, not per username.** Locking a username lets anyone
+    #: deny a specific person their account by failing on purpose; an IP is
+    #: the thing an attacker actually has to change.
+    #:
+    #: 50 is deliberately loose. It stops a script trying a password list, and
+    #: it does not notice a person mistyping their password a few times -- nor
+    #: a shared campus or office address where several people are logging in.
+    #: Tightening it trades those people's access for protection the hash cost
+    #: (scrypt) already provides against slow brute force.
+    login_attempts: int = 50
+
+    #: The window those attempts are counted over, and how long a blocked IP
+    #: stays blocked once it has used them up.
+    login_window_seconds: int = 300
+    login_block_seconds: int = 300
+
+    #: Whether `X-Forwarded-For` may be believed.
+    #:
+    #: **Off means "use the socket address".** The header is set by the
+    #: client as easily as by a proxy, so honouring it unconditionally lets
+    #: anyone bypass a per-IP limit by inventing an address. Turn this on only
+    #: when every request really does arrive through a reverse proxy you
+    #: control -- the deployment here is Caddy on a public host forwarding to
+    #: this machine, so the socket address is always the tunnel's.
+    trust_forwarded_for: bool = False
+
     password_min_length: int = 8
 
     #: Where `model.bin` blobs live, and the root `modelRef` is built from.
