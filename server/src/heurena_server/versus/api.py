@@ -111,6 +111,13 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
 
     `modelHash` survives collection: the row keeps its hash and size after the
     content is dropped, so "it was this file" stays answerable.
+
+    **`modelBytes` here is the model's size, not what this submit paid.** The
+    two differ exactly when a submit carries no file and reuses the previous
+    model: nothing is charged, but the model is still there and still that big.
+    Returning the charge made the page show "current model 0.0 MiB" for a
+    0.47 MiB model. The charge is still in the database (`submissions.model_bytes`)
+    because the quota sums it; it is simply not the answer to this question.
     """
     row = store.active_submission(
         cur, user_id=user_id, problem_id=problem_id, track=track
@@ -124,7 +131,7 @@ def get_submission(cur, *, user_id: int, problem_id: str, track: str) -> dict:
         "sizeBytes": row["size_bytes"],
         "language": row["language"],
         "frozen": row["frozen"],
-        "modelBytes": row["model_bytes"],
+        "modelBytes": row["model_size"] or 0,
         "modelHash": store.model_hash_of(cur, row["model_id"]),
         "quotaUsedBytes": store.upload_quota_used(
             cur, user_id=user_id, problem_id=problem_id, track=track),

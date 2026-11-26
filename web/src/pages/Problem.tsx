@@ -22,8 +22,10 @@ type Submission = {
     frozen: boolean,
     codeHash: string,
     language: string,
-    // 后四个字段见 `docs/04-前端/接口变更-前端清单.md` §3.2。`modelBytes` 是
-    // 「这条提交扣了多少配额」，不是模型多大；模型状态见 `SubmissionMeta`。
+    // 后四个字段见 `docs/04-前端/接口变更-前端清单.md` §3.2。
+    // `modelBytes` 在两个来源里含义不同：`/mysubmission` 报的是模型**本身**
+    // 多大，提交回执报的是**这次扣了多少配额**（沿用上一次模型时为 0）。
+    // `SubmitStatus` 因此优先读 `/mysubmission`。
 };
 type Game = {
     recordId: number,

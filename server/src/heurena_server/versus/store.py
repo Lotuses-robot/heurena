@@ -325,19 +325,31 @@ def active_submission(cur, *, user_id: int, problem_id: str,
     Both are scoped to the track (L48): being frozen on the human track does
     not mark the AI-track entry, and the AI track's resubmission does not clear
     a human-track freeze.
-    """
+
+    **`model_bytes` is what this submission paid, not how big the model is.**
+        A resubmission carrying no file reuses the previous model and records
+        `model_bytes = 0`, which is correct for the quota (nothing was charged)
+        and wrong for anything that wants the size. `model_size` is the model
+        itself, read from `models` through the same `model_id`, and is what a
+        client showing "current model: 0.5 MiB" needs.
+
+        They were one field until the interface displayed 0.0 MiB for a 0.47 MiB
+        model: the two questions had been conflated because the answers happened
+        to agree for the first upload and never again.
+        """
     cur.execute(
-        "SELECT id, code, code_hash, size_bytes, submitted_at, frozen_at,"
-        "       language, model_id, model_bytes"
-        "  FROM submissions"
-        " WHERE user_id=? AND problem_id=? AND track=? AND is_active=1",
+        "SELECT s.id, s.code, s.code_hash, s.size_bytes, s.submitted_at,"
+        "       s.frozen_at, s.language, s.model_id, s.model_bytes,"
+        "       m.size_bytes"
+        "  FROM submissions s LEFT JOIN models m ON m.id = s.model_id"
+        " WHERE s.user_id=? AND s.problem_id=? AND s.track=? AND s.is_active=1",
         (user_id, problem_id, track),
     )
     row = cur.fetchone()
     if row is None:
         return None
     (submission_id, code, digest, size, submitted_at, frozen_at,
-     language, model_id, model_bytes) = row
+     language, model_id, model_bytes, model_size) = row
     cur.execute(
         "SELECT COUNT(*) FROM submissions"
         " WHERE user_id=? AND problem_id=? AND track=? AND frozen_at IS NOT NULL",
@@ -358,6 +370,9 @@ def active_submission(cur, *, user_id: int, problem_id: str,
         # and which is deliberately not recomputed from `models`.
         "model_id": model_id,
         "model_bytes": model_bytes,
+        # How big that model actually is. `None` when there is no model; the
+        # row keeps its size after collection, so this stays answerable.
+        "model_size": model_size,
     }
 
 

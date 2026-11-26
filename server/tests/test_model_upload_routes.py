@@ -266,15 +266,30 @@ class TestTheModelIsVisibleWithoutUploading(RouteCase):
         self.assertEqual(body["quotaUsedBytes"], uploaded["quotaUsedBytes"])
 
     def test_a_reused_model_still_shows_its_size(self):
-        """`model_bytes` on this row is 0 (nothing was charged), but the model
-        it inherited is still attached and must still be visible."""
+        """A resubmission with no file pays nothing, but the model it inherited
+        is still attached -- so the size must still be the model's, not 0.
+
+        This asserted 0 until 2026-11-26, reading `submissions.model_bytes`
+        (the charge) as the answer to "how big is my model". The page showed
+        `当前模型 0.0 MiB` for a 0.47 MiB model, which is how it surfaced.
+        """
         self.put_form(model=b"W" * 5000)
         self.put_form(code="a second submission, no file")
         body = self.get()
-        self.assertEqual(body["modelBytes"], 0,
-                         "this row paid nothing, by design")
+        self.assertEqual(body["modelBytes"], 5000,
+                         "the inherited model is still 5000 bytes")
         self.assertIsNotNone(body["modelHash"],
                              "the inherited model is still attached")
+
+    def test_the_quota_still_counts_the_charge_not_the_size(self):
+        """The other half of the split: showing the size must not change what
+        was charged. A reused model costs nothing, so the quota does not move."""
+        first = self.put_form(model=b"W" * 5000).json()
+        second = self.put_form(code="reuse it").json()
+        self.assertEqual(first["modelBytes"], 5000)
+        self.assertEqual(second["modelBytes"], 0, "nothing was uploaded")
+        self.assertEqual(second["quotaUsedBytes"], first["quotaUsedBytes"],
+                         "a reused model does not consume quota again")
 
     def test_a_submission_without_a_model_reports_none(self):
         self.put_form(code="no model here")

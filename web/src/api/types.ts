@@ -38,9 +38,11 @@ export type Track = {
  *
  * 后四个字段是 2026-11-25 加的，见 `docs/04-前端/接口变更-前端清单.md` §3.2。
  *
- * **`modelBytes` 是「这条提交为上传扣了多少配额」，不是模型本身多大。**
- * 不带文件重新提交时它等于 0，而模型是沿用的——这是最容易读错的一列。
- * 模型真实大小在 `SubmissionDetail.modelBytes`（另一张表），要另取一次。
+ * **`modelBytes` 是模型本身多大，不是这条提交扣了多少配额。**
+ * 不带文件重新提交时，模型是沿用的、大小不变，但那一列的扣费是 0。
+ * 2026-11-26 之前这里返回的是扣费，页面因此显示「当前模型 0.0 MiB」。
+ * 扣费仍留在 `submissions.model_bytes`，配额求和用它，但它不是
+ * 「我的模型多大」的答案。
  */
 export type MySubmission = {
     id: number;
@@ -55,7 +57,12 @@ export type MySubmission = {
     quotaTotalBytes: number;
 };
 
-/** `PUT .../mysubmission` 成功时的回执：`MySubmission` 再加两个字段。 */
+/** `PUT .../mysubmission` 成功时的回执：`MySubmission` 再加两个字段。
+ *
+ * 一处例外：回执的 `modelBytes` 是**这次扣了多少配额**（沿用上一次模型时为
+ * 0），而 `MySubmission` 的是模型本身多大。回执随后会被 `/mysubmission`
+ * 覆盖，所以页面上看到的最终是后者。
+ */
 export type SubmissionReceipt = MySubmission & {
     track: string;
     /** 被这次提交顶掉的旧提交；第一次提交为 null。 */
