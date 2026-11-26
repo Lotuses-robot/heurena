@@ -421,25 +421,26 @@ def _refine(outcome):
 
     `play` reports `forfeit:died` when a player's socket goes quiet, and
     `forfeit:unreadable` when it prints something the protocol does not allow.
-    Both mean the program could not play the game.
 
-    **A program that cannot play is a violation, and that decision does not
-    depend on the post-mortem.** It used to: the facts were consulted for a
-    status, and only `nonzero_exit` / `cpu_exceeded` / and friends counted.
-    That made the verdict a coin flip, because the judge kills both processes
-    when the game ends -- and if the kill lands before unisolate has reaped the
-    already-dead process, the status reads `killed` instead of `nonzero_exit`.
+    **Running out of CPU is a loss, not a violation.** So is running out of
+    memory, crashing, or a wall-clock kill: the program stopped playing, the
+    other side did not. `play`'s own docstring has said so since the file was
+    written, and the code disagreed with it -- `_blame` rewrote every one of
+    them into `a_violation` / `b_violation`.
 
-    Measured: `kill()` at 0 ms after the child died gives `killed`; at 50 ms
-    it gives `nonzero_exit`. Same submission, different verdict.
+    That is not a cosmetic difference. A violation freezes the submission and
+    aborts the player's whole match on that track (`settle._apply_freeze`,
+    L22/L25), so a submission one second over its CPU budget lost the rest of
+    the contest instead of one game. Seven games in the production database
+    were settled that way, all with `reason: limit:cpu`.
 
-    `died` is evidence enough on its own: the judge was waiting for an answer
-    and the process could not give one. It is not raised when the judge
-    itself ends the game, because by then nobody is waiting.
+    Only `forfeit:unreadable` stays a violation: printing something the
+    protocol forbids is a broken program in a way that makes the game
+    unplayable, not merely a slow or dying one.
 
-    The facts still go into the outcome -- `deathStatus` and the per-side
-    block -- so a person can see *why* it died. They just do not decide the
-    verdict.
+    The death is still named, in `deathStatus` and in `reason` -- a person
+    debugging their submission should be told it was the CPU limit and not a
+    segfault. What changed is that the name no longer decides the verdict.
     """
     loser = outcome.get("loser")
     if loser is None:
@@ -459,11 +460,18 @@ def _refine(outcome):
     if status is not None:
         outcome["deathStatus"] = status
 
-    # Name the specific cause when the facts have one; `crashed` reads better
-    # than a generic word, and a player debugging their submission deserves
-    # to know it was the CPU limit and not a segfault.
-    reason = DEATHS.get(status, "unresponsive")
-    _blame(outcome, loser, reason)
+    # `forfeit:died` already names the loser; only the wording is refined.
+    _name_the_death(outcome, loser, DEATHS.get(status, "unresponsive"))
+
+
+def _name_the_death(outcome, side, reason):
+    """Say *why* `side` stopped playing, without changing the verdict.
+
+    The counterpart of `_blame` for the cases that are not violations. The
+    result stays `a_win` / `b_win`; only the human-readable cause is replaced.
+    """
+    outcome["result"] = "b_win" if side == "a" else "a_win"
+    outcome["reason"] = reason
 
 
 def _blame(outcome, side, reason):

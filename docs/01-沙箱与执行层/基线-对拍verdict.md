@@ -53,9 +53,16 @@ reverse 的三行迁移后仍应是 `b_win / reversed:five` / `b_win / reversed:
    `a_violation / crashed`（§五）。
 2. **reverse 的 7 行 verdict**：同上（含那 3 个「FAIL」行）。
 3. **`recovers-from-outage` 仍然 19 秒左右**——它是唯一测长轮询恢复的用例。
-4. **`player-burns-cpu` 仍是 `a_violation / limit:cpu`**——这是 CPU 预算的锚点。
+4. **`player-burns-cpu` 是 `a_violation / limit:cpu`**——这是 CPU 预算的锚点。
    注意 gomoku 10.1 s、reverse 5.1 s，**这正是两个包 `cpuMs` 不同的体现**
    （10000 和 5000），迁移后应保持同样的比例。
+
+   > **2026-11-26 更正：结果名后来改了。** 超 CPU 现在结算为**输一局**
+   > （`b_win / limit:cpu`），不再是 `a_violation`。原因是 `a_violation` 会冻结
+   > 提交并中止整场比赛（L22/L25），而题面和 `judge.py` 的 `play` 文档一直写着
+   > 「跑完 CPU 是这一局输，不是违规」——代码与它自己的文档矛盾。生产库里 7 局
+   > `limit:cpu` 被误判成违规。**这一行的耗时（10.1 s / 5.1 s）仍然是有效锚点**，
+   > 变的只是结果名。详见 `server/problems/gomoku/judge.py` 的 `_refine`。
 5. **跑完 `/var/lib/isolate` 和 cgroup 全空**（隔离层换了，泄漏判据不变）。
 
 **外加一条 §五 之后新增的**：

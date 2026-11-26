@@ -101,73 +101,78 @@ def run(a_cause, b_cause, *, black="a", a_status=None, b_status=None):
     return outcome, a, b
 
 
-class TestKilledPlayersAreFrozen(unittest.TestCase):
-    """A program that was unfit is frozen, not merely beaten.
+class TestKilledPlayersLoseTheGame(unittest.TestCase):
+    """A program that stopped playing loses the game. Not the contest.
 
     `a_violation` / `b_violation` freeze the submission and abort that
-    player's match (L22/L25): they have to submit again before they can play.
-    That is the right answer for a program that ran out of CPU, hung, or
-    crashed -- the contest is better off with it out of the pool until it is
-    fixed.
+    player's match on the track (L22/L25), so settling "my search ran one
+    second too long" as a violation costs someone everything that is left.
+    Running out of CPU, memory or wall clock, or crashing, is a game loss.
+
+    **This class asserted the opposite until 2026-11-26.** `_blame` rewrote
+    every one of these into a violation while `play`'s own docstring said they
+    were losses -- and seven games in the production database had been settled
+    as `limit:cpu` violations before anyone noticed.
+
+    Only unreadable output is still a violation; see
+    `TestUnreadableOutputIsAViolation`.
     """
 
-    def test_a_cpu_exhausted_player_is_a_violation(self):
+    def test_a_cpu_exhausted_player_loses(self):
         outcome, _, _ = run("child_gone", "eof")
-        self.assertEqual(outcome["result"], "a_violation", outcome)
-        self.assertEqual(outcome["violator"], "a")
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertNotIn("violator", outcome)
+        # The cause is still named, so the player can tell what happened.
         self.assertEqual(outcome["reason"], "limit:cpu")
+        self.assertEqual(outcome["deathStatus"], "cpu_exceeded")
 
-    def test_a_crashed_player_is_a_violation(self):
-        # Both ended without answering; `a` was asked first and its facts say
-        # it exited nonzero rather than being killed by a limit.
+    def test_a_crashed_player_loses(self):
         a = DeadPlayer("eof", status="nonzero_exit")
         b = DeadPlayer("eof", status="killed")
         outcome = judge.play({"a": a, "b": b}, "a", "seed")
         outcome["players"] = {"a": judge._player_facts(a),
                               "b": judge._player_facts(b)}
         judge._refine(outcome)
-        self.assertEqual(outcome["result"], "a_violation", outcome)
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertNotIn("violator", outcome)
         self.assertEqual(outcome["reason"], "crashed")
 
-    def test_a_died_player_is_a_violation_even_when_the_status_reads_killed(self):
-        """The verdict must not depend on a race in the sandbox.
-
-        When a player dies and the judge kills the other one moments later,
-        unisolate records whichever reason arrived first. Measured: `kill()`
-        0 ms after the child died gives `killed`; 50 ms later gives
-        `nonzero_exit`. Same submission, different verdict -- so `died` has to
-        be enough on its own.
-
-        A player the judge killed because the game was over never reaches this
-        path: by then nobody is waiting for an answer.
-        """
+    def test_the_verdict_does_not_depend_on_a_sandbox_race(self):
+        """When a player dies and the judge kills the other one moments later,
+        the record of *why* is whichever arrived first. Measured: `kill()`
+        0 ms after the child died reads `killed`; 50 ms later reads
+        `nonzero_exit`. Same submission, different `deathStatus` -- and the
+        verdict must not move with it."""
         a = DeadPlayer("eof", status="killed")
         b = DeadPlayer("eof", status="killed")
         outcome = judge.play({"a": a, "b": b}, "a", "seed")
         outcome["players"] = {"a": judge._player_facts(a),
                               "b": judge._player_facts(b)}
         judge._refine(outcome)
-        self.assertEqual(outcome["result"], "a_violation", outcome)
-        self.assertEqual(outcome["violator"], "a")
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertNotIn("violator", outcome)
         self.assertEqual(outcome["reason"], "unresponsive")
 
-    def test_a_died_player_with_no_facts_at_all_is_still_a_violation(self):
+    def test_a_died_player_with_no_facts_at_all_still_loses(self):
         """`_player_facts` can fail; the verdict must survive that."""
         a = DeadPlayer("eof")
         b = DeadPlayer("eof")
         outcome = judge.play({"a": a, "b": b}, "a", "seed")
         outcome["players"] = {}          # collection failed entirely
         judge._refine(outcome)
-        self.assertEqual(outcome["result"], "a_violation", outcome)
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertNotIn("violator", outcome)
 
-    def test_the_verdict_names_the_side_that_broke(self):
+    def test_the_loss_is_charged_to_the_side_that_stopped(self):
+        """Whoever stopped answering loses, whichever side they are on."""
         a = DeadPlayer("eof", status="nonzero_exit")
         b = DeadPlayer("child_gone")
         outcome = judge.play({"a": a, "b": b}, "a", "seed")
         outcome["players"] = {"a": judge._player_facts(a),
                               "b": judge._player_facts(b)}
         judge._refine(outcome)
-        self.assertEqual(outcome["result"], "a_violation")
+        self.assertEqual(outcome["result"], "b_win", outcome)
+        self.assertNotIn("violator", outcome)
 
 
 class TestGameResultsAreNotViolations(unittest.TestCase):
