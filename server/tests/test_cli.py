@@ -35,6 +35,29 @@ class TestTheModelsDirectoryIsConfigurable(unittest.TestCase):
         self.assertIsNone(args.models_dir)
 
 
+class TestTheDriverSpellingIsSeparate(unittest.TestCase):
+    """`--driver-models-dir` exists because one directory can have two names.
+
+    The deployment this was written for: a Windows server writing
+    `C:/Users/robot/heurena-data/models` and a WSL driver reading
+    `/mnt/c/Users/robot/heurena-data/models`. Sending the server's spelling
+    made the driver reject every evaluation carrying a model, because
+    `os.path.isabs("C:/...")` is False on Linux. That was a live outage, so the
+    flag gets a test that fails if it is dropped.
+    """
+
+    def test_driver_models_dir_is_accepted(self):
+        args = build_parser().parse_args(
+            ["--db", "/tmp/x.db",
+             "--models-dir", "C:/data/models",
+             "--driver-models-dir", "/mnt/c/data/models"])
+        self.assertEqual(args.driver_models_dir, "/mnt/c/data/models")
+
+    def test_it_defaults_to_none_meaning_the_same_spelling(self):
+        args = build_parser().parse_args(["--db", "/tmp/x.db"])
+        self.assertIsNone(args.driver_models_dir)
+
+
 class TestTheDangerousDefaultsAreStillRefused(unittest.TestCase):
     def test_a_database_on_mnt_is_refused_by_the_server(self):
         """Not the parser's job -- this records why the check exists.

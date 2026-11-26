@@ -53,12 +53,25 @@ _advancers: dict[str, object] = {}
 #: than shipping a pack with no judge.
 _problems_dir = "/"
 
-#: Where model blobs are written, as a directory prefix for `modelRef`.
+#: Where this process writes model blobs. **Local spelling.**
 #:
 #: An absolute path on the same machine as the driver (`最终架构-isolate.md`
 #: §七: same machine, so the payload carries a path and the bytes never travel
 #: in JSON). The default is the deployment's; a test passes a temp dir.
 _models_dir = "/srv/heurena/models"
+
+#: How the **driver** spells the same directory. Defaults to `_models_dir`.
+#:
+#: Two spellings exist because the two processes can be in different worlds
+#: while still being one machine: a Windows server writes
+#: `C:/Users/robot/heurena-data/models` and the WSL driver reads it at
+#: `/mnt/c/Users/robot/heurena-data/models`. Sending the server's spelling made
+#: the driver reject every evaluation that carried a model -- `os.path.isabs`
+#: is platform-bound, and `C:/...` is not an absolute path to Linux.
+#:
+#: This is a **translation of one directory**, not a second location: nothing
+#: is copied and no setting here can point somewhere the server cannot write.
+_driver_models_dir = _models_dir
 
 
 #: How many matches may run per problem. Opaque to dispatch -- it exists only
@@ -81,14 +94,19 @@ def configure(*, handlers: dict, problems_dir: str,
         _models_dir = models_dir
 
 
-def configure_models_dir(path: str) -> None:
+def configure_models_dir(path: str, driver_path: str | None = None) -> None:
     """Point `modelRef` at a different directory. For tests and deployments.
 
     Separate from `configure` because most call sites (every dispatch test)
     never touch a model and should not have to know the directory exists.
+
+    `driver_path` is how the sandbox spells the same directory, when that
+    differs (a Windows server, a WSL driver). Omitted means "the same
+    spelling", which is the case whenever both run on Linux.
     """
-    global _models_dir
+    global _models_dir, _driver_models_dir
     _models_dir = path
+    _driver_models_dir = path if driver_path is None else driver_path
 
 
 def models_dir() -> str:
@@ -99,6 +117,11 @@ def models_dir() -> str:
     uploads successfully and never arrives.
     """
     return _models_dir
+
+
+def driver_models_dir() -> str:
+    """The directory as the **sandbox** spells it. Used only for `modelRef`."""
+    return _driver_models_dir
 
 
 def _authenticate(cur, token: str) -> str:
@@ -341,7 +364,9 @@ def _model_ref(cur, model_id: int | None) -> str | None:
     digest, present = row
     if not present:
         return None
-    return f"{_models_dir}/{digest}.bin"
+    # `_driver_models_dir`, not `_models_dir`: the driver reads this path, and
+    # the driver is the process that may spell the directory differently.
+    return f"{_driver_models_dir}/{digest}.bin"
 
 
 def result(cur, *, token: str, body: dict, now: str) -> str:

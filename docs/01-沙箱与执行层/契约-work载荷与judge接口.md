@@ -59,7 +59,7 @@
 | `players.<side>` | 键必须 ⊆ `{"a","b"}` 且非空 | 驱动 |
 | `players.<side>.source` | 非空字符串；≤ 256 KiB | 驱动 |
 | `players.<side>.language` | `python` / `cpp` / `c` | **驱动**（未知语言 → 拒绝整个评测） |
-| `players.<side>.modelRef` | `null` 或**绝对路径** | 驱动；文件不存在 → 拒绝整个评测 |
+| `players.<side>.modelRef` | `null` 或驱动可读的**绝对路径** | 驱动；文件不存在 → 拒绝整个评测 |
 | `players.<side>.resources` | 字符串数组，每项是 `meta.json` 的 `resources` 里的一个名字 | Server 产出；驱动把它们复制进该玩家的沙箱目录 |
 | `limits.*` | 四个都必须，都为正整数 | 驱动（沿用「没有 unlimited」） |
 | `judgeMemMb` | 正整数 | 驱动 |
@@ -73,6 +73,14 @@
 
 `modelRef` 是**同机绝对路径**。跨机部署时这个契约要改（加一个下载端点），
 但 `docs/01-沙箱与执行层/最终架构-isolate.md` §七 已定「同机」，所以现在不做。
+
+**「同机」不等于「同一个写法」。** Server 在 Windows 上、驱动在 WSL 里，
+是同一台机器的两个世界：Server 写 `C:/Users/robot/heurena-data/models`，
+驱动读 `/mnt/c/Users/robot/heurena-data/models`。载荷里必须是**驱动**的那个
+写法——`os.path.isabs("C:/...")` 在 Linux 上是 False，发 Server 的写法会让
+驱动拒绝整个评测。所以 Server 有 `--models-dir`（写到哪）和
+`--driver-models-dir`（`modelRef` 怎么写）两个设置，**它们指向同一个目录**，
+只是两套拼写。两边都在 Linux 时第二个留空即可。
 
 **② `judge.files` 里没有玩家代码。** 现在的 `/work` 是
 `{**pack_files, **player_files}` 混在一个字典里，**这就是 Z1**。

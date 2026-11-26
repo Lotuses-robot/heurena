@@ -110,6 +110,18 @@ class Config:
     #: already says SQLite cannot live there for the same class of reason).
     models_dir: str = "/srv/heurena/models"
 
+    #: How the **sandbox** spells `models_dir`. `None` means "the same path".
+    #:
+    #: Only for a deployment where the two processes see one directory under
+    #: two names: this server runs on Windows and writes
+    #: `C:/Users/robot/heurena-data/models`, the driver runs in WSL and reads
+    #: `/mnt/c/Users/robot/heurena-data/models`. Setting it lets `modelRef`
+    #: carry the driver's spelling while the server keeps writing to its own.
+    #:
+    #: Not a second location -- nothing is copied, and it cannot point
+    #: anywhere the server is not also writing.
+    driver_models_dir: str | None = None
+
     #: Set by --secure-cookies in production. Off by default so local http
     #: development works; forgetting it in production sends the cookie in the
     #: clear, which docs/server-接口契约.md records as an accepted limitation.

@@ -42,7 +42,8 @@ COOKIE = "heurena_session"
 
 def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                static_dir: str | None = None, conn=None,
-               models_dir: str | None = None) -> FastAPI:
+               models_dir: str | None = None,
+               driver_models_dir: str | None = None) -> FastAPI:
     """Build the application.
 
     The SQLite connection is opened lazily, on startup, because it must belong
@@ -54,6 +55,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     `models_dir` is where `model.bin` blobs live and where `modelRef` points.
     Defaulted from the configuration so a deployment sets it in one place.
+
+    `driver_models_dir` is how the **sandbox** spells that same directory, when
+    the two processes differ (Windows server, WSL driver). `None` means the same
+    spelling -- correct whenever both run on Linux.
     """
     dispatch_api.configure(
         handlers={"versus": settle.apply},
@@ -62,7 +67,9 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         gate=cfg.max_running_per_problem,
     )
     dispatch_api.configure_models_dir(
-        models_dir if models_dir is not None else cfg.models_dir)
+        models_dir if models_dir is not None else cfg.models_dir,
+        driver_path=(driver_models_dir if driver_models_dir is not None
+                     else cfg.driver_models_dir))
     core_api.configure(problems_dir=problems_dir)
 
     @asynccontextmanager

@@ -442,6 +442,32 @@ class TestModelRef(WorkCase):
                            players=2, now=NOW)
         self.assertIsNone(self.payload()["players"]["a"]["modelRef"])
 
+    def test_the_path_uses_the_driver_spelling_not_the_server_spelling(self):
+        """One directory, two names: the payload must carry the driver's.
+
+        The bug this pins: a Windows server wrote `C:/.../models` and the WSL
+        driver rejected the whole evaluation because `os.path.isabs("C:/...")`
+        is False on Linux. The server still has to *write* the file under its
+        own spelling, which is why these are two settings and not one.
+        """
+        driver_spelling = "/mnt/c/heurena-data/models"
+        dispatch_api.configure_models_dir(
+            self.models, driver_path=driver_spelling)
+
+        submitted = self.submit(1, model=b"WEIGHTS")
+        files = {
+            "player_a.py": {"submissionId": submitted["id"]},
+            "player_b.py": {"submissionId": self.submit(2)["id"]},
+        }
+        self.start_game(files=files)
+        ref = self.payload()["players"]["a"]["modelRef"]
+
+        self.assertTrue(ref.startswith(driver_spelling + "/"), ref)
+        # ...and the server wrote the bytes under its own spelling.
+        hash_ = store.model_of(self.cur, submitted["id"])["hash"]
+        with open(os.path.join(self.models, f"{hash_}.bin"), "rb") as f:
+            self.assertEqual(f.read(), b"WEIGHTS")
+
 
 class TestLiteralRecords(WorkCase):
     """A record that stores code instead of a reference still produces sides.
