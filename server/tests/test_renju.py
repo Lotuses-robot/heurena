@@ -332,6 +332,120 @@ class TestForbiddenIsBlackOnly(unittest.TestCase):
         ], renju.WHITE), "forbidden")
 
 
+class TestTheBoardEdgeIsABlock(unittest.TestCase):
+    """The edge is not an empty point.
+
+    A four hugging the edge has one completing point, so it is a closed four;
+    a three hugging the edge is a closed three. Treating off-board as empty
+    made both look open, which turned a legal move into a `three_three` foul
+    and an immediate loss.
+
+    Found by checking this referee against standard renju
+    (`tools/dev/check_renju_edges.py`).
+    """
+
+    def test_a_four_along_the_edge_is_closed(self):
+        board, r, c = parse([
+            "xxxx*...",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+        ])
+        # The four run is (0,0)-(0,3); asking about the point at its end.
+        self.assertFalse(
+            renju._makes_open_four(board, 0, 3, 0, 1, renju.BLACK))
+
+    def test_a_three_along_the_edge_is_closed(self):
+        board, r, c = parse([
+            "xxx*....",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+        ])
+        self.assertFalse(
+            renju._counts_as_open_three(board, 0, 2, 0, 1, renju.BLACK))
+
+    def test_two_edge_threes_in_a_corner_is_not_a_foul(self):
+        """The case the report reproduced: `xxx..` in both directions."""
+        self.assertIsNone(fouled([
+            "*xx.....",
+            "x.......",
+            "x.......",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+        ]))
+
+    def test_one_edge_three_and_one_real_three_is_not_a_foul(self):
+        """The other reported case: a closed three on the edge, a real open
+        three upward. One open three is not a double-three."""
+        self.assertIsNone(fouled([
+            "*xx.....",
+            ".x......",
+            ".x......",
+            "........",
+            "........",
+            "........",
+            "........",
+            "........",
+        ]))
+
+    def test_an_interior_double_three_is_still_a_foul(self):
+        """The control: the fix must not stop real fouls from being seen."""
+        self.assertEqual(fouled([
+            "........",
+            "...x....",
+            "...x....",
+            ".xx*....",
+            "........",
+            "........",
+            "........",
+            "........",
+        ]), "three_three")
+
+
+class TestAFourNeedsACompletingMove(unittest.TestCase):
+    """A four is "one more stone makes exactly five".
+
+    Where the only empty point would make six, there is no completing move
+    and the shape is not a four. Counting it as one turned two such shapes
+    into a `four_four` on a move with no foul in it.
+
+    Rare in practice -- it needs every other point on the line blocked -- which
+    is why it survived until the referee was checked against the standard.
+    """
+
+    def test_a_four_whose_only_gap_makes_six_is_not_a_four(self):
+        # x . x x x x  with opponent stones beyond: filling index 1 joins the
+        # four to the stone at index 0 and makes six.
+        line = "x.xxxx" + "o" * 9
+        self.assertFalse(renju._counts_as_four(line, 4))
+
+    def test_the_same_four_with_room_is_still_a_four(self):
+        line = ".xxxx" + "o" * 10
+        self.assertTrue(renju._counts_as_four(line, 4))
+
+    def test_a_split_four_still_counts(self):
+        line = "..xxx.x" + "o" * 9
+        self.assertTrue(renju._counts_as_four(line, 4))
+
+    def test_an_already_complete_five_is_not_a_four(self):
+        """`foul` is never asked about a winning move, but if it is, a run of
+        five must not read as four-plus-a-gap."""
+        line = "xxxxx" + "o" * 10
+        self.assertFalse(renju._counts_as_four(line, 2))
+
+
 class TestFiveLength(unittest.TestCase):
     def test_counts_the_run_through_one_point(self):
         board, r, c = parse([

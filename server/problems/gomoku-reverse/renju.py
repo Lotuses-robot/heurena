@@ -118,16 +118,45 @@ def makes_overline(board, r: int, c: int) -> bool:
 def _counts_as_four(line: str, centre: int) -> bool:
     """Whether the move at `centre` lies in a shape that becomes five in one.
 
-    A four is any straight line of five consecutive points containing the move
-    where exactly four hold this stone and the fifth is empty. That covers the
-    two textbook forms (`.xxxx.` and `.xxx.x` style gaps) without naming them.
+    A four is a shape where **one more stone makes exactly five**. That is the
+    definition, and it is tested by construction rather than by matching
+    window patterns: for every empty point within reach, place a stone and ask
+    whether the run through it is exactly five.
+
+    Testing the window alone is not enough. A window of "four of mine plus one
+    empty" also matches shapes where filling that empty makes **six** -- an
+    overline, which is not a five and is an illegal move rather than a way to
+    finish a four. Two such shapes in different directions were then counted
+    as a `four_four` foul on a move with no foul in it.
+
+    Construction gets the distinction for free: `_run_through` counts the run
+    that would actually exist, so five and six cannot be confused.
+
+    `centre` is the move under test, and only a completion whose five covers
+    `centre` counts -- a five that does not include the move is somebody
+    else's four.
     """
     n = len(line)
-    for start in range(max(0, centre - 4), min(centre, n - 5) + 1):
-        window = line[start:start + 5]
-        if "o" in window:
+    for gap in range(n):
+        if line[gap] != ".":
             continue
-        if window.count("x") == 4 and window.count(".") == 1:
+        # The completing stone must sit within 4 of the move, or the five it
+        # makes cannot reach the move at all.
+        if abs(gap - centre) > 4:
+            continue
+        filled = line[:gap] + "x" + line[gap + 1:]
+        run = _run_through(filled, gap)
+        if run != 5:
+            continue
+        # The run must contain the move under test: a five that does not
+        # include `centre` is somebody else's four.
+        lo = gap
+        while lo > 0 and filled[lo - 1] == "x":
+            lo -= 1
+        hi = gap
+        while hi + 1 < n and filled[hi + 1] == "x":
+            hi += 1
+        if lo <= centre <= hi:
             return True
     return False
 
@@ -179,19 +208,25 @@ def _makes_open_four(board, r: int, c: int, dr: int, dc: int,
         if window.count("x") != 4 or window.count(".") != 1:
             continue
         # Open at both ends means the two points just outside the window are
-        # **empty** or off-board. An opponent stone there is a block: the four
-        # can then only make five in one place, which is a "closed four" and
-        # not a foul.
+        # **empty**. The board edge is a block, not an empty point: a four
+        # hugging the edge has only one completing point, which is a closed
+        # four by definition and cannot become five in two ways.
         #
-        # This used to read `line[before] != "x"`, which also accepted an
-        # opponent stone (`"o"`). A four blocked at one end was counted as
-        # open, so a shape that could never make five was reported as an open
-        # three -- and a double-three was called on a position with no foul in
-        # it. Found on record 1340.
+        # This used to read `before < 0 or line[before] == "."`, treating
+        # off-board as empty. The consequence was not confined to fours: a
+        # three along the edge became an "open" three, so a move that made two
+        # edge threes was called `three_three` -- a foul on a legal move, and
+        # an immediate loss in renju.
+        #
+        # Earlier still it read `line[before] != "x"`, which also accepted an
+        # opponent stone. A four blocked at one end was counted as open, so a
+        # shape that could never make five was reported as an open three --
+        # a double-three was called on a position with no foul in it. Found on
+        # record 1340.
         before = start - 1
         after = start + 5
-        left_ok = before < 0 or line[before] == "."
-        right_ok = after >= n or line[after] == "."
+        left_ok = before >= 0 and line[before] == "."
+        right_ok = after < n and line[after] == "."
         if left_ok and right_ok:
             return True
     return False
