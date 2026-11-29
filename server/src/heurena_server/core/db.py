@@ -36,15 +36,33 @@ def create_schema(conn: sqlite3.Connection, schemas: tuple[str, ...]) -> bool:
 
     The caller decides the order (api/app.py). Keeping the list out of this
     module is what lets core stay unaware of the versus tables.
+
+    **An existing database still gets every schema applied, idempotently.**
+    That is not belt-and-braces: it is the only way a *new problem type's*
+    tables can appear on an upgraded database. Migrations describe changes to
+    tables that already exist; a type added after the fact has no history to
+    migrate, and its `schema.sql` is the definition. Measured 2026-11-29: a
+    production-shaped v11 database migrated to v12 started serving, then
+    answered `no such table: engineering_problem_state` on the first problem
+    list, because nothing had ever created it.
+
+    Every schema file is therefore written as `CREATE TABLE IF NOT EXISTS`
+    (and likewise for indexes). Applying one twice changes nothing.
     """
-    if conn.execute("PRAGMA user_version").fetchone()[0] != 0:
-        return False
     from heurena_server import migrations
 
+    created = conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    if created:
+        for schema in schemas:
+            conn.executescript(schema)
+        conn.execute(f"PRAGMA user_version={migrations.latest_version()}")
+        return True
+
+    # Existing database: fill in anything a newer type brought with it. The
+    # version is left alone -- migrations own it.
     for schema in schemas:
         conn.executescript(schema)
-    conn.execute(f"PRAGMA user_version={migrations.latest_version()}")
-    return True
+    return False
 
 
 @contextmanager

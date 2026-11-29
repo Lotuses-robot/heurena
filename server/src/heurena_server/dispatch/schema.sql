@@ -7,7 +7,7 @@
 -- `files`, `players` and `seed` are written by the problem type when it creates
 -- a record and are handed back unchanged by /api/sandbox/work.
 
-CREATE TABLE records (
+CREATE TABLE IF NOT EXISTS records (
   id             INTEGER PRIMARY KEY,
   problem_id     TEXT    NOT NULL REFERENCES problems(id),
   seed           TEXT    NOT NULL,
@@ -32,18 +32,18 @@ CREATE TABLE records (
 
 -- A unique key is what makes `finish` idempotent: the second arrival of the
 -- same key matches a row that is no longer 'dispatched'.
-CREATE UNIQUE INDEX records_key ON records(key) WHERE key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS records_key ON records(key) WHERE key IS NOT NULL;
 
 -- The dispatch query and the expiry sweep.
-CREATE INDEX records_dispatchable ON records(state, created_at, id)
+CREATE INDEX IF NOT EXISTS records_dispatchable ON records(state, created_at, id)
   WHERE state = 'created';
-CREATE INDEX records_deadline ON records(deadline_at)
+CREATE INDEX IF NOT EXISTS records_deadline ON records(deadline_at)
   WHERE state = 'dispatched';
 
 -- A sandbox refused this evaluation recently; do not offer it to that machine
 -- again until the cooldown passes (对接报告 §2.6). Lives here, not in core,
 -- because it is about dispatch -- the refusal is an answer to /work.
-CREATE TABLE refusals (
+CREATE TABLE IF NOT EXISTS refusals (
   sandbox_token TEXT    NOT NULL,
   record_id     INTEGER NOT NULL REFERENCES records(id),
   refused_at    TEXT    NOT NULL,

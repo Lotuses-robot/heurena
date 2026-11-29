@@ -344,6 +344,113 @@ class TestSubmissionDigests(UpgradeCase):
         )
 
 
+class TestProblemKindsAndTheDroppedColumn(UpgradeCase):
+    """v12: `kind` may be `engineering`, and `estimated_duration_ms` is gone.
+
+    The migration rebuilds `problems` rather than altering it -- SQLite cannot
+    change a CHECK in place -- so the things worth proving are the things a
+    rebuild can get wrong: every row copied, every default still applied, the
+    new CHECK enforced, the old column absent, and no child row orphaned.
+    `migrations.run` checks the last one for every migration; the test asserts
+    it here too, so a failure names v12 instead of "somewhere".
+    """
+
+    def test_the_version_reaches_twelve(self):
+        migrations.run(self.conn)
+        self.assertGreaterEqual(migrations.latest_version(), 12)
+
+    def test_engineering_can_be_written_after_the_migration(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,total_memory_mb,fingerprint,loaded_at)"
+            " VALUES ('eng','E','engineering','s.md','j.py',?,?,1120,'fp',?)",
+            (NOW, NOW, NOW))
+        (kind,) = self.conn.execute(
+            "SELECT kind FROM problems WHERE id='eng'").fetchone()
+        self.assertEqual(kind, "engineering")
+
+    def test_an_unknown_kind_is_still_refused(self):
+        """The rebuild must not have widened the CHECK by accident."""
+        migrations.run(self.conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+                " starts_at,ends_at,total_memory_mb,fingerprint,loaded_at)"
+                " VALUES ('x','X','nonsense','s.md','j.py',?,?,1120,'fp',?)",
+                (NOW, NOW, NOW))
+
+    def test_estimated_duration_ms_is_gone(self):
+        migrations.run(self.conn)
+        columns = [row[1] for row in
+                   self.conn.execute("PRAGMA table_info(problems)")]
+        self.assertNotIn("estimated_duration_ms", columns)
+
+    def test_the_existing_problem_survives_with_its_values(self):
+        migrations.run(self.conn)
+        row = self.conn.execute(
+            "SELECT id, title, kind, statement_path, judge_path,"
+            " total_memory_mb, fingerprint, loaded_at, tracks"
+            " FROM problems WHERE id='gomoku'").fetchone()
+        self.assertEqual(row[:8], (
+            "gomoku", "G", "versus", "s.md", "judge.py", 512, "fp", NOW))
+        self.assertIn('"main"', row[8])
+
+    def test_a_row_inserted_without_tracks_gets_the_default(self):
+        """The default is copied into the rebuilt table, so a problem written
+        by hand between migrations still lands on a valid track list."""
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,total_memory_mb,fingerprint,loaded_at)"
+            " VALUES ('bare','B','versus','s.md','j.py',?,?,64,'fp',?)",
+            (NOW, NOW, NOW))
+        import json
+        (raw,) = self.conn.execute(
+            "SELECT tracks FROM problems WHERE id='bare'").fetchone()
+        self.assertEqual(json.loads(raw), [{"id": "main", "name": "默认"}])
+
+    def test_every_child_row_still_points_at_its_problem(self):
+        """The rebuild drops and recreates the parent table. With foreign keys
+        off during the run, a copy that missed a row would only show up here
+        -- or in the `foreign_key_check` the runner does.
+        """
+        migrations.run(self.conn)
+        self.assertEqual(
+            self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        for table in ("submissions", "ratings", "matches", "records",
+                      "rating_snapshots"):
+            with self.subTest(table=table):
+                orphans = self.conn.execute(
+                    f"SELECT COUNT(*) FROM {table} t"
+                    f" LEFT JOIN problems p ON p.id=t.problem_id"
+                    f" WHERE p.id IS NULL").fetchone()[0]
+                self.assertEqual(orphans, 0)
+
+    def test_a_record_cannot_be_inserted_for_a_missing_problem(self):
+        """Foreign keys are enforced *after* the rebuild, not just clean:
+        a fresh reference to a problem that does not exist is still refused."""
+        migrations.run(self.conn)
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO records (problem_id,seed,files,players,state,"
+                " created_at) VALUES ('ghost','s','{}',2,'created',?)", (NOW,))
+
+    def test_the_upgraded_problems_table_matches_a_fresh_one(self):
+        upgraded = open_memory()
+        fresh = open_memory()
+        try:
+            build_v1(upgraded)
+            migrations.run(upgraded)
+            build_v2(fresh)
+            self.assertEqual(shape(upgraded)["problems"],
+                             shape(fresh)["problems"])
+        finally:
+            upgraded.close()
+            fresh.close()
+
+
 class TestModelsTable(UpgradeCase):
     """v11: `models` plus `submissions.model_id` / `model_bytes`.
 
