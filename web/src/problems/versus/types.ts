@@ -96,7 +96,10 @@ export type Live = {
     games?: { items: Game[] },
     submission?: SubmissionMeta | null,
     match?: Match | null,
-    ladder?: Ladder | null
+    /** `/ladder`：赛道结束后是冻结快照，否则是实时榜。 */
+    ladder?: Ladder | null,
+    /** `/ladder/live`：永远实时重算的那份（L47）。Final 栏出现后用它填 Ladder 栏。 */
+    ladderLive?: Ladder | null
 };
 
 /** 提交失败时 action 返回的形状（服务端的 `{"error": {...}}` 原样带上）。 */

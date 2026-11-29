@@ -34,6 +34,14 @@ class API {
     async problems_id_tracks_id_ladder(id: string, track: string): Promise<Response> {
         return await fetch(`/api/problem/${id}/tracks/${track}/ladder`);
     }
+    /**
+     * 永远实时重算的榜。赛道结束后 `/ladder` 换成冻结快照，这一条不会——
+     * 「现在的 standings 会是什么样」（L47）。versus 用它填 Ladder 栏，
+     * 让 Final 栏（冻结快照）和它各显示各的。
+     */
+    async problems_id_tracks_id_ladder_live(id: string, track: string): Promise<Response> {
+        return await fetch(`/api/problem/${id}/tracks/${track}/ladder/live`);
+    }
     async problems_id_tracks_id_games(id: string, track: string, page?: number, limit?: number, by?: string) {
         return await fetch(`/api/problem/${id}/tracks/${track}/games?page=${page ?? 1}&limit=${limit ?? 20}&${by ? `by=${by}` : ''}`);
     }

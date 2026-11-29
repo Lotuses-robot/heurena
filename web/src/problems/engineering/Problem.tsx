@@ -32,7 +32,13 @@ import { isEngineeringSubmitError, type EngineeringActionResult } from "./action
 /** 评测中每 5 秒刷新一次；和 versus 的题目页同一个节拍。 */
 const POLL_MS = 5000;
 
-const pages = ['Description', 'Ladder'];
+/**
+ * 面板按钮。`Final` 是**条件项**：只有 final 榜跑出来（`status === 'done'`）
+ * 才出现，不去占一个永远空着的标签页。
+ */
+function pageTitles(hasFinal: boolean): string[] {
+    return hasFinal ? ['Description', 'Ladder', 'Final'] : ['Description', 'Ladder'];
+}
 
 /** loader 给出的、页面首屏就有的东西；之后不再变。 */
 type LoaderData = {
@@ -345,17 +351,18 @@ function EngineeringLadderTable({ id, track, rows, me, myName }: {
  * - final 榜 `absent`：不重测，赛中成绩即最终成绩；
  * - final 榜 `pending`：还没出来。
  *
- * final 榜块（h4 `Final Ladder`）三态都有内容、**都不画空表**：
- * `done` 用同一个 `LadderTable`（契约要求两张榜同形），`pending` 一句话。
- * `absent` **整块不渲染**：实时榜就是最终榜，上面那句已经说过了。
+ * final 榜块只在 `done` 时出现，用自己的面板按钮切换（`PAGE_TITLES`）。
+ * `pending` / `absent` 只在顶部说明里说一句：没有榜可看，不该多一个空面板。
  */
-function LadderPanel({ id, track, live, myName, phase }: {
+function LadderPanel({ id, track, live, myName, phase, page }: {
     id: string;
     track: string;
     live: EngineeringLive;
     myName: string | undefined;
     /** 题目的阶段（`ProblemStatus`）。只有 `ending` / `ended` 才提系统测试。 */
     phase: string;
+    /** 0 = 实时榜，1 = final 榜。 */
+    page: number;
 }) {
     const { ladder, final, systemTest } = live;
     const over = phase === 'ending' || phase === 'ended';
@@ -373,30 +380,15 @@ function LadderPanel({ id, track, live, myName, phase }: {
     return (
         <div className="container">
             {note && <p>{note}</p>}
-            {ladder && (
-                <>
-                    {/* 两张榜同屏时（final 已出），第一张没有标题就分不清
-                        哪张是哪张。final 那一块的 h4 是约定要求的，这里对称
-                        地给实时榜一个——不多不少，两个 h4。 */}
-                    <h4>Live Ladder</h4>
-                    <EngineeringLadderTable
-                        id={id} track={track} rows={ladder.items} me={ladder.me} myName={myName}
-                    />
-                </>
+            {page === 0 && ladder && (
+                <EngineeringLadderTable
+                    id={id} track={track} rows={ladder.items} me={ladder.me} myName={myName}
+                />
             )}
-            {/* `final === null` 是「这个请求没成功」（还没取到 / 网络错），
-                不是任何一种榜的状态——不给标题，免得像页面坏了。
-                赛前/赛中同样不画：这时候 final 榜没有任何意义，画出来只是一句
-                「还没出来」，而它本来就不会出来。 */}
-            {over && final && final.status !== 'absent' && (
-                <>
-                    <h4>Final Ladder</h4>
-                    {final.status === 'done'
-                        ? <EngineeringLadderTable
-                            id={id} track={track} rows={final.items} me={final.me} myName={myName}
-                        />
-                        : <p>系统测试结果还没出来。</p>}
-                </>
+            {page === 1 && final?.status === 'done' && (
+                <EngineeringLadderTable
+                    id={id} track={track} rows={final.items} me={final.me} myName={myName}
+                />
             )}
         </div>
     );
@@ -464,6 +456,7 @@ export default function EngineeringProblem() {
     const currentTrack = base.problem.tracks.find(t => t.id === track);
     const languages = base.problem.languages ?? ['python'];
     const myName = base.user?.username;
+    const titles = pageTitles(live.final?.status === 'done');
 
     return (
         <>
@@ -471,11 +464,11 @@ export default function EngineeringProblem() {
                 <h2>{`${base.problem.title} · ${currentTrack?.name ?? track}`}</h2>
                 <div>
                     <section className="cluster">
-                        {/* 赛道是个静止的 `.tag`，不是 versus 那个换赛道的按钮：
-                            工程题只有一条正式赛道（X20），点它什么也不会发生。
-                            显示 `name` 不给 `id`：`name` 才是给人看的
-                            （「正式赛道」），`id` 是拼 URL 用的（`main`）。 */}
-                        <div className="tag">{currentTrack?.name ?? track}</div>
+                        {/* 和 versus 同一种 `<button className="tag">`：`.tag` 只给
+                            灰底，`button.tag` 还吃 Pico 的按钮填充，两者高度和颜色
+                            都不一样。工程题只有一条赛道（X20），所以不带切换动作，
+                            只是外观对齐。 */}
+                        <button className="tag">{currentTrack?.name ?? track}</button>
                         <div className="tag">{base.problem.status}</div>
                         {/* `ending` = 截止已过、系统测试还在跑。按 ongoing 的重量
                             渲染（`docs/api.md`「给前端的三处必改」②），加一句话说明
@@ -483,7 +476,7 @@ export default function EngineeringProblem() {
                         {base.problem.status === 'ending' && <div className="tag">系统测试运行中</div>}
                     </section>
                     <section className="cluster">
-                        {pages.map((name, i) => (
+                        {titles.map((name, i) => (
                             <button
                                 key={name}
                                 className={`tag${i === status ? ' button-chosen' : ''}`}
@@ -525,7 +518,7 @@ export default function EngineeringProblem() {
             ) : (
                 <LadderPanel
                     id={id} track={track} live={live} myName={myName}
-                    phase={base.problem.status}
+                    phase={base.problem.status} page={status - 1}
                 />
             )}
         </>

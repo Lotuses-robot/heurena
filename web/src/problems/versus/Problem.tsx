@@ -476,9 +476,18 @@ function GamesTable({ id, games, track }: { id: string, games: Game[] | null, tr
     );
 }
 
-const pages = ['Description', 'Ladder', 'Games'];
-function PageSwitchButton({ type, status, setStatus }: { type: number, status: number, setStatus: (type: number) => void }) {
-    return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ pages[type] }</button>
+/**
+ * 面板按钮。`Final` 是**条件项**：versus 没有单独的 final 端点，赛道
+ * `ended` 之后 `/ladder` 返回的就是冻结快照（`versus/api.py` 的 `ladder`），
+ * 所以只有拿到 `status === 'ended'` 的榜时才多出这一栏。
+ */
+function pages(hasFinal: boolean): string[] {
+    return hasFinal
+        ? ['Description', 'Ladder', 'Games', 'Final']
+        : ['Description', 'Ladder', 'Games'];
+}
+function PageSwitchButton({ label, type, status, setStatus }: { label: string, type: number, status: number, setStatus: (type: number) => void }) {
+    return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ label }</button>
 }
 async function upgradeLive(id: string, base: { user: Account }, status: number, trackId: string): Promise<Live> {
     const out: Live = {};
@@ -495,6 +504,13 @@ async function upgradeLive(id: string, base: { user: Account }, status: number, 
     }
     if (status === 1) {
         out.ladder = await api.problems_id_tracks_id_ladder(id, trackId).then(e => e.json());
+    }
+    // Final 栏看的是同一份快照，只是换了一种取法：赛道结束后 `/ladder`
+    // 已经是冻结的，而 `/ladder/live` 永远实时。两样都取，两个面板各渲染
+    // 自己那份，不靠共享状态。
+    if (status === 1 || status === 3) {
+        out.ladder = await api.problems_id_tracks_id_ladder(id, trackId).then(e => e.json());
+        out.ladderLive = await api.problems_id_tracks_id_ladder_live(id, trackId).then(e => e.json());
     }
     return out;
 }
@@ -516,6 +532,22 @@ export default function VersusProblem() {
     const [base] = useState({ user: initData.user, files: initData.files, problem: initData.problem });
     const [live, setLive] = useState<Live>({});
 
+    /**
+     * 有没有 Final 榜可看。
+     *
+     * versus 没有单独的 final 端点：赛道 `ended` 之后 `/ladder` 就是冻结
+     * 快照（`versus/api.py` 的 `ladder` 按 `track_status` 选数据源）。所以
+     * 「有 final 榜」= 这份响应说 `ended`。它由服务端决定，不按时间猜。
+     */
+    const hasFinal = live.ladder?.status === 'ended';
+
+    /**
+     * Final 栏是凭空多出来的：`status` 可能是 3，而 `hasFinal` 变回 false 时
+     * 列表只剩三项。**派生出实际可用的下标，不写 effect 去「修正」状态**——
+     * 修正状态意味着一次多出来的渲染，而且会和用户点击打架。
+     */
+    const shown = Math.min(status, pages(hasFinal).length - 1);
+
     const refLive = useRef<Live>({});
     // console.log(data);
 
@@ -525,7 +557,9 @@ export default function VersusProblem() {
 
         const poll = async () => {
             try {
-                const obj = await upgradeLive(params.id ?? '', base, status, tracks[track].id);
+                // `shown` 不是 `status`：状态可能越界（Final 栏消失时），
+                // 取数也该跟着实际显示的那一栏走。
+                const obj = await upgradeLive(params.id ?? '', base, shown, tracks[track].id);
                 if (!cancelled) {
                     setLive(prev => {
                         if (JSON.stringify(obj) === JSON.stringify(prev)) {
@@ -590,8 +624,8 @@ export default function VersusProblem() {
                         <div className="tag">{ base.problem.endsAt }</div>
                     </section>
                     <section className="cluster">
-                        {pages.map((_, i) => (
-                            <PageSwitchButton key={pages[i]} type={i} status={status} setStatus={setStatus} />
+                        {pages(hasFinal).map((name, i) => (
+                            <PageSwitchButton key={name} label={name} type={i} status={shown} setStatus={setStatus} />
                         ))}
                     </section>
                 </div>
@@ -623,14 +657,28 @@ export default function VersusProblem() {
                         </div>
                     </div>
                 ), (
+                    // Ladder 栏永远显示实时重算的那份。有 Final 之后两栏并排，
+                    // 拿 `/ladder`（冻结快照）当「实时」会得到两张一模一样的表。
                     <div className="container">
-                        <VersusLadderTable id={ params.id } ladder={ live?.ladder ?? null } user={ base.user } refLive={refLive} track={currentTrack.id} />
+                        <VersusLadderTable
+                            id={ params.id }
+                            ladder={ (hasFinal ? live.ladderLive : live.ladder) ?? null }
+                            user={ base.user } refLive={refLive} track={currentTrack.id}
+                        />
                     </div>
                 ), (
                     <div className="container">
                         <GamesTable id={ params.id } games={ live.games?.items ?? null } track={currentTrack.id} />
                     </div>
-                )][status]
+                ), (
+                    // versus 的 Final 就是赛道冻结时快照下来的那张榜。
+                    <div className="container">
+                        <VersusLadderTable
+                            id={ params.id } ladder={ live.ladder ?? null }
+                            user={ base.user } refLive={refLive} track={currentTrack.id}
+                        />
+                    </div>
+                )][shown]
             }
         </>
     )
