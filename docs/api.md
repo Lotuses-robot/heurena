@@ -14,9 +14,58 @@ verified against a live server. Where it disagrees with
 - [3. Submissions](#3-submissions)
 - [4. Matches](#4-matches)
 - [5. Ladder and history](#5-ladder-and-history)
-- [6. Sandbox](#6-sandbox)
-- [7. Static files](#7-static-files)
-- [8. Constants](#8-constants)
+- [6. Engineering problems](#6-engineering-problems)
+- [7. Sandbox](#7-sandbox)
+- [8. Static files](#8-static-files)
+- [9. Constants](#9-constants)
+
+> **2026-11-29 更新。** 加了第二题型「工程题」（`kind = "engineering"`）：
+> 提交即评测，没有对手、没有 rating，分数是每例的整数和。
+> 它的端点在 §6，和对战题共用的三个端点在 §3 写明了两条分支。
+>
+> **验证方式**：`server/.scratch/verify_api_doc.py --port <隔离实例>`
+> 逐条打真实服务器，比对本文写的状态码和字段。当前差异 **0**。
+> 改动这个文件之后请重跑一次。
+
+## 给前端的三处必改
+
+**① `ProblemSummary` 少一个字段。**
+
+```ts
+// web/src/api/types.ts —— 现在
+export type ProblemSummary = { id; title; status; startsAt; endsAt };
+
+// 应该是
+export type ProblemSummary = {
+  id: string; kind: 'versus' | 'engineering';
+  title: string; status: ProblemStatus;
+  startsAt: string; endsAt: string;
+};
+```
+
+`GET /api/problem` 的响应里**一直有 `kind`**，只是前端类型没声明。
+不按 `kind` 分支渲染，工程题页面会拿到对战题的提交表单。
+
+**② `ProblemStatus` 三值变四值。**
+
+```ts
+export type ProblemStatus = 'upcoming' | 'ongoing' | 'ending' | 'ended';
+```
+
+`ending` = 截止时间到了、系统测试还在跑（工程题可能持续几小时）。
+**先按 `ongoing` 的样式渲染它**，之后再补专用界面。
+
+**③ 提交端点不返回源码。**
+
+`GET …/mysubmission` 返回 `codeHash` 和元数据，**没有 `code`**。
+编辑器要保留自己的一份副本。
+
+## 其它容易踩的
+
+- **`PUT …/mysubmission` 的状态码按题型不同**：versus `200`，engineering `201`。
+- **三个端点两种语义**（`mysubmission` GET/PUT、`ladder` GET），服务端按 `kind` 分流，前端不要假设一种形状。
+- **`…/ladder/final` 和 `…/ladder` 是两张榜**，同一组件渲染，但数字来自不同评测批次。
+- **工程题的 `cases` 只在本人查看时出现**，且评测中是不完整、无序的。
 
 ---
 
@@ -205,25 +254,45 @@ answers `401`.
 | `GET /api/problem/{id}/resources` | 登录 | 资源文件列表 |
 | `GET /api/problem/{id}/resources/{name}` | 登录 | 资源文件原字节 |
 | `GET /api/problem/{id}/view.js` | 登录 | 题包自己的渲染器（L57） |
-| **赛道** |||
+| **提交（两种题型共用路径，按 `kind` 分流）** |||
+| `GET/PUT …/tracks/{track}/mysubmission` | 登录 | 我的提交。**GET 不给源码**，只给 `codeHash` + 元数据 |
 | `GET …/tracks/{track}/ladder` | — | 榜单：结束后是快照，否则实时 |
+| **对战题** |||
 | `GET …/tracks/{track}/ladder/live` | — | 永远实时榜（L47） |
 | `GET …/tracks/{track}/games` | 登录 | 对局流，最多 100/页（L52/L54） |
 | `GET …/tracks/{track}/history?by=<name>` | 登录 | **某人**的完整时间线，不分页（L64） |
 | `GET …/stats` | — | 整题/整赛道/某人的计数（L60） |
 | `GET …/submission/{submissionId}` | — | **一份提交**：身份 + 完整战绩（L64）；裸 `/submission` 不存在 |
-| **提交与匹配** |||
-| `GET/PUT …/tracks/{track}/submission` | 登录 | 我的出战代码（GET 只给元数据 + `codeHash`，不给源码）|
 | `GET/POST/DELETE …/tracks/{track}/match` | 登录 | 我的匹配 |
-| **对局** |||
 | `GET /api/problem/{id}/record/{recordId}` | 登录 | 一局详情（平台字段 + 题包 `data`） |
+| **工程题** |||
+| `GET …/tracks/{track}/submissions` | 登录 | 我的提交历史（全部，新的在前） |
+| `GET …/tracks/{track}/submission/{sid}` | 登录 | 单份详情；**逐例明细只有本人可见** |
+| `GET …/tracks/{track}/ladder/final` | — | **final 榜**（系统测试后冻结） |
+| `GET …/tracks/{track}/systemtest` | — | 系统测试进度 |
 | **判题机** |||
 | `GET /api/sandbox/work` | token | 长轮询取任务 |
 | `POST /api/sandbox/result` | token | 交结果 |
+| `GET /api/sandbox/status` | token | 哪些判题机在线 |
 
-**榜单行**：`rank` / `username` / `rating` / 全部历史的 `wins`·`losses`·`draws` / `current`（当前提交的 `submissionId`·`codeHash`·战绩）/ `forfeits`·`matchesPlayed`·`lastGameAt`·`lastSubmitAt`。**没有 `winRate` / `drawRate`**：后端只给计数，比例是前端按自己的分母算的（L64）。
+**榜单行（对战题）**：`rank` / `username` / `rating` / 全部历史的 `wins`·`losses`·`draws` / `current`（当前提交的 `submissionId`·`codeHash`·战绩）/ `forfeits`·`matchesPlayed`·`lastGameAt`·`lastSubmitAt` / `gamesPlayed`。**没有 `winRate` / `drawRate`**：后端只给计数，比例是前端按自己的分母算的（L64）。
+
+**榜单行（工程题）**：`rank` / `username` / `score` / `submissionId` / `submittedAt` / `language` / `codeHash` / `casesFailed`。没有 rating——分数本身就是全序。
 
 **凡返回 submission 的地方都带 `codeHash`**（完整 sha256）：榜单 `current`、时间线的提交事件和对局事件、对局流（`codeHashA`/`codeHashB`）、单局详情。
+
+### 题型怎么分流
+
+同一个 URL 有两种语义，服务端按 `problems.kind` 决定：
+
+| 路径 | `versus` | `engineering` |
+|---|---|---|
+| `GET …/mysubmission` | 我的出战代码 | 我最后一份提交 |
+| `PUT …/mysubmission` | 替换，`200` | 追加，**`201`** |
+| `GET …/ladder` | 实时/快照 | 实时榜 |
+
+**前端拿 `GET /api/problem` 或 `GET /api/problem/{id}` 的 `kind` 决定渲染哪套界面。**
+`PUT` 的状态码不同（200 vs 201），别写死。
 
 ### GET `/api/problem`
 
@@ -250,28 +319,37 @@ answers `401`.
 }
 ```
 
-`status` is one of:
+`status` is one of **four** values:
 
 | Value | Meaning |
 |---|---|
 | `upcoming` | `startsAt` is in the future |
-| `ongoing` | Started, and not every track has frozen yet |
-| `ended` | Every track has a frozen ladder |
+| `ongoing` | Started, and not every track has ended |
+| `ending` | `endsAt` has passed, and the track is winding down (an engineering problem's system test is running) |
+| `ended` | Every track has ended |
 
-**`ended` wins over `upcoming`**: a problem whose `endsAt` precedes its
-`startsAt` (a configuration error) reads as `ended` forever once its snapshots
-land. It is decided by the existence of the tracks' rating snapshots, not by
-comparing `endsAt` to now — so in the seconds between the end time passing and
-the snapshots being taken, the problem still reads `ongoing`. That matches
-which ladders are shown.
+**`ending` is new** (2026-11-29, with the engineering problem type). For a
+versus problem it is a sub-second transient — the freeze is synchronous — so a
+client will almost never see it. For an engineering problem it can last hours:
+every submission's last non-CE run is re-evaluated after `endsAt`, and the
+final board is not published until that finishes.
+
+**A client that does not handle `ending` yet should render it like `ongoing`.**
+That is what it means: the contest is over but its results are not final.
+
+**`ended` is decided by the problem type, not by comparing `endsAt` to now.**
+For versus it means every track's ladder has a frozen snapshot; for
+engineering it means the system test has finished and the final board is
+written. A problem therefore reads `ongoing` (or `ending`) for a moment after
+`endsAt` passes, and that matches which ladders are shown.
 
 **`tracks` carries no status.** A track is a declaration — id, name, optional
 rule text. Whether one track is still live is answered by that track's ladder
-(`GET …/tracks/{track}/ladder`, whose `status` is three-valued for the track).
-The problem's own `status` is the summary: every track frozen → `ended`,
-otherwise `ongoing` or `upcoming` by `startsAt`. A mixed problem (AI track
-frozen, human track still running) reads `ongoing`, because it is still open —
-just not everywhere.
+(`GET …/tracks/{track}/ladder`, whose `status` has the same four values).
+The problem's own `status` is the summary: every track ended → `ended`,
+any track `ending` → `ending`, otherwise `ongoing` or `upcoming` by `startsAt`.
+A mixed problem (AI track ended, human track still running) reads `ongoing`,
+because it is still open — just not everywhere.
 
 Sorted by `id`.
 
@@ -415,28 +493,85 @@ traversal attempt is an ordinary `404`.
 
 ## 3. Submissions
 
-One active submission per person **per problem per track**. Submitting again
-replaces it on that track: the old row is kept as history and marked inactive.
-The AI track and the human track hold separate entries, and replacing one
-leaves the other untouched (L48).
+**This section covers the two endpoints both problem types share.** They are the
+same URL; the server branches on `problems.kind`.
 
-### GET `/api/problem/{id}/tracks/{track}/submission`
+| | `versus` | `engineering` |
+|---|---|---|
+| `GET …/mysubmission` | my fighting code | my last submission |
+| `PUT …/mysubmission` | replaces the previous one, **`200`** | appends, **`201`** |
+| source returned? | **never** (L64) | **never** |
+| several at once? | one active per track | many; all kept, only the last is ranked |
 
-**login** · My code for this track, for editing.
+For versus: one active submission per person **per problem per track**.
+Submitting again replaces it on that track — the old row stays as history and
+is marked inactive. The AI and human tracks hold separate entries, and
+replacing one leaves the other untouched (L48).
 
-**200**
+For engineering: every submission is kept and evaluated. The live ladder shows
+each player's **last non-CE** submission (X16), not their best.
+
+### GET `/api/problem/{id}/tracks/{track}/mysubmission`
+
+**login** · My current submission on this track.
+
+**200 (versus)**
 
 ```json
 {
-  "id": 1,
-  "code": "#!/usr/bin/env python3\n…",
-  "submittedAt": "2026-11-19T12:08:06Z",
-  "sizeBytes": 2046,
-  "frozen": false
+  "id": 209,
+  "codeHash": "cc42155088fca5730758db72b2a5bca33112a941dfaa2d43098ec422ce4ea213",
+  "submittedAt": "2026-11-29T02:15:59Z",
+  "sizeBytes": 9,
+  "language": "python",
+  "frozen": false,
+  "modelBytes": 0,
+  "modelHash": null,
+  "quotaUsedBytes": 0,
+  "quotaTotalBytes": 536870912
 }
 ```
 
-This is the **only** endpoint that returns `code`.
+**200 (engineering)**
+
+```json
+{
+  "id": 42,
+  "codeHash": "9f2c…",
+  "submittedAt": "2026-11-28T12:00:00Z",
+  "sizeBytes": 2048,
+  "language": "cpp",
+  "status": "done",
+  "score": 1234567,
+  "casesTotal": 150,
+  "casesDone": 150,
+  "casesFailed": 3,
+  "systemTest": null,
+  "systemTestScore": null,
+  "isCurrent": true
+}
+```
+
+**Neither returns `code`.** The server does not hand source back; a client that
+wants to edit keeps its own copy. `codeHash` is what makes the id useful: two
+submissions with the same hash are the same program.
+
+| Field | versus | engineering |
+|---|---|---|
+| `id` | ✅ | ✅ |
+| `codeHash` | ✅ | ✅ |
+| `submittedAt` / `sizeBytes` / `language` | ✅ | ✅ |
+| `frozen` | ✅ violated players are out of the pool until they resubmit | — |
+| `modelBytes` / `modelHash` / `quotaUsedBytes` / `quotaTotalBytes` | ✅ `model.bin` support | — |
+| `status` | — | `evaluating` / `done` / `compile_failed` |
+| `score` | — | sum of finished cases; **partial while `evaluating`, and a partial sum is never on the ladder** |
+| `casesTotal` / `casesDone` / `casesFailed` | — | progress |
+| `systemTest` | — | `null` (not the last one) / `pending` / `running` / `done` |
+| `systemTestScore` | — | non-null once `systemTest == "done"` |
+| `isCurrent` | — | whether this is the submission the ladder ranks |
+
+**Engineering's `score` is a partial sum while `evaluating`.** It is shown here
+and nowhere else — the ladder excludes unfinished runs (contract §二).
 
 **Errors**
 
@@ -447,26 +582,39 @@ This is the **only** endpoint that returns `code`.
 | 404 | `track_not_found` | The problem does not declare this track |
 | 404 | `no_submission` | I have never submitted on this track |
 
-### PUT `/api/problem/{id}/tracks/{track}/submission`
+### PUT `/api/problem/{id}/tracks/{track}/mysubmission`
 
-**login** · Submit or replace my code on this track.
+**login** · Submit code on this track.
 
-**Body**
+**Body — JSON**
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `code` | string | yes | Non-empty, at most 256 KiB (262144 bytes) after UTF-8 encoding |
+| `language` | string | yes | One of `python` / `cpp` / `c` |
+| `model` | — | engineering only | **Refused.** Engineering has no binary channel (X10) |
 
-**200**
+**Body — `multipart/form-data`** (versus only)
+
+`code` / `language` / `model` (a file, optional). The only way to send a 64 MiB
+model without base64.
+
+**200 (versus)**
 
 ```json
 {
-  "id": 2,
-  "submittedAt": "2026-11-19T12:10:00Z",
+  "id": 210,
+  "codeHash": "…",
+  "submittedAt": "2026-11-29T02:20:00Z",
   "sizeBytes": 2048,
+  "language": "python",
   "track": "ai",
   "frozen": false,
-  "replacedId": 1
+  "replacedId": 209,
+  "modelBytes": 0,
+  "modelHash": null,
+  "quotaUsedBytes": 0,
+  "quotaTotalBytes": 536870912
 }
 ```
 
@@ -477,6 +625,25 @@ A new submission is active immediately and **unfreezes that track**: a player
 frozen by a violation is back in that track's pool as soon as they submit
 again. Submitting on the AI track does not clear a freeze on the human track.
 
+**201 (engineering)**
+
+Returns the same object as `GET …/mysubmission` (above), with
+`status: "evaluating"`.
+
+> **The status code differs by kind.** A client written for versus that hard-codes
+> `200` will treat a successful engineering submit as an error. Check `kind`
+> first, or accept both.
+
+Engineering-specific rules:
+
+- **`endsAt` 之后仍然可以提交。** Not refused. The submission updates the live
+  ladder but is not eligible for the final board (X19). `systemTest` is
+  `null` and `isCurrent` is still `true`.
+- **One at a time.** A submit while my previous one is still `evaluating` is
+  `409 evaluation_in_progress` (X21).
+- **Identical code is refused** with `409 code_unchanged` — compared against my
+  last submission, including a compile-failed one.
+
 **Errors**
 
 | Status | `code` | When |
@@ -484,18 +651,37 @@ again. Submitting on the AI track does not clear a freeze on the human track.
 | 400 | `bad_request` | `code` is not a string |
 | 400 | `code_empty` | `code` is `""` |
 | 400 | `code_too_large` | Over 256 KiB |
+| 400 | `unknown_language` | `language` is not one of the supported three |
+| 400 | `model_not_supported` | An engineering submission carried a `model` |
 | 401 | `unauthenticated` | No session |
 | 404 | `problem_not_found` | No such problem |
 | 404 | `track_not_found` | The problem does not declare this track |
 | 409 | `problem_not_started` | The problem is `upcoming` |
-| 409 | `match_queued` | I have a queued match **on this track** — cancel it first |
-| 409 | `match_in_progress` | I have a running match **on this track** — it must finish first |
+| 409 | `match_queued` | versus: I have a queued match **on this track** — cancel it first |
+| 409 | `match_in_progress` | versus: I have a running match **on this track** — it must finish first |
+| 409 | `evaluation_in_progress` | engineering: my previous submission is still being scored |
+| 409 | `code_unchanged` | engineering: same `codeHash` as my last submission |
 | 415 | `unsupported_media_type` | Missing the JSON content type |
 
-Changing code mid-match is refused because the code a game ran is decided when
-that game is created; a later edit would make two games of the same match use
-different programs. The check is per track: a running AI-track match does not
-stop me from editing my human-track code.
+Changing code mid-match is refused (versus) because the code a game ran is
+decided when that game is created; a later edit would make two games of the
+same match use different programs. The check is per track: a running AI-track
+match does not stop me from editing my human-track code.
+
+`409 evaluation_in_progress` carries the running submission's id and progress
+in `extra`, so a client can show a progress bar without a second request:
+
+```json
+{
+  "error": {
+    "code": "evaluation_in_progress",
+    "message": "上一份提交还在评测",
+    "submissionId": 42,
+    "casesDone": 12,
+    "casesTotal": 150
+  }
+}
+```
 
 ---
 
@@ -850,7 +1036,69 @@ neutral rows.
 
 **Cost.** Both histograms are indexed generated columns (`versus_records_verdict`, `versus_records_reason`); the query is flat in the number of games.
 
+### GET `…/tracks/{track}/history?by=<name>`
+
+**login** · One player's whole timeline on this track: every submission and
+every game, merged into one list, newest first. **Not paginated** — the point
+is to see the shape of a run, and paging it would hide the part that matters.
+
+`by` is the **username**, not an id, and it is **required**: there is no
+"everyone" view of a timeline (the games feed at `…/games` is that). Omitting
+it is a `422` from the framework's parameter validation, not the application's
+error envelope.
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "type": "submit",
+      "at": "2026-11-29T02:15:59Z",
+      "submissionId": 209,
+      "codeHash": "cc4215…",
+      "sizeBytes": 9,
+      "language": "python"
+    },
+    {
+      "type": "game",
+      "at": "2026-11-29T02:10:00Z",
+      "recordId": 4770,
+      "result": "a_win",
+      "opponent": "bob",
+      "ratingBefore": 1500,
+      "ratingAfter": 1516
+    }
+  ],
+  "total": 2
+}
+```
+
+| Field | On | Meaning |
+|---|---|---|
+| `type` | both | `submit` or `game` |
+| `at` | both | When it happened — the sort key |
+| `submissionId` / `codeHash` / `sizeBytes` / `language` | `submit` | Which program, and what it was |
+| `recordId` / `result` / `opponent` / `ratingBefore` / `ratingAfter` | `game` | The game, from **this player's** point of view: `result` is `win` / `loss` / `draw` here, unlike the neutral feed |
+
+**`result` is relative in a timeline and neutral in the feed.** The feed
+(`…/games`) says `a_win` because it has no owner to decode against; a timeline
+belongs to one player, so it says `win`. Two spellings for two readers is the
+point (L54/L59).
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthenticated` | No session |
+| 404 | `problem_not_found` | No such problem |
+| 404 | `track_not_found` | The problem does not declare this track |
+| 422 | — | `by` is missing (framework validation, a bare `{"detail": …}` body) |
+| 404 | `user_not_found` | No such username — **only reachable when logged in**: the session is checked before the name |
+
 ### GET `/api/problem/{id}/submission/{submissionId}`
+
+
 
 **public** · One program: its identity, and everything it did.
 
@@ -1013,6 +1261,245 @@ outcome.
 `data` key. The identity block is still there; there is simply nothing to
 render.
 
+## 6. Engineering problems
+
+A problem with `kind: "engineering"`: no opponent, no rating. You submit code,
+it is run against a fixed list of instances, and your score is the sum of the
+per-instance scores. The ladder ranks by that sum.
+
+**One instance is one evaluation.** A submission with 150 seeds becomes 150
+`records`; the server keeps at most 4 in flight at a time (X26), so a client
+sees `casesDone` climb steadily rather than jumping from 0 to 150.
+
+**The first instance is a compile probe.** The server creates only seed 0
+first. If it comes back as a compile failure, the rest are never created and
+the submission is `compile_failed` (X25). That is why `casesDone` can be `1`
+on a compile failure.
+
+### GET `…/tracks/{track}/submissions` — my submission history
+
+**login** · Every submission I have made on this track, newest first. **Not
+paginated**: a player's own history is tens to hundreds of rows.
+
+**200**
+
+```json
+{
+  "items": [
+    {
+      "id": 43,
+      "codeHash": "aa11…",
+      "submittedAt": "2026-11-28T12:30:00Z",
+      "language": "cpp",
+      "status": "evaluating",
+      "score": 400000,
+      "casesDone": 12,
+      "casesTotal": 150,
+      "casesFailed": 0,
+      "systemTest": null,
+      "systemTestScore": null,
+      "isCurrent": true
+    },
+    {
+      "id": 42,
+      "codeHash": "9f2c…",
+      "submittedAt": "2026-11-28T12:00:00Z",
+      "language": "cpp",
+      "status": "done",
+      "score": 1234567,
+      "casesDone": 150,
+      "casesTotal": 150,
+      "casesFailed": 3,
+      "systemTest": "pending",
+      "systemTestScore": null,
+      "isCurrent": false
+    }
+  ]
+}
+```
+
+**Exactly one item has `isCurrent: true`** — the last non-CE submission, which
+is the one the ladder ranks (X16). `systemTest` is non-null only on that one.
+
+Same fields as `GET …/mysubmission`; see §3 for the table.
+
+**Errors** — `401`, `404 problem_not_found`, `404 track_not_found`.
+
+### GET `…/tracks/{track}/submission/{sid}` — one submission in detail
+
+**login** · One submission. **Per-case results are visible only to its author**
+(X24).
+
+**200** — same object as above, plus:
+
+```json
+{
+  "username": "alice",
+  "compileError": null
+}
+```
+
+**And, only when the caller is the author**, a `cases` block:
+
+```json
+{
+  "cases": [
+    {"index": 0,  "verdict": "ok",     "score": 12345},
+    {"index": 1,  "verdict": "failed", "score": 0},
+    {"index": 47, "verdict": "ok",     "score": 8000}
+  ]
+}
+```
+
+| `verdict` | Meaning |
+|---|---|
+| `ok` | Ran; `score` is what the judge returned |
+| `failed` | Ran but produced nothing usable (crash, timeout, bad output); `score` is always 0 |
+
+**`cases` is not sorted and not complete while `evaluating`.** It is "the
+results that have come back"; `index` is the only ordering to trust.
+
+**Why only the author.** A per-case verdict is gradient information — "case 47
+scored 0" tells you which class of input is broken. AHC publishes only the
+total. The author needs it to tell a platform bug from their own.
+
+**`compileError`** is non-null only when `status == "compile_failed"`, and is
+the compiler's raw output truncated to 4 KiB. It is **author-only** for the
+same reason: a compiler rejects by quoting the player's own source.
+
+**Errors** — `401`, `404 problem_not_found`, `404 track_not_found`,
+`404 submission_not_found`.
+
+### GET `…/tracks/{track}/ladder` — the live ladder
+
+**public** · Same path as versus's ladder; the server branches on `kind`.
+
+```json
+{
+  "status": "ongoing",
+  "items": [
+    {
+      "rank": 1,
+      "username": "alice",
+      "score": 1234567,
+      "submissionId": 42,
+      "submittedAt": "2026-11-28T12:00:00Z",
+      "language": "cpp",
+      "codeHash": "9f2c…",
+      "casesFailed": 3
+    }
+  ],
+  "me": {"rank": 1, "score": 1234567}
+}
+```
+
+- **One row per player**: their last **finished** (`status: "done"`)
+  submission. A run still `evaluating` is not ranked — a partial sum is not a
+  score (X49).
+- **A player whose every submission is CE is absent**, not zero: they never
+  submitted anything that ran.
+- **Zero is a real score.** A submission that ran and answered every case
+  wrongly is on the board with `score: 0` (X15).
+- **Ties share a rank** and the next rank skips: `1, 1, 3`.
+- `status` has the same four values as a problem's phase (§2).
+- `me` is `null` when anonymous or when I am not on the board.
+
+**This is the contest ladder, not the final one.** See `…/ladder/final`.
+
+**Errors** — `404 problem_not_found`, `404 track_not_found`.
+
+### GET `…/tracks/{track}/ladder/final` — the final ladder
+
+**public** · A separate endpoint because it is **a separate evaluation**: after
+`endsAt`, every eligible submission is re-run against the pack's
+`systemTest.seeds` batch, and the final board is built from *those* scores.
+Different instances, different total, so it is not a re-skin of the live one.
+
+```json
+{"status": "absent", "items": []}
+```
+
+```json
+{"status": "pending", "items": []}
+```
+
+```json
+{
+  "status": "done",
+  "items": [
+    {
+      "rank": 1,
+      "username": "alice",
+      "score": 9876543,
+      "submissionId": 42,
+      "submittedAt": "2026-11-28T12:00:00Z",
+      "language": "cpp",
+      "codeHash": "9f2c…",
+      "casesFailed": 0
+    }
+  ],
+  "me": {"rank": 1, "score": 9876543}
+}
+```
+
+| `status` | Meaning | Has `items`? |
+|---|---|---|
+| `absent` | the pack declares no `systemTest` block, so there is no re-run | empty |
+| `pending` | not finished yet (before `endsAt`, or the system test is running) | empty |
+| `done` | finished; the board is final | yes |
+
+**`absent` means the live ladder is the final one.** A client should render
+the live ladder and say so ("赛中成绩即最终成绩"), rather than showing an
+empty page.
+
+**When `done`, the row shape is identical to the live ladder** — the same
+component renders both. Only the numbers come from a different batch.
+
+**Who is on it.** Only submissions that were re-run: the last non-CE
+submission of each player, evaluated before the system test started. A
+submission accepted after `endsAt` is on the live ladder but not here (X19).
+
+**`rank` is frozen at publish time**, not recomputed per request.
+
+**Errors** — `404 problem_not_found`, `404 track_not_found`.
+
+### GET `…/tracks/{track}/systemtest` — progress
+
+**public** · How the system test is going. Exists so a client can tell
+"still running" from "finished, and nothing changed" without polling two
+endpoints.
+
+```json
+{
+  "status": "running",
+  "cases": 3000,
+  "submissions": {"total": 10, "done": 3, "running": 1},
+  "startedAt": "2026-11-28T18:00:00Z",
+  "deadlineAt": "2026-11-29T00:00:00Z",
+  "finishedAt": null
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `absent` | the pack declares no `systemTest` block |
+| `scheduled` | `endsAt` has passed; waiting for the last submissions to finish being scored |
+| `running` | re-running now |
+| `done` | finished; `…/ladder/final` is available |
+
+- `cases` is `systemTest.seeds.length` — the number of instances per
+  submission, so a client does not have to read the pack.
+- `deadlineAt` is `endsAt + systemTest.timeoutMs` (default 6 hours). **When it
+  passes the server stops waiting** and publishes what arrived (X46); cases
+  that never came back have no row at all, so their score is *missing*, not
+  zero.
+- `startedAt` / `finishedAt` / `deadlineAt` are `null` until they exist.
+
+**Errors** — `404 problem_not_found`, `404 track_not_found`.
+
+---
+
+
 ### GET `/api/problem/{id}/view.js`
 
 **login** · The pack's own renderer, as a JavaScript module.
@@ -1049,7 +1536,7 @@ renders nothing, which is the same trust the statements already have.
 
 ---
 
-## 6. Sandbox
+## 7. Sandbox
 
 These are for `heurena-sandbox`, never for a browser. Authentication is
 `Authorization: Bearer <device-token>`; the server stores only the token's
@@ -1090,7 +1577,7 @@ holding.
 | `key` | The identity of **this dispatch**. Goes back in `/result`. |
 | `files` | Every pack file, plus one per player, plus `heurena.json`. |
 | `entry` | Which file the sandbox runs. |
-| `killLimits.wallMs` | The whole evaluation. `2 ×` the pack's `estimatedDurationMs`. |
+| `killLimits.wallMs` | The whole evaluation. `2 × limits.wallMs + 5000` (`packs.evaluation_wall_ms`). |
 | `killLimits.memMb` | The whole evaluation: judge plus all players share one cgroup. |
 | `maxPlayers` | How many players may be alive at once. |
 
@@ -1196,7 +1683,7 @@ evaluated?" may not have a login yet.
 
 ---
 
-## 7. Static files
+## 8. Static files
 
 Only when the server is started with `--static-dir`:
 
@@ -1211,7 +1698,7 @@ Without `--static-dir`, an unknown path is FastAPI's default `404`
 
 ---
 
-## 8. Constants
+## 9. Constants
 
 From `config.py`, all overridable by editing the file and restarting. There is
 no command-line flag for most of them.
@@ -1233,6 +1720,6 @@ no command-line flag for most of them.
 
 | Value | Formula | Where |
 |---|---|---|
-| `killLimits.wallMs` | `2 × meta.json:estimatedDurationMs` | `/work` |
+| `killLimits.wallMs` | `packs.evaluation_wall_ms(limits)` = `2 × limits.wallMs + 5000` | `/work` |
 | `killLimits.memMb` | `meta.json:totalMemoryMb`, unmodified | `/work` |
 | `maxPlayers` | Written by the problem type when it creates the record | `/work` |

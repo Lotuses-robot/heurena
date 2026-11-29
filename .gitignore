@@ -27,3 +27,7 @@ frpc.log
 # `git status` once they hold anything else.
 server/backups/
 server/.scratch/
+
+# Frontend build backups: dated copies of dist/, made by the deploy script.
+# They are build artifacts, not source; the tracked web/src/ is the truth.
+/web/dist.bak-*/

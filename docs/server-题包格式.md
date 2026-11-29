@@ -41,7 +41,6 @@ problems/
   "judge": "judge.py",
   "startsAt": "2026-11-19T00:00:00Z",
   "endsAt": "2027-06-01T00:00:00Z",
-  "estimatedDurationMs": 40000,
   "totalMemoryMb": 1152,
   "languageMemMb": {"cpp": 512, "c": 512},
   "resources": ["demo.py", "renju.py"],
@@ -64,7 +63,6 @@ problems/
 | `judge` | string | ✅ | Judge 入口文件名。下发时作为 `entry` |
 | `startsAt` | string | ✅ | ISO-8601 UTC。开始时间。**格式不校验**——只做字符串比较，见 §十第 8 条 |
 | `endsAt` | string | ✅ | ISO-8601 UTC。结束时间。**写入数据库后不修改**（L15） |
-| `estimatedDurationMs` | integer | ✅ | 预估一次评测要多久（E11）。Server 据此算 `killLimits.wallMs = 2 × 这个值`（E9） |
 | `totalMemoryMb` | integer | ✅ | 整个评测的内存上限（E11a）。**原样传给判题机，不乘余量**。Judge 读不到它——`meta.json` 不下发（§5.1）。**开放编译语言时它必须 ≥ 2 × 每玩家 + 64**：编译语言每玩家 512，两个玩家同时编译共享一个 cgroup，所以两项题包都取 1152 |
 | `languageMemMb` | object | ❌ | 题包接受的每语言每玩家内存上限，如 `{"cpp": 512, "c": 512}`。**只给 `--check-pack` 看**，不下发、不改变运行。不写就用内置缺省值 `{"cpp": 512, "c": 512}`——所以没声明的题包照样会被查出预算不够。这个字段存在的原因：语言层的调整在另一个仓库（`heurena-sandbox/languages.py`），Server 不能 import 它（§5.2） |
 | `resources` | array of string | ❌ | **只影响 `GET /resources` 列出什么**。不决定 Judge 收到什么——目录里除 `meta.json` 外全下发（§5.1） |
@@ -111,7 +109,6 @@ problems/
 | `judge` 指向的文件存在 | `problem <id>: judge file not found` |
 | `resources` 里每个文件存在 | `problem <id>: resource file not found: <name>` |
 | `endsAt > startsAt` | `problem <id>: endsAt must be after startsAt` |
-| `estimatedDurationMs > 0` | `problem <id>: estimatedDurationMs must be positive` |
 | `totalMemoryMb > 0` | `problem <id>: totalMemoryMb must be positive` |
 | 文件名不含 `/`、`\`、NUL，不是 `.` / `..` | `problem <id>: illegal filename <name>` |
 | `view` 指向的文件存在（如果声明了） | `problem <id>: view file not found` |
@@ -246,7 +243,7 @@ problem chess: in database but not on disk; left untouched
   },
   "entry": "judge.py",
   "killLimits": {
-    "wallMs": 120000,             // 2 × estimatedDurationMs（E9）
+    "wallMs": 120000,             // 2 × limits.wallMs + 上报开销
     "memMb": 512                  // totalMemoryMb，原样（E11a）
   },
   "maxPlayers": 2                 // 来自 records.players，建局时由题型填入
@@ -269,7 +266,7 @@ problem chess: in database but not on disk; left untouched
 
 **`meta.json` 不下发。** 判题机不需要知道题目的元数据。
 
-**后果：Judge 在判题机里读不到自己的预算。** `estimatedDurationMs` 和 `totalMemoryMb` 只在 `meta.json` 里，而它不在 Judge 的目录里。所以「平台给了我多少时间/内存，我打算怎么花」这笔账，Judge 只能把数字写死在代码里——五子棋的 `LIMITS`（每方 10 秒 CPU、256 MB）就是这么来的，它和 `meta.json` 的 `totalMemoryMb: 1024` 是**两个手写的数字，没有任何机制保证它们对得上**。
+**后果：Judge 在判题机里读不到自己的预算。** `limits` 和 `totalMemoryMb` 只在 `meta.json` 里，而它不在 Judge 的目录里。所以「平台给了我多少时间/内存，我打算怎么花」这笔账，Judge 只能把数字写死在代码里——五子棋的 `LIMITS`（每方 10 秒 CPU、256 MB）就是这么来的，它和 `meta.json` 的 `totalMemoryMb: 1024` 是**两个手写的数字，没有任何机制保证它们对得上**。
 
 五子棋的 Judge 里有 `total_memory_mb()` / `evaluation_wall_ms()` 两个函数专门读 `meta.json`。**它们只在单测里能用**——测试把模块的 `__file__` 指向真实题包目录，所以读得到；真到判题机上跑，`open("meta.json")` 直接 `FileNotFoundError`。**不要在生产路径上调它们。**
 
@@ -409,7 +406,7 @@ L38 只说了 `result`。平台实际要求**四样**，`result` 只是其中一
 | 每条 `finish` 的 outcome 都有 `result` / `reason` / `aTags` / `bTags` | 所有返回点都走同一个 `outcome()` 构造函数，别手拼 dict |
 | `*_violation` 指的人是对的 | 拿一个会违规的玩家跑 `play()`，检查谁被点名（§5.4） |
 | `data` 里的字段名和 `view.js` 读的一致 | 两边对一遍字段清单（§5.7） |
-| 每方 `wallMs + 上报开销 < 2 × estimatedDurationMs` | `tests/test_renju_limits.py` 的两个断言，套到自己的包上 |
+| 每方 `wallMs + 上报开销 < 2 × limits.wallMs + 5000` | `tests/test_renju_limits.py` 的两个断言，套到自己的包上 |
 | 每方 `memMb × 2 + Judge 余量 < totalMemoryMb` | 同上 |
 | 每种编译语言的每玩家 `× 2 + 64 ≤ totalMemoryMb` | `--check-pack` 按 `languageMemMb`（缺省 `{"cpp": 512, "c": 512}`）各算一次 |
 | `statsTags` 覆盖 Judge 会打出的所有标签 | `_tags()` 的取值集合和 `meta.json` 对一遍 |
@@ -454,7 +451,6 @@ versus_records 表（双方提交 id、match_id）
   "judge": "judge.py",
   "startsAt": "2026-11-19T00:00:00Z",
   "endsAt": "2027-06-01T00:00:00Z",
-  "estimatedDurationMs": 40000,
   "totalMemoryMb": 1152,
   "languageMemMb": {"cpp": 512, "c": 512},
   "resources": ["demo.py", "demo.cpp", "renju.py"],
@@ -488,7 +484,6 @@ view.js               ← 前端渲染脚本，导出 render(data, options)
 | 每方 CPU | 10 秒 | 5 秒 |
 | 每方内存（Python） | 256 MB | 128 MB |
 | 每方内存（C / C++） | 512 MB | 512 MB |
-| `estimatedDurationMs` | 40000 | 20000 |
 | `totalMemoryMb` | **1152** | **1152** |
 | `resources` | `demo.py`、`demo.cpp`、`renju.py` | 同左 |
 
@@ -507,7 +502,6 @@ statement_path = "statement.md"
 judge_path   = "judge.py"
 starts_at    = "2026-11-19T00:00:00Z"
 ends_at      = "2027-06-01T00:00:00Z"
-estimated_duration_ms = 40000
 total_memory_mb = 1024
 fingerprint  = "<64 个十六进制字符>"
 loaded_at    = "2026-11-19T10:00:00Z"

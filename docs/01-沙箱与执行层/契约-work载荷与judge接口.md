@@ -197,6 +197,16 @@ except CompileFailed as e:
 `read_line` 的 `max_bytes` 仍在，超长行仍然是 `protocol:unreadable` 违规。
 所有 `Violation` 的 `kind` 取值不变。
 
+> **2026-11-29 新增第 7 个：`close_stdin`。** 上面六个都没有变，这是纯增量。
+>
+> 它告诉玩家「输入完了」——一个读到 EOF 才输出的批处理程序（AHC 的典型形状）
+> 原来永远等不到这个信号，只能撞墙钟。用法是
+> `write` → `close_stdin` → `read_line`，**顺序不能换**：关闭之后再 `write`
+> 会让玩家被判 `child_gone` 违规，而那是 judge 自己的错误。
+>
+> 加在执行层仓库（`heurena-execution`），`rpc_client.py` 和 `handlers.py`
+> 各一处，那边的 209 个测试全绿。
+
 ---
 
 ## 三、`meta.json` 的改动
@@ -223,6 +233,10 @@ except CompileFailed as e:
 | **删** `languageMemMb` | `playerMemMb` 已经是每人一个数，不再按语言覆盖 |
 | **加** `limits` | 四个必填字段，和 `/work` 里的同名 |
 | **加** `judgeMemMb` | 可选，缺省 64 |
+
+> **2026-11-29 更新：`estimatedDurationMs` 已从题包格式删除（台账 X22）。**
+> 下面的描述是当时的状态，保留作历史。现在墙钟完全由
+> `packs.evaluation_wall_ms(limits)` 从 `limits.wallMs` 算出。
 
 **`estimatedDurationMs` 还在，但不再决定任何时钟。** 它是「这场大概多久」的
 展示 / 预估字段；墙钟由 `limits.wallMs` 经 §1.3 ④ 算出来。改之前它被

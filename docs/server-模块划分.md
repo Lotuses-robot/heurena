@@ -38,18 +38,18 @@ src/heurena_server/
 ├── core/
 │   ├── db.py             连接、PRAGMA、transaction()、create_schema()
 │   ├── database.py       一条连接 + 一个专用线程，`await database.run(work)`（L66）
-│   ├── schema.sql        users / invites / sessions / problems / sandboxes / refusals
+│   ├── schema.sql        users / invites / sessions / problems / sandboxes
 │   ├── accounts.py       邀请码、scrypt、cookie
 │   ├── packs.py          扫目录、校验 meta.json、算指纹、读题目文件
 │   └── api.py            /api/auth/*、/api/problem*、/resources
 │
 ├── dispatch/
-│   ├── schema.sql        records
+│   ├── schema.sql        records / refusals
 │   ├── record.py         五个原语
 │   └── api.py            /api/sandbox/work、/api/sandbox/result
 │
 ├── versus/
-│   ├── schema.sql        submissions / matches / versus_records / ratings / rating_snapshots
+│   ├── schema.sql        submissions / models / matches / versus_records / ratings / rating_snapshots
 │   ├── rules/            elo / matchmaking / outcomes / membership（纯函数与 SQL 片段）
 │   ├── advance.py        排队、抽对手、建 record、冻结快照
 │   ├── settle.py         一个有效结果 → 评分、违规、冻结、推进 match（都按赛道）
@@ -279,9 +279,17 @@ $ grep -rniE "opponent|verdict|rating|ladder|elo|match_id|player_a" \
 
 | 包 | 表 |
 |---|---|
-| `core` | `users` `invites` `sessions` `problems` `sandboxes` `refusals` |
-| `dispatch` | `records` |
-| `versus` | `submissions` `matches` `versus_records` `ratings` `rating_snapshots` |
+| `core` | `users` `invites` `sessions` `problems` `sandboxes` |
+| `dispatch` | `records` `refusals` |
+| `versus` | `submissions` `models` `matches` `versus_records` `ratings` `rating_snapshots`、`submission_stats` |
+
+> **两处 2026-11-28 更正。** 本文前面把 `refusals` 写成 core 的、把 `models` 漏了。
+> 以代码为准：`refusals` 在 `dispatch/schema.sql`（它回答的是 `/work` 的拒绝，
+> 属于派发），`models` 在 `versus/schema.sql`。
+>
+> **`models` 就留在 versus**（台账 X10）：工程题不传二进制文件，没有第二个用家。
+> 一处待修的是依赖方向而非表的位置——`dispatch/api.py:352` 读 `models` 是越界，
+> 修法是把 `modelRef` 的计算还给题型的 resolver。
 
 **同一个 SQLite 文件。** 数据耦合是允许的、单向的：
 
@@ -290,7 +298,11 @@ $ grep -rniE "opponent|verdict|rating|ladder|elo|match_id|player_a" \
 | versus 读 core 的表 | `problems.ends_at`（快照时机）、`problems.kind` |
 | dispatch 读 core 的表 | `problems` 的预算字段（组装 `/work`） |
 | **core 读别人的表** | **不允许** |
-| **dispatch 读 versus 的表** | **不允许** |
+| **dispatch 读 versus 的表** | **不允许** —— ⚠️ **现在违反了**：`dispatch/api.py:352` 读 `models` |
+
+> **机械检查的盲区。** §五 那条 `grep "versus"` 搜的是**词**，SQL 里写 `FROM models`
+> 照样漏过。改成按表名检查：`dispatch/` 只允许出现 `records` / `refusals` /
+> `problems` / `sandboxes` 四张表。修掉 `dispatch/api.py:352` 之后这条才成立。
 
 ---
 
@@ -298,7 +310,7 @@ $ grep -rniE "opponent|verdict|rating|ladder|elo|match_id|player_a" \
 
 | 不做 | 为什么 |
 |---|---|
-| 题型插件注册表（`rules_for(kind)` 之类） | v1 只有一种题型。抽象一个不存在的第二实现，猜错的抽象比重码更难拆 |
+| ~~题型插件注册表（`rules_for(kind)` 之类）~~ | ~~v1 只有一种题型。抽象一个不存在的第二实现，猜错的抽象比重码更难拆~~ → **2026-11-28 撤销**：第二个题型（工程题）已经立项（台账 X8），这个理由的前提没有了。**改为做**：题型是一个对象，带 `settle` / `advance` / `ended` / `resolve` / `routes` 五个方法 |
 | `records` 里存 `match_id` / `player_a` / `verdict` / `rating_*` | 那是 versus 的表该有的东西 |
 | 回调 / `configure(fill=...)` | 用「传内容」消掉了 |
 | 用户侧端点碰 `records` | 没有任何一个需要 |

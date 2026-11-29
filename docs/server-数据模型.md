@@ -201,7 +201,6 @@ CREATE TABLE problems (
   judge_path            TEXT NOT NULL,       -- entry，如 judge.py
   starts_at             TEXT NOT NULL,
   ends_at               TEXT NOT NULL,       -- L15 写下就不能改
-  estimated_duration_ms INTEGER NOT NULL,    -- E11
   total_memory_mb       INTEGER NOT NULL,    -- E11a，原样传给判题机
   tracks                TEXT NOT NULL DEFAULT
                           '[{"id":"main","name":"默认"}]',
@@ -746,7 +745,7 @@ RETURNING *;
     "heurena.json": "{\"seed\": \"...\"}"     // 见下
   },
   "entry": "<meta.json 的 judge 字段>",
-  "killLimits": { "wallMs": 2 * estimatedDurationMs, "memMb": totalMemoryMb },
+  "killLimits": { "wallMs": 2 * limits.wallMs + 5000, "memMb": totalMemoryMb },
   "maxPlayers": "<records.players 的值>"
 }
 ```
