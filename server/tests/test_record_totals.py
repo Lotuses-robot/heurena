@@ -54,9 +54,9 @@ class RecordTotalsCase(unittest.TestCase):
                 " VALUES (?,?,'x',?)", (uid, name, NOW))
         c.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('p','P','versus','s.md','j.py',"
-            " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',1000,64,'fp',?)",
+            " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',64,'fp',?)",
             (NOW,))
         for uid in (1, 2, 3, 4):
             c.execute(

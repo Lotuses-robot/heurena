@@ -44,7 +44,6 @@ META = {
     "judge": "judge.py",
     "startsAt": "2026-01-01T00:00:00Z",
     "endsAt": "2027-01-01T00:00:00Z",
-    "estimatedDurationMs": 40000,
     "limits": {"cpuMs": 10000, "wallMs": 60000,
                "playerMemMb": 512, "procLimit": 8},
     "judgeMemMb": 96,
@@ -83,10 +82,10 @@ class WorkCase(unittest.TestCase):
                 " VALUES (?,?,?)", (accounts.hash_token(TOKEN), "t", NOW))
             cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " fingerprint,loaded_at)"
                 " VALUES ('gomoku','G','versus','statement.md','judge.py',"
-                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',40000,1120,"
+                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',1120,"
                 " 'fp',?)", (NOW,))
             cur.execute("INSERT INTO users (id,username,password_hash,created_at)"
                         " VALUES (1,'alice','x',?)", (NOW,))

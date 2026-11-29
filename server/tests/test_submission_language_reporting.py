@@ -45,9 +45,9 @@ class Case(unittest.TestCase):
         with db.transaction(self.conn) as cur:
             cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " fingerprint,loaded_at) VALUES ('p','P','versus','s.md','j.py',"
-                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',60000,512,'fp',?)",
+                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',512,'fp',?)",
                 (NOW,))
             for uid, name in ((10, "alice"), (20, "bob")):
                 cur.execute("INSERT INTO users (id,username,password_hash,created_at)"

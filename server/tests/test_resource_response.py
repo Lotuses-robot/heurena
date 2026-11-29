@@ -30,10 +30,10 @@ class ResourceFileCase(unittest.TestCase):
         with db.transaction(self.conn) as cur:
             cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " fingerprint,loaded_at) VALUES ('gomoku','G','versus',"
                 " 'statement.md','judge.py','2026-01-01T00:00:00Z',"
-                " '2027-01-01T00:00:00Z',60000,512,'fp',"
+                " '2027-01-01T00:00:00Z',512,'fp',"
                 " '2026-11-19T00:00:00Z')")
             cur.execute("INSERT INTO users (username,password_hash,created_at)"
                         " VALUES ('alice','x','2026-11-19T00:00:00Z')")

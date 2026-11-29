@@ -37,9 +37,9 @@ class SettleCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('p','P','versus','s.md','j.py',"
-            "?,?,60000,512,'fp',?)",
+            "?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW),
         )
         self.alice, self.bob = self._user("alice"), self._user("bob")
@@ -176,7 +176,6 @@ class PackCase(unittest.TestCase):
         base = {
             "title": "P", "kind": "versus", "statement": "statement.md",
             "judge": "judge.py", "startsAt": iso(-86400), "endsAt": iso(86400),
-            "estimatedDurationMs": 60000,
             "limits": {"cpuMs": 10000, "wallMs": 60000,
                        "playerMemMb": 512, "procLimit": 8},
         }

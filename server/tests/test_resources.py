@@ -33,7 +33,6 @@ class ResourcesCase(unittest.TestCase):
           "title": "Demo", "kind": "versus",
           "statement": "statement.md", "judge": "judge.py",
           "startsAt": "2026-01-01T00:00:00Z", "endsAt": "2027-01-01T00:00:00Z",
-          "estimatedDurationMs": 60000,
           "limits": {"cpuMs": 10000, "wallMs": 60000,
                      "playerMemMb": 512, "procLimit": 8},
           "resources": ["template.py", "helper.py"]
@@ -51,10 +50,10 @@ class ResourcesCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('demo','Demo','versus',"
             " 'statement.md','judge.py','2026-01-01T00:00:00Z',"
-            " '2027-01-01T00:00:00Z',60000,512,'fp',?)", (NOW,))
+            " '2027-01-01T00:00:00Z',512,'fp',?)", (NOW,))
 
     def tearDown(self):
         self.conn.close()

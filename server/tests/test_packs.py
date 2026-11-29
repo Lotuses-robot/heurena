@@ -37,7 +37,6 @@ def meta(**overrides):
         "judge": "judge.py",
         "startsAt": "2026-11-20T00:00:00Z",
         "endsAt": "2026-12-20T00:00:00Z",
-        "estimatedDurationMs": 60000,
         "limits": {
             "cpuMs": 10000,
             "wallMs": 60000,
@@ -69,7 +68,6 @@ class TestLoad(PackCase):
         self.assertEqual(pack.id, "gomoku")
         self.assertEqual(pack.kind, "versus")
         self.assertEqual(pack.judge_path, "judge.py")
-        self.assertEqual(pack.estimated_duration_ms, 60000)
         self.assertEqual(pack.limits, {
             "cpuMs": 10000, "wallMs": 60000,
             "playerMemMb": 512, "procLimit": 8,
@@ -133,6 +131,13 @@ class TestRejections(PackCase):
         write(self.pack, "meta.json", json.dumps(meta(kind="chess")))
         self.expect_error("kind")
 
+    def test_the_kind_message_lists_both_known_kinds(self):
+        write(self.pack, "meta.json", json.dumps(meta(kind="nonsense")))
+        with self.assertRaises(LoadError) as caught:
+            load_pack(self.pack)
+        self.assertIn("engineering", str(caught.exception))
+        self.assertIn("versus", str(caught.exception))
+
     def test_statement_file_missing(self):
         os.remove(os.path.join(self.pack, "statement.md"))
         self.expect_error("statement")
@@ -161,12 +166,6 @@ class TestRejections(PackCase):
     def test_a_path_in_a_filename(self):
         write(self.pack, "meta.json", json.dumps(meta(statement="sub/x.md")))
         self.expect_error("plain filename")
-
-    def test_non_positive_budgets(self):
-        for field in ("estimatedDurationMs",):
-            with self.subTest(field=field):
-                write(self.pack, "meta.json", json.dumps(meta(**{field: 0})))
-                self.expect_error(field)
 
     def test_a_missing_limits_block_is_refused(self):
         raw = meta()
@@ -221,6 +220,14 @@ class TestRejections(PackCase):
         pack = load_pack(self.pack)
         self.assertFalse(hasattr(pack, "total_memory_mb"))
         self.assertFalse(hasattr(pack, "language_mem_mb"))
+
+    def test_estimated_duration_ms_is_gone_and_ignored(self):
+        """X22 removed it from the format. A pack still carrying it loads --
+        old packs in the wild must not stop working -- but the field is not
+        read and the dataclass does not have it."""
+        write(self.pack, "meta.json", json.dumps(meta(estimatedDurationMs=1)))
+        pack = load_pack(self.pack)
+        self.assertFalse(hasattr(pack, "estimated_duration_ms"))
 
 
 class TestJudgeFiles(PackCase):
@@ -298,6 +305,138 @@ class TestPlayerMemoryBounds(PackCase):
                 write(self.pack, "meta.json", json.dumps(meta(limits=limits)))
                 self.assertEqual(load_pack(self.pack).limits["playerMemMb"],
                                  value)
+
+
+class TestEngineeringPacks(PackCase):
+    """`kind: engineering` packs (contract §十).
+
+    The two kinds are checked against **opposite** rules for `seeds`, and both
+    directions are tested: engineering without seeds has nothing to run, and a
+    versus pack with seeds has declared something its games would ignore.
+    """
+
+    def engineering(self, **overrides):
+        base = meta(kind="engineering", seeds=["0", "1", "18446744073709551615"])
+        base.update(overrides)
+        write(self.pack, "meta.json", json.dumps(base))
+        return load_pack(self.pack)
+
+    def expect_error(self, fragment):
+        with self.assertRaises(LoadError) as caught:
+            load_pack(self.pack)
+        self.assertIn(fragment, str(caught.exception))
+
+    def test_an_engineering_pack_loads_with_its_seeds(self):
+        pack = self.engineering()
+        self.assertEqual(pack.kind, "engineering")
+        self.assertEqual(pack.seeds, ("0", "1", "18446744073709551615"))
+
+    def test_seeds_are_kept_as_strings_in_order(self):
+        """Order is the instance index; a set or a sort would break it. The
+        largest seed only survives as a string, which is why the format says
+        strings."""
+        pack = self.engineering(seeds=["18446744073709551615", "0"])
+        self.assertEqual(pack.seeds, ("18446744073709551615", "0"))
+        self.assertIsInstance(pack.seeds[0], str)
+
+    def test_a_versus_pack_has_no_seeds(self):
+        self.assertEqual(load_pack(self.pack).seeds, ())
+
+    def test_seeds_are_required(self):
+        write(self.pack, "meta.json", json.dumps(meta(kind="engineering")))
+        self.expect_error("seeds")
+
+    def test_an_empty_seed_list_is_refused(self):
+        write(self.pack, "meta.json",
+              json.dumps(meta(kind="engineering", seeds=[])))
+        self.expect_error("empty")
+
+    def test_a_seed_that_is_not_a_string_is_refused(self):
+        write(self.pack, "meta.json",
+              json.dumps(meta(kind="engineering", seeds=[1, 2])))
+        self.expect_error("decimal strings")
+
+    def test_a_seed_above_u64_is_refused(self):
+        write(self.pack, "meta.json", json.dumps(meta(
+            kind="engineering", seeds=[str(2**64)])))
+        self.expect_error("u64")
+
+    def test_a_seed_at_u64_max_is_accepted(self):
+        pack = self.engineering(seeds=[str(2**64 - 1)])
+        self.assertEqual(pack.seeds, ("18446744073709551615",))
+
+    def test_a_duplicate_seed_is_refused(self):
+        """The same seed twice is the same input twice, counted twice."""
+        write(self.pack, "meta.json", json.dumps(
+            meta(kind="engineering", seeds=["7", "7"])))
+        self.expect_error("repeats")
+
+    def test_a_leading_zero_spelling_is_refused(self):
+        """`"007"` and `"7"` are the same number written twice, and only one
+        of them is how the seed would be printed."""
+        write(self.pack, "meta.json", json.dumps(
+            meta(kind="engineering", seeds=["7", "007"])))
+        self.expect_error("leading zero")
+
+    def test_a_non_decimal_digit_string_is_refused(self):
+        """`isdigit()` accepts characters `int()` parses but a u64 reader in
+        another language would not; the check has to be ASCII."""
+        write(self.pack, "meta.json", json.dumps(
+            meta(kind="engineering", seeds=["١٢٣"])))   # Arabic-Indic digits
+        self.expect_error("decimal strings")
+
+    def test_a_negative_seed_is_refused(self):
+        write(self.pack, "meta.json", json.dumps(
+            meta(kind="engineering", seeds=["-1"])))
+        self.expect_error("decimal strings")
+
+    def test_a_versus_pack_may_not_declare_seeds(self):
+        """A typo'd field must not be silently accepted on the wrong kind."""
+        write(self.pack, "meta.json",
+              json.dumps(meta(seeds=["1", "2"])))
+        self.expect_error("engineering")
+
+    def test_a_versus_pack_may_not_declare_a_system_test(self):
+        write(self.pack, "meta.json", json.dumps(
+            meta(systemTest={"seeds": ["1"]})))
+        self.expect_error("engineering")
+
+    def test_a_system_test_block_with_seeds_loads(self):
+        pack = self.engineering(systemTest={"seeds": ["10", "20"],
+                                            "timeoutMs": 3_600_000})
+        self.assertEqual(pack.system_test, (("10", "20"), 3_600_000))
+
+    def test_a_system_test_without_a_timeout_keeps_none(self):
+        """`None` means "the engineering type's default", which is that type's
+        to own -- the loader does not pick a number."""
+        pack = self.engineering(systemTest={"seeds": ["10"]})
+        self.assertEqual(pack.system_test, (("10",), None))
+
+    def test_an_empty_system_test_is_refused(self):
+        """The documented "no system test" is the absent block; `{}` would be
+        a second spelling of it."""
+        write(self.pack, "meta.json", json.dumps(
+            meta(kind="engineering", seeds=["1"], systemTest={})))
+        self.expect_error("systemTest")
+
+    def test_a_system_test_that_is_not_an_object_is_refused(self):
+        write(self.pack, "meta.json", json.dumps(
+            meta(kind="engineering", seeds=["1"], systemTest=["1"])))
+        self.expect_error("systemTest")
+
+    def test_system_test_seeds_follow_the_same_rules(self):
+        write(self.pack, "meta.json", json.dumps(meta(
+            kind="engineering", seeds=["1"],
+            systemTest={"seeds": ["2", "2"]})))
+        self.expect_error("repeats")
+
+    def test_a_non_positive_system_test_timeout_is_refused(self):
+        for value in (0, -1, "60", True):
+            with self.subTest(value=value):
+                write(self.pack, "meta.json", json.dumps(meta(
+                    kind="engineering", seeds=["1"],
+                    systemTest={"seeds": ["2"], "timeoutMs": value})))
+                self.expect_error("timeoutMs")
 
 
 class TestFingerprint(PackCase):

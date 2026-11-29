@@ -28,6 +28,70 @@ def real_pack(name="gomoku") -> str:
     return os.path.join(PACKS, name)
 
 
+class EngineeringScratch:
+    """A minimal engineering pack, written from scratch.
+
+    **Not a copy of gomoku.** An engineering pack has no sides, no `view.js`
+    and no `_tags(result, black)`; building one out of the versus fixture would
+    mean stripping four files and hand-editing a judge, and every deletion is a
+    place this fixture could stop being an engineering pack without anyone
+    noticing.
+
+    The judge is deliberately plain: it defines `main`, puts the three fields
+    of contract §九 in a dict, and does nothing else. That is the smallest judge
+    whose outcome contract passes, which is what makes the tests about *pack*
+    validation instead of about the judge.
+    """
+
+    JUDGE = '''\
+import json
+
+
+def main():
+    outcome = {"score": 0, "reason": "ok", "tags": []}
+    print(json.dumps(outcome))
+
+
+main()
+'''
+
+    def __init__(self, **overrides):
+        self.dir = tempfile.mkdtemp(prefix="checkpack-eng-")
+        self.path = os.path.join(self.dir, "eng")
+        os.makedirs(self.path)
+        with open(os.path.join(self.path, "judge.py"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write(self.JUDGE)
+        with open(os.path.join(self.path, "statement.md"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("# 工程题\n")
+        meta = {
+            "title": "工程题",
+            "kind": "engineering",
+            "statement": "statement.md",
+            "judge": "judge.py",
+            "startsAt": "2026-01-01T00:00:00Z",
+            "endsAt": "2027-01-01T00:00:00Z",
+            "limits": {"cpuMs": 2000, "wallMs": 8000,
+                       "playerMemMb": 1024, "procLimit": 4},
+            "seeds": ["0", "18446744073709551615"],
+        }
+        meta.update(overrides)
+        self.write_meta(meta)
+
+    def write_meta(self, meta) -> None:
+        with open(os.path.join(self.path, "meta.json"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            json.dump(meta, f, ensure_ascii=False)
+
+    def meta(self) -> dict:
+        with open(os.path.join(self.path, "meta.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def close(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
 class Scratch:
     """A writable copy of a pack, cleaned up by the test.
 
@@ -311,6 +375,108 @@ class TestLoadTimeFileChecks(unittest.TestCase):
             if not os.path.isdir(path):
                 continue
             packs.load_pack(path)        # raises if any file is not text
+
+
+class TestEngineeringPacksAreCheckedByTheirOwnContract(unittest.TestCase):
+    """`--check-pack` must not judge an engineering pack by versus's rules.
+
+    Two of the checks were versus knowledge written as code:
+
+    * `OUTCOME_FIELDS` -- four names (`result`/`aTags`/`bTags`), which an
+      engineering judge answering `score`/`reason`/`tags` (contract §九) never
+      writes. The research document named this the false error that makes an
+      author ignore the tool.
+    * `_check_tags` -- calls `judge._tags(result, black)` with `"a"`/`"b"`,
+      which an engineering judge has no reason to define.
+
+    The pack-format checks that *do* apply to every kind (it loads, the entry
+    point, the clock arithmetic, the renderer) must still run, so a valid
+    engineering pack is silent and a broken one is still caught.
+    """
+
+    def setUp(self):
+        self.scratch = EngineeringScratch()
+
+    def tearDown(self):
+        self.scratch.close()
+
+    def test_a_valid_engineering_pack_has_no_errors(self):
+        report = checkpack.check(self.scratch.path)
+        self.assertEqual(report.errors, [], report.errors)
+
+    def test_its_score_reason_tags_outcome_is_not_an_error(self):
+        """The exact false error: versus's four names reported as missing."""
+        report = checkpack.check(self.scratch.path)
+        self.assertFalse(
+            any("aTags" in message or "bTags" in message
+                for message in report.errors),
+            f"an engineering judge was judged by versus's fields: "
+            f"{report.errors}")
+
+    def test_it_does_not_complain_about_a_missing_tags_function(self):
+        """`_tags(result, black)` is versus's signature; an engineering judge
+        without one is correct, not incomplete."""
+        report = checkpack.check(self.scratch.path)
+        self.assertFalse(
+            any("_tags" in message
+                for message in report.warnings + report.errors),
+            f"engineering pack warned about versus's tag hook: "
+            f"{report.warnings} {report.errors}")
+
+    def test_the_shared_checks_still_run(self):
+        """The clock arithmetic applies to every kind, and skipping the
+        versus-only checks must not have skipped this one."""
+        report = checkpack.check(self.scratch.path)
+        self.assertTrue(
+            any("hung player is caught" in message for message in report.passed),
+            report.passed)
+
+    def test_a_broken_budget_is_still_an_error(self):
+        meta = self.scratch.meta()
+        meta["limits"]["wallMs"] = 0
+        self.scratch.write_meta(meta)
+        report = checkpack.check(self.scratch.path)
+        self.assertTrue(report.failed, report.errors)
+
+    def test_a_missing_seed_list_fails_at_load(self):
+        meta = self.scratch.meta()
+        del meta["seeds"]
+        self.scratch.write_meta(meta)
+        report = checkpack.check(self.scratch.path)
+        self.assertTrue(
+            any("seeds" in message for message in report.errors), report.errors)
+
+    def test_a_duplicate_system_test_seed_fails_at_load(self):
+        meta = self.scratch.meta()
+        meta["systemTest"] = {"seeds": ["5", "5"]}
+        self.scratch.write_meta(meta)
+        report = checkpack.check(self.scratch.path)
+        self.assertTrue(
+            any("repeats" in message for message in report.errors), report.errors)
+
+    def test_a_seed_above_u64_fails_at_load(self):
+        meta = self.scratch.meta()
+        meta["seeds"] = [str(2**64)]
+        self.scratch.write_meta(meta)
+        report = checkpack.check(self.scratch.path)
+        self.assertTrue(
+            any("u64" in message for message in report.errors), report.errors)
+
+    def test_a_versus_pack_with_a_system_test_fails_at_load(self):
+        """The mirror image, through the same entry point: gomoku plus a field
+        that only engineering may have."""
+        scratch = Scratch()
+        try:
+            scratch.edit_meta(systemTest={"seeds": ["1"]})
+            report = checkpack.check(scratch.path)
+            self.assertTrue(
+                any("engineering" in message for message in report.errors),
+                report.errors)
+        finally:
+            scratch.close()
+
+    def test_the_exit_code_is_zero_for_a_valid_engineering_pack(self):
+        self.assertEqual(checkpack.main([self.scratch.path]), 0)
 
 
 class TestExitCodes(unittest.TestCase):

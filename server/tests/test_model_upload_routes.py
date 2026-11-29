@@ -44,10 +44,10 @@ class RouteCase(unittest.TestCase):
         with db.transaction(self.conn) as cur:
             cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " fingerprint,loaded_at)"
                 " VALUES ('gomoku','G','versus','s.md','j.py',"
-                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',40000,1120,"
+                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',1120,"
                 " 'fp',?)", (NOW,))
             cur.execute("INSERT INTO users (username,password_hash,created_at)"
                         " VALUES ('alice','x',?)", (NOW,))

@@ -40,10 +40,10 @@ class RecentCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('gomoku','G','versus','s.md',"
             " 'judge.py','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',"
-            " 60000,512,'fp',?)", (NOW,))
+            " 512,'fp',?)", (NOW,))
 
     def tearDown(self):
         self.conn.close()
@@ -114,10 +114,10 @@ class TestOnePlayersGames(RecentCase):
         alice, bob = self.user("alice"), self.user("bob")
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('other','O','versus','s.md',"
             " 'j.py','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',"
-            " 60000,512,'fp',?)", (NOW,))
+            " 512,'fp',?)", (NOW,))
         self.game(self.match(alice, "other"), alice, bob)
         self.assertEqual(
             store.games(self.cur, problem_id="gomoku", track="main",

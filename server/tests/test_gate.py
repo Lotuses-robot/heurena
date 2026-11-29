@@ -43,9 +43,9 @@ class GateCase(unittest.TestCase):
         for problem_id in PROBLEMS:
             self.cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " fingerprint,loaded_at) VALUES (?,?,'versus','s.md','j.py',"
-                " ?,?,60000,512,'fp',?)",
+                " ?,?,512,'fp',?)",
                 (problem_id, problem_id, iso(-86400), iso(86400), NOW))
 
     def user(self, name, problem="gomoku", submitted_at=None):

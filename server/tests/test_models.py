@@ -47,10 +47,10 @@ class ModelCase(unittest.TestCase):
         with db.transaction(self.conn) as cur:
             cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " tracks,fingerprint,loaded_at)"
                 " VALUES ('p','P','versus','s.md','j.py','2026-01-01T00:00:00Z',"
-                " '2027-01-01T00:00:00Z',40000,1120,"
+                " '2027-01-01T00:00:00Z',1120,"
                 " '[{\"id\":\"main\",\"name\":\"M\"},"
                 "   {\"id\":\"human\",\"name\":\"H\"}]','fp',?)", (NOW,))
             for uid, name in ((1, "alice"), (2, "bob")):
@@ -226,10 +226,10 @@ class TestQuota(ModelCase):
         with db.transaction(self.conn) as cur:
             cur.execute(
                 "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-                " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+                " starts_at,ends_at,total_memory_mb,"
                 " fingerprint,loaded_at)"
                 " VALUES ('q','Q','versus','s.md','j.py','2026-01-01T00:00:00Z',"
-                " '2027-01-01T00:00:00Z',40000,1120,'fp',?)", (NOW,))
+                " '2027-01-01T00:00:00Z',1120,'fp',?)", (NOW,))
         self.submit(1, model=b"x" * MIB)
         self.assertEqual(
             store.upload_quota_used(self.cur, user_id=1, problem_id="q", track="main"), 0)
@@ -488,10 +488,10 @@ class TestMigrationShape(unittest.TestCase):
             with transaction(conn) as cur:
                 cur.execute(
                     "INSERT INTO problems (id,title,kind,statement_path,"
-                    "judge_path,starts_at,ends_at,estimated_duration_ms,"
+                    "judge_path,starts_at,ends_at,"
                     "total_memory_mb,fingerprint,loaded_at)"
                     " VALUES ('p','P','versus','s.md','j.py',"
-                    " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',40000,1120,"
+                    " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',1120,"
                     " 'fp','2026-01-01T00:00:00Z')")
                 cur.execute("INSERT INTO users (id,username,password_hash,"
                             "created_at) VALUES (1,'a','x','2026-01-01T00:00:00Z')")
@@ -513,10 +513,10 @@ class TestMigrationShape(unittest.TestCase):
             with transaction(conn) as cur:
                 cur.execute(
                     "INSERT INTO problems (id,title,kind,statement_path,"
-                    "judge_path,starts_at,ends_at,estimated_duration_ms,"
+                    "judge_path,starts_at,ends_at,"
                     "total_memory_mb,fingerprint,loaded_at)"
                     " VALUES ('p','P','versus','s.md','j.py',"
-                    " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',40000,1120,"
+                    " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',1120,"
                     " 'fp','2026-01-01T00:00:00Z')")
                 cur.execute("INSERT INTO users (id,username,password_hash,"
                             "created_at) VALUES (1,'a','x','2026-01-01T00:00:00Z')")

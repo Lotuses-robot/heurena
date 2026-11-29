@@ -33,10 +33,10 @@ class MatchCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('gomoku','G','versus','s.md',"
             " 'judge.py','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',"
-            " 60000,512,'fp',?)", (NOW,))
+            " 512,'fp',?)", (NOW,))
 
     def user(self, name):
         self.cur.execute(

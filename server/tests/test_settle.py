@@ -41,9 +41,9 @@ class VersusCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW),
         )
         self.alice = self._user("alice")
@@ -369,9 +369,9 @@ class TestViolation(VersusCase):
         """Freezing is per problem (L22); aborting must be too."""
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('other','O','versus','s.md','j.py',?,?,60000,512,'fp',?)",
+            " VALUES ('other','O','versus','s.md','j.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW))
         # Carol has no match on gomoku, so the unique index allows this one.
         self.cur.execute(
@@ -394,9 +394,9 @@ class TestViolation(VersusCase):
     def test_freezing_is_per_problem(self):
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('other','O','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            " VALUES ('other','O','versus','s.md','judge.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW),
         )
         self.cur.execute(
