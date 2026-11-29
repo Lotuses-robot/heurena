@@ -1,0 +1,40 @@
+{
+  "title": "数组求和（工程题示例）",
+  "kind": "engineering",
+  "statement": "statement.md",
+  "judge": "judge.py",
+  "startsAt": "2026-11-19T00:00:00Z",
+  "endsAt": "2027-06-01T00:00:00Z",
+  "limits": {
+    "cpuMs": 2000,
+    "wallMs": 4000,
+    "playerMemMb": 128,
+    "procLimit": 4
+  },
+  "judgeMemMb": 64,
+  "tracks": [
+    {
+      "id": "main",
+      "name": "正式赛道"
+    }
+  ],
+  "seeds": [
+    "0",
+    "1",
+    "7",
+    "42",
+    "1000"
+  ],
+  "systemTest": {
+    "seeds": [
+      "3",
+      "11",
+      "99",
+      "12345"
+    ],
+    "timeoutMs": 21600000
+  },
+  "resources": [
+    "demo.py"
+  ]
+}
