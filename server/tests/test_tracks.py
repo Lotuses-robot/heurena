@@ -36,10 +36,10 @@ class TrackCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " tracks,fingerprint,loaded_at) VALUES ('gomoku','G','versus',"
             " 's.md','judge.py','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',"
-            " 60000,512,?,'fp',?)", (TWO_TRACKS, NOW))
+            " 512,?,'fp',?)", (TWO_TRACKS, NOW))
 
     def tearDown(self):
         self.conn.close()
@@ -390,8 +390,8 @@ class TestSnapshotsAreSeparate(TrackCase):
         self._played(carol, dave, "human")
         self.cur.execute("UPDATE problems SET ends_at=?", ("2026-11-19T09:00:00Z",))
         advance.run(self.cur, now=NOW, gate=1)
-        self.assertEqual(versus_api.is_ended(self.cur, "gomoku", "ai"), True)
-        self.assertEqual(versus_api.is_ended(self.cur, "gomoku", "human"), True)
+        self.assertEqual(versus_api.track_status(self.cur, "gomoku", "ai"), "ended")
+        self.assertEqual(versus_api.track_status(self.cur, "gomoku", "human"), "ended")
 
     def test_a_status_can_differ_per_track(self):
         alice, bob = self.user("alice"), self.user("bob")

@@ -379,27 +379,26 @@ def active_submission(cur, *, user_id: int, problem_id: str,
 # ── ladder ───────────────────────────────────────────────────────────────────
 
 
-def ladder(cur, *, problem_id: str, track: str) -> list[dict]:
+def ladder(cur, *, problem_id: str, track: str, frozen: bool) -> list[dict]:
     """The ranking for one track, frozen snapshot first.
 
-    If a snapshot exists the track has ended (L14) and the snapshot is
-    authoritative -- the live ratings keep moving after that point, and showing
-    them would mean the ladder changes after it was frozen.
+    `frozen` is passed in rather than asked here. "Has this track ended" is a
+    phase question, and phases belong to the problem type (`versus/api.py`'s
+    `track_phases`); this module is the data layer and must not know what
+    "ended" means. It was asked here until 2026-11-29 and that is what made
+    the same predicate exist in three places.
 
-    A snapshot with **zero rows** cannot be detected this way: the existence
-    query and `is_ended` both ask `SELECT 1 ... LIMIT 1`, which cannot tell
-    "frozen with nobody on it" from "not frozen yet". If everyone on the
-    ladder was frozen when the end time passed (L46), the freeze writes
-    nothing, the track keeps reading `ongoing`, and the tick retries every
-    second until somebody resubmits. Accepted: the visible ladder is empty
-    either way, and the alternative is a second marker that needs a schema
-    change this project has no migration for.
+    What this module still decides is which *table* the rows come from, which
+    is exactly the difference between a frozen and a live ladder.
+
+    A snapshot with **zero rows** cannot be detected from the table itself:
+    an existence query cannot tell "frozen with nobody on it" from "not
+    frozen yet". The caller's `frozen` argument fixes that for every problem
+    type that stores its own phase; versus still derives it from the snapshot
+    and keeps L46's accepted limitation (everyone frozen at the end time
+    leaves the ladder reading live). Engineering has no such hole.
     """
-    cur.execute(
-        "SELECT 1 FROM rating_snapshots WHERE problem_id=? AND track=? LIMIT 1",
-        (problem_id, track),
-    )
-    if cur.fetchone() is not None:
+    if frozen:
         return _frozen_ladder(cur, problem_id=problem_id, track=track)
     return live_ladder(cur, problem_id=problem_id, track=track)
 

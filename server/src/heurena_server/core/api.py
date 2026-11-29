@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 
-from heurena_server.core import accounts, clock, packs
+from heurena_server.core import accounts, clock, events, packs
 from heurena_server.core.errors import ApiError
 
 USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
@@ -110,14 +110,12 @@ def me(cur, *, token: str | None, now: str) -> dict:
 # ── problems ─────────────────────────────────────────────────────────────────
 
 
-def list_problems(cur, *, now: str, tracks_of=None) -> dict:
+def list_problems(cur, *, now: str) -> dict:
     """Every problem with its phase and the tracks it declares.
 
-    `tracks_of` is the problem type's predicate for "has this track ended" --
-    see `_status`. Tracks themselves carry no status: a track is a declaration
-    (id, name, rule), and the one track-level fact that exists -- whether its
-    ladder is still live -- is answered by that track's ladder endpoint. A
-    second copy here would be the same fact maintained twice.
+    The phase comes from the problem type (`events.track_phases`) and is
+    folded here. Core does not know what "ended" means for any type -- it only
+    knows that every track answering `ended` means the problem is over.
     """
     cur.execute(
         "SELECT id, title, kind, starts_at, ends_at, tracks"
@@ -126,13 +124,13 @@ def list_problems(cur, *, now: str, tracks_of=None) -> dict:
     items = []
     for (problem_id, title, kind, starts_at, ends_at,
          tracks_json) in cur.fetchall():
-        statuses = _ended_by_track(cur, problem_id, tracks_json, tracks_of)
+        phases = events.track_phases(cur, problem_id=problem_id, now=now)
         items.append(
             {
                 "id": problem_id,
                 "kind": kind,
                 "title": title,
-                "status": _summarise(statuses, starts_at, now),
+                "status": events.summarise(list(phases.values()), starts_at, now),
                 "startsAt": starts_at,
                 "endsAt": ends_at,
                 "tracks": _declared_tracks(tracks_json),
@@ -141,7 +139,7 @@ def list_problems(cur, *, now: str, tracks_of=None) -> dict:
     return {"items": items}
 
 
-def get_problem(cur, *, problem_id: str, now: str, tracks_of=None) -> dict:
+def get_problem(cur, *, problem_id: str, now: str) -> dict:
     """The problem itself. The caller adds the per-track "mine" fields.
 
     Those are versus knowledge, so they are composed in api/app.py rather than
@@ -162,12 +160,12 @@ def get_problem(cur, *, problem_id: str, now: str, tracks_of=None) -> dict:
     except packs.LoadError as exc:
         raise ApiError(500, "internal_error", f"题目文件不可读: {exc}") from exc
 
-    statuses = _ended_by_track(cur, problem_id, tracks_json, tracks_of)
+    phases = events.track_phases(cur, problem_id=problem_id, now=now)
     return {
         "id": problem_id,
         "kind": kind,
         "title": title,
-        "status": _summarise(statuses, starts_at, now),
+        "status": events.summarise(list(phases.values()), starts_at, now),
         "startsAt": starts_at,
         "endsAt": ends_at,
         "tracks": _declared_tracks(tracks_json),
@@ -192,29 +190,6 @@ def _declared_tracks(tracks_json: str) -> list[dict]:
         return tracks or [dict(packs.DEFAULT_TRACKS[0])]
     except (TypeError, ValueError, KeyError):
         return [dict(packs.DEFAULT_TRACKS[0])]
-
-
-def _ended_by_track(cur, problem_id: str, tracks_json: str,
-                    tracks_of=None) -> list[bool]:
-    """Whether each declared track has a frozen ladder.
-
-    Not exposed: this exists only so `_summarise` can answer for the problem as
-    a whole. A caller wanting a track's phase asks that track's ladder, which
-    is the one place the answer is maintained.
-    """
-    return [
-        bool(tracks_of(cur, problem_id, track["id"])) if tracks_of else False
-        for track in _declared_tracks(tracks_json)
-    ]
-
-
-def _summarise(ended: list[bool], starts_at: str, now: str) -> str:
-    """All tracks ended -> ended; nothing started -> upcoming; else ongoing."""
-    if ended and all(ended):
-        return "ended"
-    if now < starts_at:
-        return "upcoming"
-    return "ongoing"
 
 
 def get_resources(cur, *, problem_id: str) -> dict:

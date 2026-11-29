@@ -37,9 +37,9 @@ class VersusCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW),
         )
 
@@ -415,7 +415,8 @@ class TestSnapshots(VersusCase):
         alice = self.user("alice")
         bob = self.user("bob")
         self._finish_a_game(alice)
-        live = {row["username"] for row in store.ladder(self.cur, problem_id="gomoku", track="main")}
+        live = {row["username"] for row in store.ladder(self.cur, problem_id="gomoku", track="main",
+                                                       frozen=False)}
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
         frozen = {name for name, in self.cur.execute(
             "SELECT u.username FROM rating_snapshots s"
@@ -433,9 +434,11 @@ class TestSnapshots(VersusCase):
 
         alice = self.user("alice")
         self._finish_a_game(alice)
-        live = store.ladder(self.cur, problem_id="gomoku", track="main")
+        live = store.ladder(self.cur, problem_id="gomoku", track="main",
+                           frozen=False)
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
-        frozen = store.ladder(self.cur, problem_id="gomoku", track="main")
+        frozen = store.ladder(self.cur, problem_id="gomoku", track="main",
+                             frozen=True)
         self.assertEqual(frozen, live)
 
     def test_the_snapshot_copies_last_submit_at(self):
@@ -459,12 +462,14 @@ class TestSnapshots(VersusCase):
         )
 
         live = {r["username"]: r for r in
-                store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+                store.ladder(self.cur, problem_id="gomoku", track="main",
+                            frozen=False)}["alice"]
         self.assertEqual(live["lastSubmitAt"], "2026-11-19T00:00:00Z")
 
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
         frozen = {r["username"]: r for r in
-                  store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+                  store.ladder(self.cur, problem_id="gomoku", track="main",
+                              frozen=True)}["alice"]
         self.assertEqual(frozen["lastSubmitAt"], "2026-11-19T00:00:00Z")
 
     def test_last_submit_is_the_active_row_not_the_newest(self):
@@ -494,7 +499,8 @@ class TestSnapshots(VersusCase):
         )
 
         row = {r["username"]: r for r in
-               store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+               store.ladder(self.cur, problem_id="gomoku", track="main",
+                           frozen=False)}["alice"]
         self.assertEqual(row["lastSubmitAt"], "2026-01-01T00:00:00Z",
                          "must be the active row, not the newest row")
 
@@ -527,7 +533,8 @@ class TestSnapshots(VersusCase):
         )
 
         frozen = {r["username"]: r for r in
-                  store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+                  store.ladder(self.cur, problem_id="gomoku", track="main",
+                              frozen=True)}["alice"]
         self.assertEqual(frozen["lastSubmitAt"], "2026-11-19T00:00:00Z",
                          "the snapshot must not follow later submissions")
 
@@ -543,7 +550,8 @@ class TestSnapshots(VersusCase):
         self._finish_a_game(alice)
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
         row = {r["username"]: r for r in
-               store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+               store.ladder(self.cur, problem_id="gomoku", track="main",
+                           frozen=True)}["alice"]
         self.assertEqual(row["wins"], 1)
         self.assertEqual(row["losses"], 0)
         self.assertEqual(row["draws"], 0)
@@ -595,7 +603,8 @@ class TestSnapshots(VersusCase):
 
         # The violator is frozen (L22) and so off the ladder (L46).
         rows = {r["username"]: r for r in
-                store.ladder(self.cur, problem_id="gomoku", track="main")}
+                store.ladder(self.cur, problem_id="gomoku", track="main",
+                            frozen=False)}
         self.assertNotIn("alice", rows)
         # The opponent stays, unbeaten and un-won: the game counted for
         # nothing (L24), so it is neither a win nor a loss.
@@ -623,7 +632,8 @@ class TestSnapshots(VersusCase):
         alice = self.user("alice")
         self._finish_a_game(alice)
         advance.run(self.cur, now=iso(86400 + 1), gate=1)
-        before = store.ladder(self.cur, problem_id="gomoku", track="main")
+        before = store.ladder(self.cur, problem_id="gomoku", track="main",
+                             frozen=True)
         self.assertTrue(before, "the freeze wrote no rows")
 
         # A game after the freeze, on the same track: the live ladder would
@@ -643,7 +653,8 @@ class TestSnapshots(VersusCase):
         self.cur.execute(
             "UPDATE records SET state='finished' WHERE id=?", (record_id,))
         live = store.live_ladder(self.cur, problem_id="gomoku", track="main")
-        frozen = store.ladder(self.cur, problem_id="gomoku", track="main")
+        frozen = store.ladder(self.cur, problem_id="gomoku", track="main",
+                             frozen=True)
         self.assertEqual(frozen, before)
         self.assertGreater(
             sum(r["gamesPlayed"] for r in live),

@@ -60,10 +60,19 @@ def on_result(cur, *, record_id: int, now: str, gate: int, rng=None) -> None:
     lookup is one indexed read; making `settle.apply` return the match id
     would give that function a second job.
 
-    Both calls are idempotent and state-derived, so running them again from
-    the tick changes nothing. The order matters: the match must be examined
-    for completion *before* a new game is started, or the tenth result would
-    be followed by an eleventh game.
+    **Four steps, and the order is load-bearing.** In particular `_promote`
+    must come *after* the first `_start_games`, because `_start_games` is what
+    aborts a match on a run of failed evaluations -- and aborting is what
+    frees the gate. Promote first and the queue's head is examined while the
+    doomed match still holds the slot: nothing is promoted, the abort happens
+    afterwards, and with no further event that tick the queued match waits
+    forever. Probe E4 reproduced exactly that: `alice aborted | bob queued`.
+
+    **The second `_start_games` is not redundant.** A match promoted by step 3
+    has no record in flight -- that is what "running, just promoted" means --
+    so without step 4 it would sit with no first game until the next tick,
+    which is the wait this function exists to remove. Every step is idempotent
+    and derived from database state, so a repeated event changes nothing.
 
     A record with no versus half is ignored rather than raised on: another
     problem type may share the `records` table, and a stale registration must
@@ -76,7 +85,9 @@ def on_result(cur, *, record_id: int, now: str, gate: int, rng=None) -> None:
         return
     rng = rng or _rng()
     _finish_completed_matches(cur, now=now)
-    _start_games(cur, now=now, rng=rng)
+    _start_games(cur, now=now, rng=rng)            # may abort -> frees the gate
+    _promote(cur, now=now, gate=gate, rng=rng)     # now the queue can move
+    _start_games(cur, now=now, rng=rng)            # the promoted match needs a game
 
 
 def push_queue(cur, *, now: str, gate: int, rng=None) -> None:
@@ -351,61 +362,83 @@ def _freeze_ended_tracks(cur, *, now: str) -> None:
         "SELECT p.id, p.tracks FROM problems p WHERE p.ends_at < ?",
         (now,),
     )
-    for problem_id, tracks_json in cur.fetchall():
-        for track in _track_ids(tracks_json):
-            cur.execute(
-                "SELECT 1 FROM rating_snapshots"
-                " WHERE problem_id=? AND track=? LIMIT 1",
-                (problem_id, track),
-            )
-            if cur.fetchone() is not None:
-                continue
-            cur.execute(
-                f"""
-                INSERT INTO rating_snapshots
-                    (problem_id, user_id, track, rating, rank,
-                     wins, losses, draws, forfeits, matches_played,
-                     last_game_at, last_submit_at,
-                     submission_id, code_hash, language, cur_wins, cur_losses,
-                     cur_draws, frozen_at)
-                SELECT :problem_id, r.user_id, r.track, r.value,
-                       ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
-                       COALESCE(tot.wins, 0),
-                       COALESCE(tot.losses, 0),
-                       COALESCE(tot.draws, 0),
-                       COALESCE(tot.forfeits, 0),
-                       {membership.matches_played_sql()},
-                       tot.last_game,
-                       {membership.last_submit_sql()},
-                       cur.id, cur.code_hash, cur.language,
-                       COALESCE(cur.wins, 0), COALESCE(cur.losses, 0),
-                       COALESCE(cur.draws, 0),
-                       :now
-                  FROM ratings r
-                  LEFT JOIN ({membership.record_totals_sql()}) tot
-                         ON tot.user_id = r.user_id
-                  LEFT JOIN (
-                        SELECT s.user_id, s.id, s.code_hash, s.language,
-                               SUM(CASE WHEN st.tag='win'  THEN st.count END) AS wins,
-                               SUM(CASE WHEN st.tag='loss' THEN st.count END) AS losses,
-                               SUM(CASE WHEN st.tag='draw' THEN st.count END) AS draws
-                          FROM submissions s
-                          LEFT JOIN submission_stats st ON st.submission_id = s.id
-                         WHERE s.problem_id = :problem_id
-                           AND s.track = :track AND s.is_active = 1
-                         GROUP BY s.user_id, s.id
-                       ) cur ON cur.user_id = r.user_id
-                 WHERE r.problem_id = :problem_id AND r.track = :track
-                   AND {membership.not_frozen_sql()}
-                   AND {membership.in_pool_sql()}
-                """,
-                {"now": now, "problem_id": problem_id, "track": track,
-                 "tot_problem": problem_id, "tot_track": track},
-            )
+    for problem_id, _tracks_json in cur.fetchall():
+        freeze_problem(cur, problem_id=problem_id, now=now)
 
-            # `code_hash` cannot be computed in SQL. Fill it for the rows just
-            # frozen -- a handful per track, and the code is read once each.
-            _fill_snapshot_hashes(cur, problem_id=problem_id, track=track)
+
+def freeze_problem(cur, *, problem_id: str, now: str) -> None:
+    """Freeze every track of one problem that does not have a snapshot yet.
+
+    Split out of `_freeze_ended_tracks` so the end-time event can call it for
+    exactly one problem. The scheduled scan still exists for the case where a
+    problem's end time passed while the server was down and `load_all` has not
+    re-registered it yet -- see the note in `_freeze_ended_tracks`.
+
+    Idempotent: a track that already has a snapshot is skipped. That is what
+    makes a crash between two tracks safe to retry.
+    """
+    cur.execute("SELECT tracks FROM problems WHERE id=?", (problem_id,))
+    row = cur.fetchone()
+    if row is None:
+        return
+    for track in _track_ids(row[0]):
+        cur.execute(
+            "SELECT 1 FROM rating_snapshots"
+            " WHERE problem_id=? AND track=? LIMIT 1",
+            (problem_id, track),
+        )
+        if cur.fetchone() is not None:
+            continue
+        _freeze_track(cur, problem_id=problem_id, track=track, now=now)
+
+
+def _freeze_track(cur, *, problem_id: str, track: str, now: str) -> None:
+    cur.execute(
+        f"""
+        INSERT INTO rating_snapshots
+            (problem_id, user_id, track, rating, rank,
+             wins, losses, draws, forfeits, matches_played,
+             last_game_at, last_submit_at,
+             submission_id, code_hash, language, cur_wins, cur_losses,
+             cur_draws, frozen_at)
+        SELECT :problem_id, r.user_id, r.track, r.value,
+               ROW_NUMBER() OVER (ORDER BY r.value DESC, r.user_id),
+               COALESCE(tot.wins, 0),
+               COALESCE(tot.losses, 0),
+               COALESCE(tot.draws, 0),
+               COALESCE(tot.forfeits, 0),
+               {membership.matches_played_sql()},
+               tot.last_game,
+               {membership.last_submit_sql()},
+               cur.id, cur.code_hash, cur.language,
+               COALESCE(cur.wins, 0), COALESCE(cur.losses, 0),
+               COALESCE(cur.draws, 0),
+               :now
+          FROM ratings r
+          LEFT JOIN ({membership.record_totals_sql()}) tot
+                 ON tot.user_id = r.user_id
+          LEFT JOIN (
+                SELECT s.user_id, s.id, s.code_hash, s.language,
+                       SUM(CASE WHEN st.tag='win'  THEN st.count END) AS wins,
+                       SUM(CASE WHEN st.tag='loss' THEN st.count END) AS losses,
+                       SUM(CASE WHEN st.tag='draw' THEN st.count END) AS draws
+                  FROM submissions s
+                  LEFT JOIN submission_stats st ON st.submission_id = s.id
+                 WHERE s.problem_id = :problem_id
+                   AND s.track = :track AND s.is_active = 1
+                 GROUP BY s.user_id, s.id
+               ) cur ON cur.user_id = r.user_id
+         WHERE r.problem_id = :problem_id AND r.track = :track
+           AND {membership.not_frozen_sql()}
+           AND {membership.in_pool_sql()}
+        """,
+        {"now": now, "problem_id": problem_id, "track": track,
+         "tot_problem": problem_id, "tot_track": track},
+    )
+
+    # `code_hash` cannot be computed in SQL. Fill it for the rows just
+    # frozen -- a handful per track, and the code is read once each.
+    _fill_snapshot_hashes(cur, problem_id=problem_id, track=track)
 
 
 def _fill_snapshot_hashes(cur, *, problem_id: str, track: str) -> None:

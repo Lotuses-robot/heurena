@@ -38,9 +38,9 @@ class StoreCase(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW),
         )
 
@@ -215,7 +215,7 @@ class TestLadder(StoreCase):
             self.submitted(uid)
         self.game(alice, bob, verdict="a_win", a_rating=1500, b_rating=1500)
         rows = {r["username"]: r for r in
-                store.ladder(self.cur, problem_id="gomoku", track="main")}
+                store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)}
         self.assertIn("carol", rows)
         self.assertEqual(rows["carol"]["rating"], 1500)
         self.assertEqual(rows["carol"]["gamesPlayed"], 0)
@@ -228,7 +228,7 @@ class TestLadder(StoreCase):
             self.submitted(uid)
         self.game(alice, bob, verdict="a_win")
         row = {r["username"]: r for r in
-               store.ladder(self.cur, problem_id="gomoku", track="main")}["alice"]
+               store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)}["alice"]
         self.assertEqual((row["wins"], row["losses"]), (1, 0))
         self.assertEqual((row["current"]["wins"], row["current"]["losses"]),
                          (1, 0))
@@ -242,7 +242,7 @@ class TestLadder(StoreCase):
         self.game(c, b, verdict="a_win")
         self.cur.execute("UPDATE ratings SET value=1600 WHERE user_id=?", (a,))
         self.cur.execute("UPDATE ratings SET value=1700 WHERE user_id=?", (c,))
-        names = [row["username"] for row in store.ladder(self.cur, problem_id="gomoku", track="main")]
+        names = [row["username"] for row in store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)]
         self.assertEqual(names[:2], ["c", "a"])
 
     def test_ties_are_ordered_deterministically(self):
@@ -250,8 +250,8 @@ class TestLadder(StoreCase):
         self.submitted(a)
         self.submitted(b)
         self.game(a, b, verdict="a_win")
-        first = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main")]
-        second = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main")]
+        first = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)]
+        second = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)]
         self.assertEqual(first, second)
 
     def test_my_rank_is_returned(self):
@@ -262,7 +262,7 @@ class TestLadder(StoreCase):
         self.game(b, a, verdict="b_win")
         self.cur.execute("UPDATE ratings SET value=1600 WHERE user_id=?", (a,))
         self.cur.execute("UPDATE ratings SET value=1500 WHERE user_id=?", (b,))
-        rows = store.ladder(self.cur, problem_id="gomoku", track="main")
+        rows = store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)
         self.assertEqual(rows[0]["username"], "a")
         self.assertEqual(rows[0]["rank"], 1)
 
@@ -278,7 +278,7 @@ class TestLadder(StoreCase):
             "UPDATE submissions SET frozen_at=? WHERE user_id=? AND is_active=1",
             (NOW, a),
         )
-        names = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main")]
+        names = [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)]
         self.assertNotIn("a", names)
         self.assertIn("b", names)
 
@@ -294,12 +294,12 @@ class TestLadder(StoreCase):
             (NOW, a),
         )
         self.assertNotIn(
-            "a", [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main")]
+            "a", [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)]
         )
         store.submit(self.cur, user_id=a, problem_id="gomoku", track="main",
                      code="new code", now=NOW)
         self.assertIn(
-            "a", [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main")]
+            "a", [r["username"] for r in store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)]
         )
         active = store.active_submission(self.cur, user_id=a, problem_id="gomoku", track="main")
         self.assertFalse(active["frozen"])
@@ -312,7 +312,7 @@ class TestLadder(StoreCase):
         self.game(a, b, verdict="a_win")
         self.cur.execute("UPDATE submissions SET frozen_at=?", (NOW,))
         self.assertEqual(
-            store.ladder(self.cur, problem_id="gomoku", track="main"), []
+            store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False), []
         )
 
     def test_the_live_ladder_ignores_a_snapshot(self):
@@ -328,7 +328,7 @@ class TestLadder(StoreCase):
             (a, NOW),
         )
         self.assertEqual([r["username"] for r in store.ladder(
-            self.cur, problem_id="gomoku", track="main")], ["a"])
+            self.cur, problem_id="gomoku", track="main", frozen=True)], ["a"])
         live = store.live_ladder(self.cur, problem_id="gomoku", track="main")
         self.assertEqual({r["username"] for r in live}, {"a", "b"})
 
@@ -342,7 +342,7 @@ class TestLadder(StoreCase):
             " VALUES ('gomoku',?,1600,1,?)",
             (a, NOW),
         )
-        rows = store.ladder(self.cur, problem_id="gomoku", track="main")
+        rows = store.ladder(self.cur, problem_id="gomoku", track="main", frozen=True)
         self.assertEqual([r["username"] for r in rows], ["a"])
 
 
@@ -355,7 +355,7 @@ class TestLadderRecord(StoreCase):
 
     def rows(self):
         return {r["username"]: r for r in
-                store.ladder(self.cur, problem_id="gomoku", track="main")}
+                store.ladder(self.cur, problem_id="gomoku", track="main", frozen=False)}
 
     def test_wins_and_losses_are_counted_from_each_side(self):
         """`a_win` / `b_win` name a *side*, not a person.
@@ -683,10 +683,10 @@ class TestGameDetail(StoreCase):
         a, b = self.user("a"), self.user("b")
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at) VALUES ('other','O','versus','s.md',"
             " 'j.py','2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',"
-            " 60000,512,'fp',?)", (NOW,))
+            " 512,'fp',?)", (NOW,))
         rid = self.play(a, b)
         self.assertIsNotNone(self.detail(rid))
         self.assertIsNone(self.detail(rid, problem="other"))

@@ -254,7 +254,17 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
         # (a player's source is inline, but a resource like `renju.py` is a
         # file it may `import`). Named on each side rather than once at the top
         # level so the driver has no cross-references to resolve.
-        player["resources"] = list(pack.resources)
+        #
+        # **A resolver may add its own names**, and engineering does: a player
+        # there reads `heurena.json` itself, and the driver only copies a
+        # `judge.files` entry into a player's directory when that player names
+        # it. The resolver is the only side that knows a type's players read
+        # the seed, so this is where the addition belongs. Merged rather than
+        # overwritten, and the type's names come last so a pack cannot hide
+        # one behind its own `resources` list.
+        extra = player.pop("resources", None) or []
+        player["resources"] = list(pack.resources) + [
+            name for name in extra if name not in pack.resources]
         # `modelId` -> the contract's `modelRef`, an absolute path on the same
         # machine as the driver. The bytes never travel in JSON: a model is up
         # to 64 MiB and contract §1.3 ① says paths, not contents. `None` when
@@ -509,19 +519,40 @@ def _failed(cur, *, key: str, body: dict, now: str) -> str:
 
     The evaluation consumed machine time, so `dispatches` stays as claimed. The
     record ends with no outcome, which is the truth: there is no verdict to
-    store. The scheduler sees a finished game with no verdict and starts a
-    replacement for the match.
+    store.
+
+    **The advancer runs here too**, exactly as on the `ok:true` path. A
+    finished game with no verdict is still a game the match has to account
+    for: it needs a replacement, and three in a row must abort the match. Left
+    to the scheduler's one-second sweep, that was true only while the sweep
+    existed -- and a judge that crashes on every game would have stranded its
+    match the moment the sweep went away.
+
+    No try/except around the advancer, because the `ok:true` branch has none
+    either: an exception rolling this transaction back is the behaviour both
+    paths share, and `records.finish` is idempotent when the sandbox retries.
     """
     finished = records.finish(cur, key=key, now=now)
     if finished.status != "ok":
         return finished.status
+
+    record = finished.record
     error = body.get("error") or {}
     log.warning(
         "evaluation %s failed: %s %s",
-        finished.record.id,
+        record.id,
         error.get("kind", "unknown"),
         str(error.get("detail", ""))[:200],
     )
+
+    # Same lookup and same "absent is normal" rule as the `ok:true` path: the
+    # kind registry, not the versus table, decides whether anything can be
+    # advanced -- and a problem type with no advancer is a valid type.
+    cur.execute("SELECT kind FROM problems WHERE id=?", (record.problem_id,))
+    kind = cur.fetchone()[0]
+    advancer = _advancers.get(kind)
+    if advancer is not None:
+        advancer(cur, record_id=record.id, now=now, gate=_gate)
     return "ok"
 
 

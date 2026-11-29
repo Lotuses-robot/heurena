@@ -18,19 +18,39 @@ from __future__ import annotations
 import logging
 
 from heurena_server import migrations
-from heurena_server.core import clock, db, problems
+from heurena_server.core import clock, db, events, problems
 from heurena_server.dispatch import record as records
 
 log = logging.getLogger(__name__)
 
 
-def open_and_prepare(db_path: str, *, problems_dir: str, schemas) -> "object":
-    """Open a connection and leave it ready to serve. Never raises for a bad pack."""
+def open_and_prepare(db_path: str, *, problems_dir: str, schemas,
+                     register_types=None) -> "object":
+    """Open a connection and leave it ready to serve. Never raises for a bad pack.
+
+    `register_types` wires each problem type into `core.events`. It runs
+    **after** `events.reset()` and **before** `load_all`, and that position is
+    the whole reason it is a parameter rather than a call in `create_app`:
+    reset empties the type registry, so a registration made before this
+    function runs is gone by the time the loader asks which type answers for a
+    pack. Measured: without this, startup logged `no problems loaded` and the
+    platform came up empty -- because `events.on_loaded` raised
+    `TypeUnavailable` for every pack. The composition point still decides
+    *which* types exist (it passes the callback); this function only decides
+    *when* they are registered.
+    """
     conn = db.connect(db_path)
     db.create_schema(conn, schemas)
     migrations.run(conn)
+    # Empty the registry first: the events are in memory and this process may
+    # be a restart of one that had them. `load_all` re-registers every pack it
+    # accepts; anything left over from a previous pass would be a duplicate.
+    events.reset()
+    if register_types is not None:
+        register_types()
     with db.transaction(conn) as cur:
-        loaded = problems.load_all(cur, root=problems_dir, now=clock.now())
+        loaded = problems.load_all(cur, root=problems_dir, now=clock.now(),
+                                   on_loaded=events.on_loaded)
         invalidated = records.invalidate_all_on_restart(cur)
         filled = _backfill_submission_digests(cur)
     if filled:

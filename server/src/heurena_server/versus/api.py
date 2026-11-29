@@ -17,6 +17,7 @@ import json
 from heurena_server.core import api as core_api
 from heurena_server.core.errors import ApiError
 from heurena_server.versus import store
+from heurena_server.versus import type as versus_type
 from heurena_server.versus.rules import languages, outcomes
 
 GAMES_PER_MATCH = 10
@@ -75,15 +76,24 @@ def require_track(cur, problem_id: str, track: str) -> None:
 
 
 def track_status(cur, problem_id: str, track: str) -> str:
-    """`upcoming` / `ongoing` / `ended` for one track, as its ladder reports it.
+    """`upcoming` / `ongoing` / `ending` / `ended` for one track.
 
     The only place this is exposed is the ladder payload's `status` -- there is
     no copy on the `tracks` list in the problem's own payload, because the
     question "is this track still live" has exactly one answer and one home.
+
+    **This asks versus's own type object, not `core.events`.** Both end up in
+    the same place -- `versus.type.track_phases` -- but going through the
+    registry would make the data layer depend on which types happen to be
+    registered at the moment, and every unit test of the ladder would have to
+    build a whole app first. The registry is core's seam; inside versus, the
+    call is direct.
     """
-    if is_ended(cur, problem_id, track):
-        return "ended"
-    return _phase(cur, problem_id)
+    from heurena_server.core import clock
+
+    phases = versus_type.track_phases(
+        cur, problem_id=problem_id, now=clock.now())
+    return phases.get(track, "ongoing")
 
 
 # ── submissions ──────────────────────────────────────────────────────────────
@@ -367,12 +377,14 @@ def ladder(cur, *, problem_id: str, track: str, user_id: int | None) -> dict:
     """
     _require_problem(cur, problem_id)
     require_track(cur, problem_id, track)
+    frozen = track_status(cur, problem_id, track) == "ended"
     return _ladder_payload(
         cur,
         problem_id=problem_id,
         track=track,
         user_id=user_id,
-        rows=store.ladder(cur, problem_id=problem_id, track=track),
+        rows=store.ladder(cur, problem_id=problem_id, track=track,
+                          frozen=frozen),
     )
 
 
@@ -730,32 +742,6 @@ def _match_dict(cur, row) -> dict:
         "gamesCompleted": cur.fetchone()[0],
         "gamesTarget": GAMES_PER_MATCH,
     }
-
-
-def is_ended(cur, problem_id: str, track: str) -> bool:
-    """Whether this track has a frozen ladder -- what "ended" means for versus.
-
-    Public because core asks this question through the composition point; core
-    cannot see `rating_snapshots` (docs/server-模块划分.md §五).
-
-    Per track (L48): one track can be ended while another on the same problem
-    is still running, so the predicate takes the track rather than answering
-    for the whole problem.
-    """
-    cur.execute(
-        "SELECT 1 FROM rating_snapshots WHERE problem_id=? AND track=? LIMIT 1",
-        (problem_id, track),
-    )
-    return cur.fetchone() is not None
-
-
-
-def _phase(cur, problem_id: str) -> str:
-    from heurena_server.core import clock
-
-    cur.execute("SELECT starts_at FROM problems WHERE id=?", (problem_id,))
-    starts_at = cur.fetchone()[0]
-    return "upcoming" if clock.now() < starts_at else "ongoing"
 
 
 def _username(cur, user_id: int) -> str:

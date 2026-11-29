@@ -16,15 +16,23 @@ The third thing here is the transaction boundary. The scheduler used to run
 dispatch, versus, and core work inside one transaction, so a `KeyError` in
 versus rolled back the reclaim of expired evaluations -- and would do it again
 on every tick. A versus failure must not stop dispatch from recovering.
+
+The fourth is the failed-evaluation path. `dispatch.api._failed` settles a
+crashed evaluation and used to stop there, leaving the replacement game and the
+three-failure abort to the tick. `TestFailedEvaluationAdvances` drives that
+same `ok:false` entry point the sandbox uses; with the tick gone, nothing else
+would ever produce the next game.
 """
 
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from heurena_server.core import db
+from heurena_server.core import accounts, db
 from heurena_server.core.db import create_schema
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
+from heurena_server.dispatch import api as dispatch_api
+from heurena_server.dispatch import record as records
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 from heurena_server import scheduler
@@ -48,9 +56,9 @@ class Base(unittest.TestCase):
         self.cur = self.conn.cursor()
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            " VALUES ('gomoku','G','versus','s.md','judge.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW),
         )
 
@@ -200,9 +208,9 @@ class TestPushQueue(Base):
         """
         self.cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
+            " starts_at,ends_at,total_memory_mb,"
             " fingerprint,loaded_at)"
-            " VALUES ('solo','S','versus','s.md','judge.py',?,?,60000,512,'fp',?)",
+            " VALUES ('solo','S','versus','s.md','judge.py',?,?,512,'fp',?)",
             (iso(-86400), iso(86400), NOW))
         lonely = self.user("alice")
         # `user()` always submits to gomoku; move both rows so alice is on the
@@ -224,6 +232,130 @@ class TestPushQueue(Base):
                          "alice is alone on her problem")
         self.assertEqual(self.status_of(queued_bob), "running",
                          "gomoku is a different problem and has a free slot")
+
+
+class TestAbortReleasesTheGate(Base):
+    """The order inside `on_result`: abort frees the gate, then promote, then start.
+
+    This is the one ordering that is not interchangeable. `_promote` before the
+    `_start_games` that aborts sees a full gate and does nothing; the abort then
+    happens with no further step to act on it, and the queue waits forever.
+    Probe E4 measured it: `alice aborted | bob queued`.
+    """
+
+    def test_aborting_a_match_lets_the_queued_match_run(self):
+        # alice and bob are both in gomoku/main's pool, so bob needs no third
+        # player -- but he must not be in a match of his own while he waits, or
+        # `matches_one_active_per_user` rejects the second row.
+        alice, bob = self.user("alice"), self.user("bob")
+        doomed = self.match(alice, status="running")
+        advance.run(self.cur, now=NOW, gate=1)   # one live game for the match
+
+        # Two more failed evaluations, then the third arrives as the event.
+        for expected in (1, 2):
+            self.fail_next_game(doomed)
+            self.assertEqual(len(self.records_of(doomed)), expected + 1)
+
+        queued = self.match(bob)
+        # The third failure: this event is where the abort and the promotion
+        # both happen, and the order inside it decides whether bob runs.
+        self.fail_next_game(doomed)
+
+        self.assertEqual(self.status_of(doomed), "aborted")
+        end_reason = self.cur.execute(
+            "SELECT end_reason FROM matches WHERE id=?", (doomed,)).fetchone()[0]
+        self.assertEqual(end_reason, "repeated_failure")
+        self.assertEqual(self.status_of(queued), "running",
+                         "the abort freed the gate; promote must see it free")
+        self.assertEqual(len(self.records_of(queued)), 1,
+                         "the promoted match needs its first game in the same event")
+
+    def fail_next_game(self, match_id):
+        """Finish this match's newest game with no verdict, as a crash does."""
+        record_id = self.records_of(match_id)[-1]
+        self.cur.execute(
+            "UPDATE records SET state='finished' WHERE id=?", (record_id,))
+        advance.on_result(self.cur, record_id=record_id, now=NOW, gate=1)
+
+
+class TestFailedEvaluationAdvances(Base):
+    """`ok:false` from the sandbox must advance the match, not just settle.
+
+    `dispatch.api._failed` is the whole production path for a judge that
+    crashes or is wall-killed. It marks the record finished with no verdict --
+    and a finished game with no successor used to be repaired only by the
+    one-second tick. With the tick removed the match would sit with nothing in
+    flight, so these tests drive the same entry point the sandbox does.
+    """
+
+    TOKEN = "f" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.cur.execute(
+            "INSERT INTO sandboxes (token_hash,label,created_at) VALUES (?,?,?)",
+            (accounts.hash_token(self.TOKEN), "t", NOW))
+        dispatch_api.configure(handlers={}, problems_dir=".",
+                               advancers={"versus": advance.on_result})
+
+    def test_a_failed_evaluation_creates_the_next_game(self):
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        key = self.dispatch(record_id)
+
+        status = dispatch_api.result(
+            self.cur, token=self.TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "judge_crashed", "detail": "exit 1"}})
+
+        self.assertEqual(status, "ok")
+        self.assertEqual(len(self.records_of(match_id)), 2,
+                         "a crashed game must be replaced without the tick")
+        new_state = self.cur.execute(
+            "SELECT state FROM records WHERE id=?",
+            (self.records_of(match_id)[-1],)).fetchone()[0]
+        self.assertEqual(new_state, "created")
+
+    def test_three_failures_abort_the_match_through_the_event_path(self):
+        """The streak ceiling used to be reachable only from the tick."""
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        for _ in range(3):
+            key = self.dispatch(self.records_of(match_id)[-1])
+            dispatch_api.result(
+                self.cur, token=self.TOKEN, now=NOW,
+                body={"key": key, "ok": False,
+                      "error": {"kind": "wall_killed", "detail": "expired"}})
+
+        self.assertEqual(self.status_of(match_id), "aborted")
+        self.assertEqual(
+            self.cur.execute("SELECT end_reason FROM matches WHERE id=?",
+                             (match_id,)).fetchone()[0],
+            "repeated_failure")
+
+    def test_a_missing_advancer_is_not_an_error(self):
+        """A kind with no advancer is a normal state on the `ok:true` path; so here."""
+        dispatch_api.configure(handlers={}, problems_dir=".", advancers={})
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        key = self.dispatch(record_id)
+        status = dispatch_api.result(
+            self.cur, token=self.TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "judge_crashed", "detail": "exit 1"}})
+        self.assertEqual(status, "ok")
+        self.assertEqual(len(self.records_of(match_id)), 1,
+                         "no advancer, so nothing was advanced")
+
+    def dispatch(self, record_id):
+        """Claim `record_id` the way /work would, returning its key.
+
+        At every call site this is the match's only record still in 'created',
+        so `claim` cannot pick a different one -- the assertion is there to
+        make that premise fail loudly if a future test breaks it.
+        """
+        claimed = records.claim(
+            self.cur, token=self.TOKEN, now=NOW,
+            deadline=iso(60))
+        self.assertEqual(claimed.id, record_id)
+        return claimed.key
 
 
 class TestTickIsolation(Base):
