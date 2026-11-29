@@ -51,6 +51,19 @@ from heurena_server.core import packs
 #: would couple pack validation to one problem type.
 OUTCOME_FIELDS = ("result", "reason", "aTags", "bTags")
 
+#: The outcome fields per kind, and the fact that a kind is **missing from this
+#: table** is the signal that its outcome check does not exist yet.
+#:
+#: The research for the engineering type found the hole this table closes: the
+#: check was versus's fields written as a literal, so an engineering judge --
+#: whose outcome is `score`/`reason`/`tags` (contract §九) -- was reported as
+#: broken for answering its own contract. A kind with no entry is skipped
+#: rather than guessed at: a wrong error is worse than no check, because it
+#: teaches the author to ignore this tool.
+OUTCOME_FIELDS_BY_KIND: dict[str, tuple[str, ...]] = {
+    "versus": OUTCOME_FIELDS,
+}
+
 
 class Report:
     """Findings for one pack, printed at the end."""
@@ -116,7 +129,8 @@ def check(path: str) -> Report:
     if judge is not None:
         _check_entry_point(pack, judge, report)
         _check_budget(pack, judge, report)
-        _check_outcome_contract(pack, report)
+        if pack.kind in OUTCOME_FIELDS_BY_KIND:
+            _check_outcome_contract(pack, report)
         _check_tags(pack, judge, report)
     _check_view(pack, report)
 
@@ -395,7 +409,7 @@ def _check_judge_limits_stale(pack: packs.Pack, judge, report: Report) -> None:
 
 
 def _check_outcome_contract(pack: packs.Pack, report: Report) -> None:
-    """Every `finish` payload needs the four fields.
+    """Every `finish` payload needs the fields its own kind's contract names.
 
     Checked by reading the judge's source for the field names rather than by
     running a game: a judge builds its outcome in one place and returns it
@@ -404,9 +418,16 @@ def _check_outcome_contract(pack: packs.Pack, report: Report) -> None:
     and the tags joined the contract -- which is exactly the case that used to
     wedge a match.
 
+    Which fields those are comes from `OUTCOME_FIELDS_BY_KIND`, and the caller
+    only reaches this function for a kind in that table. A kind that is absent
+    is skipped **silently**: the alternative is checking an engineering judge
+    against versus's four names and reporting a correct pack as broken, which
+    the research document found to be the exact failure this seam had.
+
     A judge that builds its outcome somewhere this cannot see gets a warning,
     not an error, and `--check-pack` stays useful.
     """
+    fields = OUTCOME_FIELDS_BY_KIND[pack.kind]
     judge_path = os.path.join(pack.directory, pack.judge_path)
     try:
         with open(judge_path, encoding="utf-8") as f:
@@ -421,27 +442,34 @@ def _check_outcome_contract(pack: packs.Pack, report: Report) -> None:
                 if isinstance(key, ast.Constant) and isinstance(key.value, str):
                     keys.add(key.value)
 
-    missing = [field for field in OUTCOME_FIELDS if field not in keys]
+    missing = [field for field in fields if field not in keys]
     if missing:
         report.error(
             f"the judge never names {', '.join(missing)} in any dict, but "
-            f"every outcome must carry {', '.join(OUTCOME_FIELDS)} "
+            f"every outcome must carry {', '.join(fields)} "
             f"(see docs/server-题包格式.md §5.5). An outcome missing one is "
             f"settled as a failed evaluation: the game does not count and "
             f"three in a row abort the match."
         )
     else:
-        report.ok("the outcome carries all four required fields")
+        report.ok(f"the outcome carries all {len(fields)} required fields")
 
 
 def _check_tags(pack: packs.Pack, judge, report: Report) -> None:
     """`statsTags` should cover the tags the judge can emit.
 
-    Not an error when it does not: an undeclared tag is still counted, it
-    just does not appear in `/stats` until it first occurs. That makes a
-    client that renders a fixed set of rows quietly incomplete, which is worth
-    a warning and not worth refusing the pack.
+    **Versus only.** It calls `judge._tags(result, black)` -- a signature that
+    only the versus rule module defines. An engineering judge has no sides, so
+    calling it with `"a"`/`"b"` would report a warning about a function it was
+    never meant to have; the check simply does not apply.
+
+    Not an error when the vocabulary does not match: an undeclared tag is still
+    counted, it just does not appear in `/stats` until it first occurs. That
+    makes a client that renders a fixed set of rows quietly incomplete, which is
+    worth a warning and not worth refusing the pack.
     """
+    if pack.kind != "versus":
+        return
     tags_fn = getattr(judge, "_tags", None)
     if not callable(tags_fn):
         report.warn("judge has no `_tags()`; tag vocabulary not checked")

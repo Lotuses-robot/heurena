@@ -42,7 +42,6 @@ def build_from_server() -> dict:
                 "statement": "statement.md", "judge": "judge.py",
                 "startsAt": "2026-01-01T00:00:00Z",
                 "endsAt": "2027-01-01T00:00:00Z",
-                "estimatedDurationMs": 40000,
                 "limits": {"cpuMs": 10000, "wallMs": 60000,
                            "playerMemMb": 512, "procLimit": 8},
                 "judgeMemMb": 64,

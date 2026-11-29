@@ -58,7 +58,6 @@ REQUIRED = (
     "judge",
     "startsAt",
     "endsAt",
-    "estimatedDurationMs",
     "limits",
 )
 
@@ -108,7 +107,16 @@ EVALUATION_WALL_MULTIPLE = 2
 #: being subtracted when the comparison lived on the other side.
 EVALUATION_REPORT_OVERHEAD_MS = 5_000
 
-KNOWN_KINDS = frozenset({"versus"})
+#: The problem types a pack may declare. Each one has its own tables and its
+#: own handler; `problems.kind` has a CHECK mirroring this list, which is why a
+#: new kind is a schema migration and not just a line here.
+KNOWN_KINDS = frozenset({"versus", "engineering"})
+
+#: The largest seed an engineering pack may declare: `u64::MAX`, the type the
+#: seeds are (X14). They travel as decimal strings because u64 exceeds JSON's
+#: 2^53 exact-integer range, so a number would round on the way through any
+#: JavaScript client; the bound here is what a u64 reader can still parse.
+MAX_SEED = 2**64 - 1
 
 #: What a pack without a `tracks` field declares, and the value
 #: `migrations/002_tracks.sql` gives every pre-existing problem.
@@ -134,7 +142,6 @@ class Pack:
     judge_path: str
     starts_at: str
     ends_at: str
-    estimated_duration_ms: int
     limits: dict[str, int]
     resources: list[str]
     fingerprint: str
@@ -146,6 +153,23 @@ class Pack:
     #: when it has never occurred. Empty means "do not zero-fill": a pack that
     #: has not declared a vocabulary gets exactly what the counts say.
     stats_tags: tuple[str, ...] = ()
+
+    #: An engineering pack's fixed instance seeds, in decimal string form.
+    #:
+    #: The contest is "the same instances for everyone, one ruler": every
+    #: submission runs exactly these seeds, in this order, and that is what
+    #: makes two scores comparable (X14). Empty for a versus pack, which has no
+    #: such list -- the two kinds are checked against opposite rules below.
+    seeds: tuple[str, ...] = ()
+
+    #: An engineering pack's after-the-contest re-run, if it declares one.
+    #:
+    #: `(seeds, timeout_ms)`: a second seed list, and how long the whole system
+    #: test may run past `endsAt` before it is force-finished (X46). `None`
+    #: timeout means "use the default", which belongs to the engineering type
+    #: and not to the loader. `None` for the field itself means "no system
+    #: test", which is a different statement from an empty seed list.
+    system_test: tuple[tuple[str, ...], int | None] | None = None
 
     #: Memory the judge process may use, in MB. Optional in `meta.json`,
     #: defaulting to `DEFAULT_JUDGE_MEM_MB`.
@@ -258,11 +282,11 @@ def load_pack(directory: str) -> Pack:
     if raw["endsAt"] <= raw["startsAt"]:
         raise LoadError("endsAt must be after startsAt")
 
-    if not isinstance(raw["estimatedDurationMs"], int) or isinstance(
-            raw["estimatedDurationMs"], bool) or raw["estimatedDurationMs"] <= 0:
-        raise LoadError(
-            f"estimatedDurationMs must be a positive integer, "
-            f"got {raw['estimatedDurationMs']!r}")
+    seeds, system_test = _seeds_and_system_test(kind, raw)
+    # **After the required-field check, so a pack that predates a field is told
+    # which one is missing.** Read in the other order, `raw["limits"]` on a
+    # pack without it would be a `KeyError` and `load_all` would log an
+    # unexpected crash instead of the name of the field.
 
     limits = _limits(raw["limits"])
     judge_mem_mb = _judge_mem_mb(raw.get("judgeMemMb"))
@@ -293,8 +317,9 @@ def load_pack(directory: str) -> Pack:
         judge_path=raw["judge"],
         starts_at=raw["startsAt"],
         ends_at=raw["endsAt"],
-        estimated_duration_ms=raw["estimatedDurationMs"],
         limits=limits,
+        seeds=seeds,
+        system_test=system_test,
         resources=list(raw.get("resources", [])),
         view=view,
         stats_tags=tuple(stats_tags),
@@ -303,6 +328,100 @@ def load_pack(directory: str) -> Pack:
         directory=directory,
         tracks=_tracks(raw.get("tracks")),
     )
+
+
+def _seeds_and_system_test(
+        kind: str, raw: dict) -> tuple[tuple[str, ...], tuple[tuple[str, ...], int | None] | None]:
+    """Validate the fields only an engineering pack may have.
+
+    The two kinds are checked against **opposite** rules, and both directions
+    matter. An engineering pack without `seeds` has no instances to run; a
+    versus pack *with* one has declared something its games would silently
+    ignore -- a typo'd field name that happened to land on a real one would
+    otherwise look accepted and change nothing. Refusing both is what makes
+    "does this pack mean what it says" answerable from `meta.json` alone.
+
+    `systemTest` follows `seeds` (contract §十): it is that pack's second batch
+    of instances, so it has no meaning on a kind that has no first batch.
+    """
+    if kind != "engineering":
+        present = [name for name in ("seeds", "systemTest") if name in raw]
+        if present:
+            raise LoadError(
+                f"{', '.join(present)} is only for engineering packs, and this "
+                f"pack's kind is {kind!r}")
+        return (), None
+
+    if "seeds" not in raw:
+        raise LoadError("an engineering pack must declare seeds")
+    seeds = _seed_list("seeds", raw["seeds"])
+
+    # **Exactly one track** (X20). `MAX_TRACKS` is the platform-wide ceiling;
+    # engineering's is one, because a submission scores against one fixed seed
+    # list and a second track would mean a second leaderboard over the same
+    # instances with no rule saying how they relate. The check lives here, in
+    # the loader, not in `checkpack`: the author's tool is advisory, and a
+    # server that started with a two-track engineering pack would have to
+    # answer "which one is the score" at every read.
+    tracks = raw.get("tracks")
+    if tracks is not None and (not isinstance(tracks, list) or len(tracks) != 1):
+        raise LoadError(
+            "an engineering pack must declare exactly one track (X20), got "
+            f"{len(tracks) if isinstance(tracks, list) else type(tracks).__name__}")
+
+    system_test = raw.get("systemTest")
+    if system_test is None:
+        return seeds, None
+    if not isinstance(system_test, dict):
+        raise LoadError(
+            f"systemTest must be an object, got {type(system_test).__name__}")
+    if "seeds" not in system_test:
+        # An empty object is the tempting way to write "no system test"; the
+        # documented way is to leave the block out. Accepting `{}` would give
+        # the field two spellings and only one of them obvious at a glance.
+        raise LoadError("systemTest must declare seeds, or be left out entirely")
+    st_seeds = _seed_list("systemTest.seeds", system_test["seeds"])
+
+    timeout = system_test.get("timeoutMs")
+    if timeout is not None and (
+            not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0):
+        raise LoadError(
+            f"systemTest.timeoutMs must be a positive integer, got {timeout!r}")
+    return seeds, (st_seeds, timeout)
+
+
+def _seed_list(field: str, raw: object) -> tuple[str, ...]:
+    """One `seeds` array: non-empty, decimal strings within u64, no repeats.
+
+    Duplicates are refused because a seed **is** the instance: the same number
+    twice would run the identical input twice and count it twice, inflating a
+    score by repeating the part of it the submission happens to be good at.
+
+    `str.isdigit` is not the check: it accepts non-ASCII digits that
+    `int()` happens to parse but a u64 reader in another language would not,
+    and it accepts "007" and "0x10" ambiguities of spelling. A seed is the
+    shortest decimal spelling of a number, so that is what is accepted.
+    """
+    if not isinstance(raw, list):
+        raise LoadError(f"{field} must be a list, got {type(raw).__name__}")
+    if not raw:
+        raise LoadError(f"{field} must not be empty")
+    seen = set()
+    for item in raw:
+        if not isinstance(item, str) or not item.isascii() or not item.isdigit():
+            raise LoadError(
+                f"{field} must hold decimal strings, got {item!r}")
+        if len(item) > 1 and item[0] == "0":
+            raise LoadError(
+                f"{field} entry {item!r} has a leading zero; write the number "
+                f"the way it would be printed")
+        if int(item) > MAX_SEED:
+            raise LoadError(
+                f"{field} entry {item!r} is above u64::MAX ({MAX_SEED})")
+        if item in seen:
+            raise LoadError(f"{field} repeats the seed {item!r}")
+        seen.add(item)
+    return tuple(raw)
 
 
 def _limits(raw: object) -> dict[str, int]:
@@ -363,6 +482,8 @@ def evaluation_wall_ms(limits: dict[str, int]) -> int:
     record's deadline is computed from it. Three places that used to derive
     the number differently (`estimatedDurationMs x 2`, `LIMITS.wallMs`, and a
     deadline in `dispatch`) are now one function (`最终架构-isolate.md` §4.3).
+    `estimatedDurationMs` itself is gone from the pack format (X22): it was the
+    third clock, and the derivative below never actually used it.
 
     It is `EVALUATION_WALL_MULTIPLE x wallMs + EVALUATION_REPORT_OVERHEAD_MS`,
     which is strictly greater than `2 x wallMs` -- the contract's rule, and

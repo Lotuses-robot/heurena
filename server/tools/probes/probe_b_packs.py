@@ -112,7 +112,9 @@ def run(workdir, port, packs_dir):
         blob = json.dumps(page, ensure_ascii=False)
         check("no judge source in the page", "rpc_client" not in blob,
               "judge code leaked")
-        check("no meta in the page", "estimatedDurationMs" not in blob)
+        # Any `meta.json` key would do as the sentinel; `limits` is the one
+        # that stays in the format now that `estimatedDurationMs` is gone (X22).
+        check("no meta in the page", "playerMemMb" not in blob)
 
         print("4. a missing problem")
         for path in ("/api/problem/ghost",

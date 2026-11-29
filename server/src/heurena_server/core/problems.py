@@ -29,12 +29,21 @@ log = logging.getLogger(__name__)
 MAX_PLAYERS = 2
 
 
-def load_all(cur, *, root: str, now: str) -> list[str]:
+def load_all(cur, *, root: str, now: str, on_loaded=None) -> list[str]:
     """Load every pack under `root`. Returns the ids that loaded.
 
     A pack that fails validation is skipped with an error in the log. Packs in
     the database that are no longer on disk are left untouched -- moving a
     directory out is not a delete request.
+
+    `on_loaded` is how a problem type registers its time events. Passed in
+    rather than imported because core must not know the types (模块划分 §五);
+    `lifecycle` is the composition point that supplies it.
+
+    A pack whose type fails to register is **skipped, not fatal**. That is not
+    defensive programming: it is what lets the `engineering` kind ship in one
+    batch and the type that answers for it in the next. Without the guard, one
+    such pack in the directory would mean the server never starts.
     """
     loaded = []
     if not os.path.isdir(root):
@@ -62,6 +71,18 @@ def load_all(cur, *, root: str, now: str) -> list[str]:
         except _ImmutableChanged as exc:
             log.error("problem %s refused: %s", name, exc)
             continue
+        if on_loaded is not None:
+            try:
+                on_loaded(cur, pack=pack, now=now)
+            except Exception:
+                # The row is in the database but nothing will ever fire its
+                # events. Skipping the pack is the honest outcome: it is not
+                # loaded, and the operator sees why. Raising here would take
+                # every later problem down with it.
+                log.exception(
+                    "problem %s loaded but its type failed to register events",
+                    name)
+                continue
         loaded.append(pack.id)
 
     return loaded
@@ -99,13 +120,12 @@ def _upsert(cur, pack: packs.Pack, now: str) -> None:
     if row is None:
         cur.execute(
             "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
-            " starts_at,ends_at,estimated_duration_ms,total_memory_mb,"
-            " tracks,fingerprint,loaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " starts_at,ends_at,total_memory_mb,"
+            " tracks,fingerprint,loaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pack.id, pack.title, pack.kind, pack.statement_path,
                 pack.judge_path, pack.starts_at, pack.ends_at,
-                pack.estimated_duration_ms, memory_mb,
-                tracks_json, pack.fingerprint, now,
+                memory_mb, tracks_json, pack.fingerprint, now,
             ),
         )
         log.info("problem %s loaded", pack.id)
@@ -142,11 +162,11 @@ def _upsert(cur, pack: packs.Pack, now: str) -> None:
 
     cur.execute(
         "UPDATE problems SET title=?,kind=?,statement_path=?,judge_path=?,"
-        " starts_at=?,estimated_duration_ms=?,total_memory_mb=?,"
+        " starts_at=?,total_memory_mb=?,"
         " tracks=?,fingerprint=?,loaded_at=? WHERE id=?",
         (
             pack.title, pack.kind, pack.statement_path, pack.judge_path,
-            pack.starts_at, pack.estimated_duration_ms, memory_mb,
+            pack.starts_at, memory_mb,
             tracks_json, pack.fingerprint, now, pack.id,
         ),
     )

@@ -1,13 +1,16 @@
-"""The FastAPI application: routes, cookies, and the two composition points.
+"""The FastAPI application: routes, cookies, and the composition points.
 
 This file is the only place that knows about all three packages. It is also
-where two seams are wired:
+where the seams are wired:
 
     HANDLERS = {"versus": settle.apply}   -- what a result means
     core.problems' myTracks/myGames       -- what a problem page shows
+    versus.routes.register(app, ...)      -- versus's own HTTP surface (X12)
 
-Everything else is a thin adapter: read the request, open a transaction, call
-one function, serialise the answer.
+The routes that remain here are the ones a problem type does not own: auth,
+the problem list/detail/resources/view, and the sandbox endpoints. A type's
+handlers live in its package; this file only decides that the type exists and
+hands it the plumbing every handler shares.
 """
 
 from __future__ import annotations
@@ -22,20 +25,32 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from heurena_server import config as config_module
-from heurena_server.core import accounts, api as core_api, clock, db, errors, problems
+from heurena_server.core import accounts, api as core_api, clock, db, errors, events, problems
 from heurena_server.core import login_limit
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
 from heurena_server.dispatch import api as dispatch_api
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.engineering import advance as engineering_advance
+from heurena_server.engineering import resolve as engineering_resolve
+from heurena_server.engineering import routes as engineering_routes
+from heurena_server.engineering import settle as engineering_settle
+from heurena_server.engineering import type as engineering_type
+from heurena_server.engineering.schema import SCHEMA as ENGINEERING_SCHEMA
 from heurena_server.versus import advance as versus_advance
-from heurena_server.versus import api as versus_api, settle
-from heurena_server.versus import store as versus_store
+from heurena_server.versus import api as versus_api
+from heurena_server.versus import routes as versus_routes
+from heurena_server.versus import settle
+from heurena_server.versus import type as versus_type
 from heurena_server.versus.rules import languages as versus_languages
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 
 log = logging.getLogger(__name__)
 
-ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+#: Order is dependency order: every later schema may reference an earlier one.
+#: Engineering references `problems` (core) and `records` (dispatch), so it
+#: comes after both; it does not reference versus, but living last keeps the
+#: "types after the shared layers" reading simple.
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA, ENGINEERING_SCHEMA)
 
 COOKIE = "heurena_session"
 
@@ -61,11 +76,37 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     spelling -- correct whenever both run on Linux.
     """
     dispatch_api.configure(
-        handlers={"versus": settle.apply},
-        advancers={"versus": versus_advance.on_result},
+        handlers={"versus": settle.apply,
+                  "engineering": engineering_settle.apply},
+        advancers={"versus": versus_advance.on_result,
+                   "engineering": engineering_advance.on_result},
         problems_dir=problems_dir,
         gate=cfg.max_running_per_problem,
     )
+    # What core needs from a problem type: how to register its time events,
+    # and how to say what phase each track is in. The HTTP surface, the
+    # resolver and the settlement handler are wired above, against the
+    # registries that own them -- one object, four seams, and this is the one
+    # core owns.
+    #
+    # **The registration is a callable passed into startup, not a call here.**
+    # `lifecycle.open_and_prepare` empties the event registry (a restart may
+    # inherit one), and a registration made now would be wiped before the
+    # loader asks which type answers for a pack -- the measured result was
+    # `no problems loaded` and an empty platform. Passing the callback lets the
+    # composition point still decide *which* types exist while startup decides
+    # *when* they are registered.
+    def register_types() -> None:
+        events.register("versus", versus_type)
+        events.register("engineering", engineering_type)
+
+    # **Registered here too, for the test path.** A test passes its own `conn`
+    # and never enters `lifespan`, so nothing would register the types and
+    # `list_problems` would degrade every status to `ongoing`. The lifespan
+    # re-runs `register_types` after its `reset`, so production ends at the
+    # same state; here it is idempotent and only serves callers that skip
+    # startup.
+    register_types()
     dispatch_api.configure_models_dir(
         models_dir if models_dir is not None else cfg.models_dir,
         driver_path=(driver_models_dir if driver_models_dir is not None
@@ -90,7 +131,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             # That thread is the only one that ever touches it (L66).
             app.state.database = Database(
                 lambda: lifecycle.open_and_prepare(
-                    db_path, problems_dir=problems_dir, schemas=ALL_SCHEMAS
+                    db_path, problems_dir=problems_dir, schemas=ALL_SCHEMAS,
+                    register_types=register_types,
                 )
             )
             app.state.conn = None
@@ -391,12 +433,10 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     @app.get("/api/problem")
     async def problems_list(request: Request):
         def work(cur):
-            # "ended" is the versus answer, per track: a frozen ladder exists
-            # for it. Core does not know that, so it is passed in here -- the
-            # composition point.
-            return core_api.list_problems(
-                cur, now=clock.now(), tracks_of=versus_api.is_ended
-            )
+            # The phase comes from the problem type through `core.events`;
+            # core does not know what "ended" means for any of them. The type
+            # is registered once in `create_app`, below.
+            return core_api.list_problems(cur, now=clock.now())
         return await query(request, work)
     @app.get("/api/problem/{problem_id}")
     async def problem_detail(problem_id: str, request: Request):
@@ -414,8 +454,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         """
         def work(cur):
             detail = core_api.get_problem(
-                cur, problem_id=problem_id, now=clock.now(),
-                tracks_of=versus_api.is_ended
+                cur, problem_id=problem_id, now=clock.now()
             )
             # The languages a submission may name. **Not** a property of the
             # problem -- every problem offers the same set -- but the submit
@@ -479,322 +518,75 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
             headers={"Content-Disposition": 'inline; filename="view.js"'},
         )
 
-    # ── versus: submissions and matches ──────────────────────────────────────
+    # ── engineering ──────────────────────────────────────────────────────────
+    #
+    # **Registered before versus, and that order is load-bearing.** Three of
+    # engineering's paths are byte-for-byte versus's (`mysubmission` GET/PUT and
+    # `ladder`), because the contract puts every type under the same
+    # `/tracks/{track}/...` shape. FastAPI answers a path with the first route
+    # that matches it, so engineering's handlers -- which dispatch on
+    # `problems.kind` and call versus's API for a versus problem -- have to be
+    # the ones that match. Registered the other way round, versus's handler
+    # would win the path and an engineering submission would be written to
+    # versus's table. See `engineering/routes.py`'s module docstring.
+    engineering_routes.register(
+        app,
+        cfg=cfg,
+        clock=clock,
+        query=query,
+        require_user=require_user,
+        current_user=current_user,
+        body_of=body_of,
+        require_json=require_json,
+        models_dir_of=dispatch_api.models_dir,
+    )
 
-    @app.get("/api/problem/{problem_id}/tracks/{track}/mysubmission")
-    async def get_submission(problem_id: str, track: str, request: Request):
-        user_id = await require_user(request)
-        def work(cur):
-            return versus_api.get_submission(
-                cur, user_id=user_id, problem_id=problem_id, track=track
-            )
-        return await query(request, work)
-    #: The three endpoints that can make a queued match promotable. Each calls
-    #: `push_queue` in its own transaction after the write, so the promotion
-    #: happens now rather than on the next scheduler tick. All three run it
-    #: unconditionally: the promotion depends on the global queue head, so
-    #: "this problem changed" does not narrow it down.
-    def nudge(cur, now: str) -> None:
-        versus_advance.push_queue(
-            cur, now=now, gate=cfg.max_running_per_problem)
+    # ── versus ───────────────────────────────────────────────────────────────
+    #
+    # The handlers live in versus's own package (X12): a type owns its HTTP
+    # surface. What is handed over here is the plumbing above -- `query` owns
+    # where the connection lives, the auth helpers read the cookie, `body_of`
+    # carries the body cap -- plus the resolved model directory. They are
+    # closures over this function's state, so passing them is the only way to
+    # share one implementation instead of growing a second.
+    versus_routes.register(
+        app,
+        cfg=cfg,
+        clock=clock,
+        query=query,
+        require_user=require_user,
+        current_user=current_user,
+    )
 
-    @app.put("/api/problem/{problem_id}/tracks/{track}/mysubmission")
-    async def put_submission(problem_id: str, track: str, request: Request):
-        """Store a submission: code, language, and optionally `model.bin`.
-
-        **Two content types, on purpose** (`规格-model.bin提交.md` §3.3):
-
-            application/json      {"code": ..., "language": ...}
-                                  the original client; still exactly right
-                                  when there is no model
-
-            multipart/form-data   code / language / model (a file, optional)
-                                  the only way to send a 64 MiB model without
-                                  base64 (which would be 85 MiB on the wire)
-
-        The content-type check is not the JSON-only middleware below any more:
-        this route is the one exception, because a browser's form upload cannot
-        declare itself JSON, and a CSRF attacker cannot forge a multipart body
-        either (the `SameSite=Lax` cookie + the same-origin rule are what stop
-        it, not the content type -- see docs/server-接口契约.md).
-        """
-        user_id = await require_user(request)
-        ctype = request.headers.get("content-type", "")
-        now = clock.now()
-
-        if ctype.startswith("multipart/form-data"):
-            code, language, model = await _multipart_submission(request)
-        else:
-            require_json(request)
-            payload = await body_of(request)()
-            code = payload.get("code")
-            language = payload.get("language")
-            model = None
-
-        # The blobs freed by collection are unlinked **after** `query` returns,
-        # which means after the transaction committed. Deleting them inside
-        # would unlink a file the rollback then restores as a row.
-        #
-        # The model blob itself is written here too: the directory is a
-        # deployment setting this module owns, and `versus` may not import
-        # `dispatch.api` for it (docs/server-模块划分.md §五).
-        collected: list = []
-
-        def work(cur):
-            result = versus_api.put_submission(
-                cur,
-                user_id=user_id,
-                problem_id=problem_id,
-                track=track,
-                code=code,
-                language=language,
-                now=now,
-                max_bytes=cfg.code_max_bytes,
-                model=model,
-                collected=collected,
-            )
-            if result["modelHash"] is not None:
-                # Content-addressed, so two players with the same model share
-                # one file and a revive rewrites the one that was collected.
-                #
-                # Keyed on the **hash**, not on `model is not None`: an empty
-                # upload is normalised to "no model" inside `put_submission`,
-                # so a 0-byte file has no hash and must not become
-                # `None.bin` on disk.
-                versus_store.write_model_file(
-                    dispatch_api.models_dir(),
-                    digest=result["modelHash"], content=model)
-            nudge(cur, now)
-            return result
-
-        try:
-            return await query(request, work)
-        finally:
-            if collected:
-                versus_api.collect_model_files(
-                    dispatch_api.models_dir(), collected)
-
-    async def _multipart_submission(request: Request):
-        """Read the three parts of a submission form.
-
-        **`Content-Length` is checked before the body is read.** `body_of` has
-        no limit and the design's measurement was 170.7 MiB of peak memory for
-        a 64 MiB upload through `json.loads` (`规格-model.bin提交.md` §3.4);
-        multipart streams most of that away, but an unbounded reader is still
-        an unbounded allocation. The limit is the code's allowance plus a
-        model's plus 1 MiB of framing -- a correct request cannot exceed it.
-
-        The model part is read into memory, not spooled to a temp file: 64 MiB
-        is fine on a machine that admits 512 MB players, and the bytes are
-        written once to their content-addressed home anyway.
-
-        A malformed multipart body is a 400, and `python-multipart` missing is
-        a 500 with a message that says so -- FastAPI's own message ("install
-        python-multipart") points at the wrong layer when the deployment forgot
-        the dependency.
-        """
-        declared = request.headers.get("content-length")
-        limit = cfg.code_max_bytes + versus_store.MODEL_MAX_BYTES + 1024 * 1024
-        if declared is not None:
-            try:
-                if int(declared) > limit:
-                    raise errors.ApiError(
-                        413, "request_too_large",
-                        f"请求体超过 {limit} 字节（代码 + model.bin + 表单开销）")
-            except ValueError:
-                raise errors.ApiError(
-                    400, "bad_request", "Content-Length 不是整数") from None
-
-        try:
-            form = await request.form(max_files=1, max_fields=8)
-        except Exception as exc:                    # noqa: BLE001
-            raise errors.ApiError(
-                400, "bad_request", f"multipart 解析失败：{exc}") from exc
-
-        try:
-            code = form.get("code")
-            language = form.get("language")
-            upload = form.get("model")
-            model = None
-            if upload is not None and not isinstance(upload, str):
-                model = await upload.read()
-                if len(model) > versus_store.MODEL_MAX_BYTES:
-                    raise errors.ApiError(
-                        413, "model_too_large",
-                        f"model.bin 超过 "
-                        f"{versus_store.MODEL_MAX_BYTES // (1024 * 1024)} MiB")
-            elif isinstance(upload, str):
-                # A text part named `model` is a client bug; refuse rather than
-                # encode a string as if it were bytes.
-                raise errors.ApiError(
-                    400, "bad_request", "model 必须作为文件上传，不能是文本字段")
-        finally:
-            await _close_form(form)
-        return code, language, model
-
-    async def _close_form(form) -> None:
-        """Release the spooled temp files `request.form()` created."""
-        close = getattr(form, "close", None)
-        if close is not None:
-            await close()
-
-    @app.get("/api/problem/{problem_id}/tracks/{track}/match")
-    async def get_match(problem_id: str, track: str, request: Request):
-        user_id = await require_user(request)
-        def work(cur):
-            return versus_api.get_match(
-                cur, user_id=user_id, problem_id=problem_id, track=track
-            )
-        return await query(request, work)
-    @app.post("/api/problem/{problem_id}/tracks/{track}/match", status_code=201)
-    async def post_match(problem_id: str, track: str, request: Request):
-        user_id = await require_user(request)
-        now = clock.now()
-        def work(cur):
-            versus_api.post_match(
-                cur, user_id=user_id, problem_id=problem_id, track=track,
-                now=now
-            )
-            # Promote *before* reading the response. With an opponent already
-            # in the pool this match becomes running right here, and the
-            # caller must be told that: answering `queued` and then flipping
-            # to running a moment later is a lie the client cannot detect.
-            nudge(cur, now)
-            # Re-read: the state is what it is after the nudge.
-            return versus_api.get_match(
-                cur, user_id=user_id, problem_id=problem_id, track=track)
-        return await query(request, work)
-    @app.delete("/api/problem/{problem_id}/tracks/{track}/match")
-    async def delete_match(problem_id: str, track: str, request: Request):
-        user_id = await require_user(request)
-        now = clock.now()
-        def work(cur):
-            versus_api.delete_match(
-                cur, user_id=user_id, problem_id=problem_id, track=track,
-                now=now
-            )
-            nudge(cur, now)
-        await query(request, work)
-        return Response(status_code=204)
-
-    @app.get("/api/problem/{problem_id}/tracks/{track}/ladder")
-    async def ladder(problem_id: str, track: str, request: Request):
-        user_id = await current_user(request)
-        def work(cur):
-            return versus_api.ladder(
-                cur, problem_id=problem_id, track=track, user_id=user_id
-            )
-        return await query(request, work)
-    @app.get("/api/problem/{problem_id}/tracks/{track}/ladder/live")
-    async def ladder_live(problem_id: str, track: str, request: Request):
-        user_id = await current_user(request)
-        def work(cur):
-            return versus_api.live_ladder(
-                cur, problem_id=problem_id, track=track, user_id=user_id
-            )
-        return await query(request, work)
-    @app.get("/api/problem/{problem_id}/tracks/{track}/games")
-    async def games(problem_id: str, track: str, request: Request,
-                    page: int = 1, limit: int = 20, by: str | None = None):
-        # Login required (L52): the feed is not public, even though `by` is
-        # optional. Without `by` it is the whole track's games.
-        await require_user(request)
-        def work(cur):
-            return versus_api.games(
-                cur, problem_id=problem_id, track=track,
-                page=page, limit=limit, by=by,
-            )
-        return await query(request, work)
     # ── sandbox ──────────────────────────────────────────────────────────────
-
     def bearer(request: Request) -> str:
         header = request.headers.get("authorization", "")
         if not header.startswith("Bearer "):
             raise errors.ApiError(401, "unauthorized", "missing bearer token")
         return header[len("Bearer "):]
 
-    @app.get("/api/problem/{problem_id}/tracks/{track}/history")
-    async def track_history(problem_id: str, track: str, request: Request,
-                            by: str):
-        """One player's timeline on a track: submissions and games, merged.
+    def resolve_files(cur, files: dict) -> dict:
+        """Read a record's `files` with the resolver its problem type owns.
 
-        **Every event a chart needs, nothing else.** No pagination: the whole
-        series is what a curve is drawn from, and the largest player here has
-        1250 events -- about 200 KB.
+        **The record's shape is the only signal `dispatch.work` hands over.**
+        A versus record names its files `player_a.*` / `player_b.*`; an
+        engineering record names its one file `main.*` (X11: the resolver is
+        per type, and the filename is what tells them apart). Choosing here,
+        at the composition point, is what keeps `dispatch` from importing
+        either type -- it receives one callable and calls it, as it always has.
 
-        `result` is stated from the player's side (`win` / `loss`), unlike the
-        track feed's neutral `a_win` / `b_win`: a timeline has one subject.
-
-        **`by` is required.** A timeline belongs to one player; a merged feed
-        of everybody's events is not a thing anyone plots.
+        The alternative the spec sketched -- a `resolvers={kind: fn}` registry
+        inside `dispatch.work` -- is the same decision moved one layer down and
+        needs `work` to learn `problems.kind`. Reading the shape is exact for
+        both types today (versus never writes `main.*`, engineering never
+        writes `player_*`), and a record with neither resolves to an empty
+        player set, which the driver rejects loudly rather than running the
+        wrong code.
         """
-        await require_user(request)
-        def work(cur):
-            return versus_api.history(
-                cur, problem_id=problem_id, track=track, by=by,
-            )
-        return await query(request, work)
-    @app.get("/api/problem/{problem_id}/stats")
-    async def problem_stats(problem_id: str, request: Request,
-                            track: str | None = None):
-        """Counts over finished games: the whole problem, or one track.
+        if any(name.startswith("main.") for name in files):
+            return engineering_resolve.resolve_files(cur, files)
+        return versus_api.resolve_files(cur, files)
 
-        **No per-player mode.** A player's record is a different resource
-        with its own shape -- the ladder row's `current` block, or one game
-        list -- and folding it in here produced two meanings for one set of
-        keys (L64). Asking for a person here is not a filter, it is a
-        different question.
-
-        Not login-gated: the numbers summarise the same games the ladder
-        shows, and the ladder is public.
-        """
-        def work(cur):
-            return versus_api.stats(
-                cur, problem_id=problem_id, track=track
-            )
-        return await query(request, work)
-    @app.get("/api/problem/{problem_id}/submission/{submission_id}")
-    async def submission_detail(problem_id: str, submission_id: int,
-                                request: Request):
-        """One program: its identity and its complete record (L64).
-
-        The path *is* the resource, and it is **singular** like
-        `/record/{recordId}` and `/tracks/{track}/submission`: there is no
-        collection endpoint. A submission is reached by its id or through a
-        player's history, and a bare listing would either publish everyone's
-        programs or return nothing useful. FastAPI answers 404 for the bare
-        path; that is the intended answer, not a gap.
-        """
-        # Optional login: anonymous readers get the public record, the
-        # author also gets `code` (L64).
-        viewer_id = await current_user(request)
-        def work(cur):
-            return versus_api.submission_stats(
-                cur, problem_id=problem_id, submission_id=submission_id,
-                viewer_id=viewer_id)
-        return await query(request, work)
-    @app.get("/api/problem/{problem_id}/record/{record_id}")
-    async def game_detail(problem_id: str, record_id: int, request: Request):
-        """One finished game, addressed by its record id.
-
-        **No track segment.** A record id is globally unique and a game
-        belongs to exactly one track, so a `{track}` in the path could only
-        agree or 404 -- never add information. The response carries `track`
-        for a client that wants to know which contest it was.
-
-        The problem stays in the path because the response's `data` is the
-        **pack's** shape (L57): "a record of gomoku" and "a record of some
-        other problem" are different resources even though the id space is
-        shared.
-
-        Login required, like the feed it belongs to (L52).
-        """
-        await require_user(request)
-        def work(cur):
-            return versus_api.game_detail(
-                cur, problem_id=problem_id, record_id=record_id
-            )
-        return await query(request, work)
     @app.get("/api/sandbox/work")
     async def sandbox_work(request: Request):
         token = bearer(request)
@@ -821,7 +613,9 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                         # A record may store submission ids rather than code
                         # (L63); this is where the two halves meet, which is
                         # why the resolver is injected here and not imported.
-                        resolve_files=versus_api.resolve_files,
+                        # `resolve_files` above picks the type by file shape
+                        # (X11).
+                        resolve_files=resolve_files,
                     )
                 # One short transaction per attempt, not one around the wait:
                 # holding `BEGIN IMMEDIATE` for the 30-second hold would block

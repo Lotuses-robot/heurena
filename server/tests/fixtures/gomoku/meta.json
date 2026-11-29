@@ -5,7 +5,6 @@
   "judge": "judge.py",
   "startsAt": "2026-01-01T00:00:00Z",
   "endsAt": "2027-01-01T00:00:00Z",
-  "estimatedDurationMs": 60000,
   "limits": {
     "cpuMs": 15000,
     "wallMs": 20000,
