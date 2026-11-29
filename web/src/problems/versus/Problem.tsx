@@ -1,104 +1,17 @@
 import { Form, Link, useActionData, useLoaderData, useNavigate, useParams } from "react-router";
-import MarkdownView from "../components/MarkdownView";
+import MarkdownView from "../../ui/MarkdownView";
 import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
-import { api } from "../api/client";
-import { DiffElement, SubmissionLink } from "../components/Utils.js";
-import { formatBytes, roundTo } from "./Utils.js";
-import EloRating from "../components/EloRating.js";
-import type { MySubmission, SubmissionReceipt, Track } from "../api/types.js";
-
-type Match = {
-    id: number,
-    status: string,
-    queuedAt: string,
-    startedAt: string | null,
-    gamesCompleted: number,
-    gamesTarget: number,
-};
-type Submission = {
-    id: number,
-    submittedAt: string,
-    sizeBytes: number,
-    frozen: boolean,
-    codeHash: string,
-    language: string,
-    // 后四个字段见 `docs/04-前端/接口变更-前端清单.md` §3.2。
-    // `modelBytes` 在两个来源里含义不同：`/mysubmission` 报的是模型**本身**
-    // 多大，提交回执报的是**这次扣了多少配额**（沿用上一次模型时为 0）。
-    // `SubmitStatus` 因此优先读 `/mysubmission`。
-};
-type Game = {
-    recordId: number,
-    track: string,
-    finishedAt: string,
-    playerA: string,
-    playerB: string,
-    codeHashA: string,
-    codeHashB: string,
-    languageA: string,
-    languageB: string,
-    submissionA: string,
-    submissionB: string,
-    result: string,
-    ratingABefore: number,
-    ratingAAfter: number,
-    ratingBBefore: number,
-    ratingBAfter: number,
-};
-type User = {
-    id: number,
-    username: string,
-    isAdmin: boolean
-};
-type LadderItem = {
-    rank: number,
-    username: string,
-    rating: number,
-    wins: number,
-    losses: number,
-    draws: number,
-    gamesPlayed:number,
-    lastSubmitAt: string,
-    lastGameAt: string,
-    current: {
-        codeHash: string,
-        language: string,
-        wins: number,
-        draws: number,
-        losses: number,
-        submissionId: number,
-        submittedAt: string,
-    }
-};
-type Ladder = {
-    status: string,
-    items: LadderItem[]
-};
-type Live = {
-    games?: { items: Game[] },
-    submission?: SubmissionMeta | null,
-    match?: Match | null,
-    ladder?: Ladder | null
-};
-
-/**
- * 我在这条赛道上的提交：`Submission` 加上模型和配额。
- *
- * 单独起个名字（而不是把 `Submission` 加宽）是因为 `Live.submission` 的
- * 形状是由 `/mysubmission` 决定的，而它现在确实多返回这四个字段
- * （清单 §3.2）。名字叫 Meta 是为了和「时间线里的提交事件」区分。
- */
-type SubmissionMeta = Submission & Pick<MySubmission,
-    'modelBytes' | 'modelHash' | 'quotaUsedBytes' | 'quotaTotalBytes'>;
-
-/** 提交失败时 action 返回的形状（服务端的 `{"error": {...}}` 原样带上）。 */
-type SubmitError = { error: { code?: string, message?: string } };
-
-/** 表单动作的返回值（`Problem.action.ts`）。 */
-type ActionResult =
-    | { type: 'submit', track: string, data: SubmissionReceipt | SubmitError }
-    | { type: 'match', data: { match: Match } }
-    | null;
+import { api } from "../../api/client";
+import { DiffElement, SubmissionLink } from "./ui.js";
+import { formatBytes, formatMiB, roundTo } from "../../lib/format.js";
+import EloRating from "./ui.js";
+import type {
+    ActionResult, Game, Ladder, LadderItem, Live, Match, SubmissionMeta, SubmitError,
+} from "./types.js";
+import type { SubmissionReceipt } from "./types.js";
+import type { Track } from "../shared/types.js";
+import { CODE_MAX_BYTES } from "../shared/constants.js";
+import type { Account } from "../../api/session.js";
 
 /**
  * 这份回执是不是失败。
@@ -117,9 +30,6 @@ function isSubmitError(data: SubmissionReceipt | SubmitError): data is SubmitErr
  * 白传一遍，服务端检查才是真正的门。
  */
 const MODEL_MAX_BYTES = 64 * 1024 * 1024;
-
-/** 代码上限，和 `server/.../config.py` 的 `code_max_bytes` 一致。 */
-const CODE_MAX_BYTES = 256 * 1024;
 
 function MatchRouter({ submission, match, actionData, track }: { submission: SubmissionMeta | null, match: Match | null, actionData: ActionResult, track: string }) {
     if (actionData?.type && actionData.type === 'match') {
@@ -165,7 +75,7 @@ function MatchRouter({ submission, match, actionData, track }: { submission: Sub
  * 3. **配额与模型状态**：读 `/mysubmission` 的四个字段。
  */
 function SubmitRouter({ user, actionData, track, live, languages, codeMaxBytes }: {
-    user: null | User,
+    user: null | Account,
     actionData: ActionResult,
     track: string,
     live: Live,
@@ -378,7 +288,7 @@ function SubmitStatus({ submission, model }: {
     );
 }
 
-function ResourcesTable({ id, files, user }: { id: string, files: { name: string, sizeBytes: number }[] | null, user: User | null }) {
+function ResourcesTable({ id, files, user }: { id: string, files: { name: string, sizeBytes: number }[] | null, user: Account | null }) {
     const gameElements: ReactElement[] = [];
     if (files && files?.forEach && user) {
         files.forEach(e => {
@@ -405,7 +315,7 @@ function ResourcesTable({ id, files, user }: { id: string, files: { name: string
     );
 }
 
-function LadderTable({ id, ladder, user, refLive, track }: { id:string, ladder: Ladder | null, user: null | User, refLive: RefObject<Live>, track: string }) {
+function VersusLadderTable({ id, ladder, user, refLive, track }: { id:string, ladder: Ladder | null, user: null | Account, refLive: RefObject<Live>, track: string }) {
     const items = ladder?.items;
     const ladderElements: ReactElement[] = [];
     const oldLadder = new Map<string, LadderItem>();
@@ -463,7 +373,7 @@ function LadderTable({ id, ladder, user, refLive, track }: { id:string, ladder: 
         </div>
     );
 }
-function MiniGamesTable({ id, games, user, track }: { id: string, games: Game[] | null, user: User | null, track: string }) {
+function MiniGamesTable({ id, games, user, track }: { id: string, games: Game[] | null, user: Account | null, track: string }) {
     const gameElements: ReactElement[] = [];
     if (games && games?.forEach && user) {
         games.forEach(e => {
@@ -570,7 +480,7 @@ const pages = ['Description', 'Ladder', 'Games'];
 function PageSwitchButton({ type, status, setStatus }: { type: number, status: number, setStatus: (type: number) => void }) {
     return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ pages[type] }</button>
 }
-async function upgradeLive(id: string, base: { user: User }, status: number, trackId: string): Promise<Live> {
+async function upgradeLive(id: string, base: { user: Account }, status: number, trackId: string): Promise<Live> {
     const out: Live = {};
     if (base.user) {
         if (status === 0) {
@@ -589,7 +499,7 @@ async function upgradeLive(id: string, base: { user: User }, status: number, tra
     return out;
 }
 
-export default function Problem() {
+export default function VersusProblem() {
     const initData = useLoaderData();
     const actionData = useActionData() as ActionResult;
     const params = useParams();
@@ -714,7 +624,7 @@ export default function Problem() {
                     </div>
                 ), (
                     <div className="container">
-                        <LadderTable id={ params.id } ladder={ live?.ladder ?? null } user={ base.user } refLive={refLive} track={currentTrack.id} />
+                        <VersusLadderTable id={ params.id } ladder={ live?.ladder ?? null } user={ base.user } refLive={refLive} track={currentTrack.id} />
                     </div>
                 ), (
                     <div className="container">
@@ -750,12 +660,6 @@ const LEVEL_TEXT = {
     danger: '快用完了——配额不会退还，用完就传不了新模型。',
 };
 
-
-/** Fixed MiB: quotas are always large numbers, so a unit that moves around
- * makes them hard to compare. */
-function formatMiB(bytes: number): string {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
 
 export function QuotaBar({ used, total, label }: { used: number; total: number; label?: string }) {
     if (!Number.isFinite(total) || total <= 0) {

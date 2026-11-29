@@ -10,3 +10,8 @@ export function formatBytes(bytes: number): string {
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
     return `${Math.round(bytes)} B`;
 }
+
+/** 固定用 MiB：配额和模型都是大数，单位跟着数值跑就没法互相比较。 */
+export function formatMiB(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}

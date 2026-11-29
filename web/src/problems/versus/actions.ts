@@ -1,5 +1,5 @@
 import { type Params } from "react-router";
-import { api } from "../api/client";
+import { api } from "../../api/client";
 
 /**
  * 题目页表单的统一入口。两种 `type`：

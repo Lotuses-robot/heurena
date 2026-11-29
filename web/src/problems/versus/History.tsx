@@ -1,10 +1,10 @@
 /** `/problem/:id/:track/history?user=<name>` */
 import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type TouchEvent } from 'react';
 import { Link, useLoaderData } from 'react-router';
-import { api } from '../api/client';
-import { SubmissionLink } from '../components/Utils';
-import type { HistoryGameEvent, HistoryResponse, HistorySubmitEvent } from '../api/types';
-import EloRating from '../components/EloRating';
+import { api } from '../../api/client';
+import { SubmissionLink } from './ui';
+import type { HistoryGameEvent, HistoryResponse, HistorySubmitEvent } from './types';
+import EloRating from './ui';
 
 
 // ── data: events to points and segments ─────────────────────────────
@@ -544,7 +544,7 @@ type FetchState = {
     data: HistoryResponse | null;
 };
 
-export default function History() {
+export default function VersusHistory() {
     const data = useLoaderData();
 
     const problem = data.problem;

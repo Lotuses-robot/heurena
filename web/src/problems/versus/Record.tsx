@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useLoaderData, useParams } from "react-router";
-import { CopyButton, DiffElement, TableRow } from "../components/Utils.js";
-import EloRating from "../components/EloRating.js";
-import { api } from "../api/client.js";
+import { CopyButton, DiffElement, ModelBadge } from "./ui.js";
+import { TableRow } from "../../ui/TableRow.js";
+import EloRating from "./ui.js";
+import { api } from "../../api/client.js";
 
 function Vanilla({ node }: { node: HTMLElement }) {
     return (
@@ -73,7 +74,7 @@ function ModelCompare({ problemId, sidA, sidB, playerA, playerB }: {
     );
 }
 
-export default function Record() {
+export default function VersusRecord() {
     const data = useLoaderData();
     const {render, record, problem} = data;
     const params = useParams();
@@ -112,25 +113,4 @@ export default function Record() {
             </div>
         </div>
     )
-}
-
-/** Fixed MiB: quotas are always large numbers, so a unit that moves around
- * makes them hard to compare. */
-function formatMiB(bytes: number): string {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-export function ModelBadge({ modelBytes, modelHash }: {
-    modelBytes: number;
-    modelHash: string | null;
-}) {
-    if (!modelHash || modelBytes <= 0) {
-        return <span className="muted">无模型</span>;
-    }
-    return (
-        <span title={`sha256: ${modelHash}`}>
-            {formatMiB(modelBytes)}
-            {' '}<code className="model-hash-short">{modelHash.slice(0, 7)}</code>
-        </span>
-    );
 }

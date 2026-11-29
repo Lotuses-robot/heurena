@@ -1,39 +1,4 @@
 /**
- * 接口返回类型 —— 与 `docs/server-接口契约.md` 保持一致。
- *
- * 为什么手写而不是从 OpenAPI 生成：Server 目前没有导出 OpenAPI schema，
- * 而这里只有几个形状。等接口稳定后再考虑 `openapi-typescript` 自动生成。
- */
-
-/** `status` 的三个取值，含义见契约 §`GET /api/problem`。 */
-export type ProblemStatus = 'upcoming' | 'ongoing' | 'ended';
-
-/** 题目列表里的一项（`GET /api/problem` 的 `items[]`）。 */
-export type ProblemSummary = {
-    id: string;
-    title: string;
-    status: ProblemStatus;
-    startsAt: string;
-    endsAt: string;
-};
-
-/** `GET /api/problem` 的响应体。 */
-export type ProblemListResponse = {
-    items: ProblemSummary[];
-};
-
-/**
- * 题目详情里的一条赛道（`GET /api/problem/{id}` 的 `tracks[]`）。
- *
- * `id` 是稳定的短标识（`ai` / `main`），用它拼 URL；`name` 是给人看的
- * （「AI 赛道」），只用来显示。现有代码里两者混用过，新代码一律分开。
- */
-export type Track = {
-    id: string;
-    name: string;
-};
-
-/**
  * 我在某条赛道上的当前提交（`GET .../mysubmission`）。
  *
  * 后四个字段是 2026-11-25 加的，见 `docs/04-前端/接口变更-前端清单.md` §3.2。
@@ -56,6 +21,92 @@ export type MySubmission = {
     quotaUsedBytes: number;
     quotaTotalBytes: number;
 };
+
+/** 我在这条赛道上的提交：`MySubmission` 的元数据加上模型和配额。 */
+export type SubmissionMeta = {
+    id: number;
+    submittedAt: string;
+    sizeBytes: number;
+    frozen: boolean;
+    codeHash: string;
+    language: string;
+} & Pick<MySubmission,
+    'modelBytes' | 'modelHash' | 'quotaUsedBytes' | 'quotaTotalBytes'>;
+
+/** 一次匹配（`GET .../match`）。 */
+export type Match = {
+    id: number,
+    status: string,
+    queuedAt: string,
+    startedAt: string | null,
+    gamesCompleted: number,
+    gamesTarget: number,
+};
+
+/** 对局流里的一行（`GET .../games`）。 */
+export type Game = {
+    recordId: number,
+    track: string,
+    finishedAt: string,
+    playerA: string,
+    playerB: string,
+    codeHashA: string,
+    codeHashB: string,
+    languageA: string,
+    languageB: string,
+    submissionA: string,
+    submissionB: string,
+    result: string,
+    ratingABefore: number,
+    ratingAAfter: number,
+    ratingBBefore: number,
+    ratingBAfter: number,
+};
+
+/** 榜单上的一行（`GET .../ladder` 的 `items[]`）。 */
+export type LadderItem = {
+    rank: number,
+    username: string,
+    rating: number,
+    wins: number,
+    losses: number,
+    draws: number,
+    gamesPlayed:number,
+    lastSubmitAt: string,
+    lastGameAt: string,
+    current: {
+        codeHash: string,
+        language: string,
+        wins: number,
+        draws: number,
+        losses: number,
+        submissionId: number,
+        submittedAt: string,
+    }
+};
+
+/** 一条赛道的榜单。 */
+export type Ladder = {
+    status: string,
+    items: LadderItem[]
+};
+
+/** 题目页轮询回来的数据；每个标签页只填自己需要的那几项。 */
+export type Live = {
+    games?: { items: Game[] },
+    submission?: SubmissionMeta | null,
+    match?: Match | null,
+    ladder?: Ladder | null
+};
+
+/** 提交失败时 action 返回的形状（服务端的 `{"error": {...}}` 原样带上）。 */
+export type SubmitError = { error: { code?: string, message?: string } };
+
+/** 表单动作的返回值（`actions.ts`）。 */
+export type ActionResult =
+    | { type: 'submit', track: string, data: SubmissionReceipt | SubmitError }
+    | { type: 'match', data: { match: Match } }
+    | null;
 
 /** `PUT .../mysubmission` 成功时的回执：`MySubmission` 再加两个字段。
  *

@@ -55,6 +55,30 @@ class API {
     async problems_id_submission_sid(id: string, sid: string) {
         return await fetch(`/api/problem/${id}/submission/${sid}`);
     }
+    // ── 工程题独有的四个端点 ────────────────────────────────────────────
+    // `mysubmission` / `ladder` 的路径和对战题一模一样，这里没有第二份方法：
+    // 服务端按 `problems.kind` 分流（`engineering/routes.py` 顶部），前端
+    // 复用上面那三个即可。下面四个是工程题才注册的路径。
+    /** 我的提交历史（全部，新的在前）。工程题独有；对战题每人只有一行。 */
+    async problems_id_tracks_id_submissions(id: string, track: string): Promise<Response> {
+        return await fetch(`/api/problem/${id}/tracks/${track}/submissions`);
+    }
+    /**
+     * 一份工程题提交的详情。**注意 track 段**：对战题的同名端点
+     * `problems_id_submission_sid` 没有 track（记录 id 全局唯一），
+     * 工程题的在 `tracks/{track}/` 下面，两份不能混用。
+     */
+    async problems_id_tracks_id_submission_sid(id: string, track: string, sid: string): Promise<Response> {
+        return await fetch(`/api/problem/${id}/tracks/${track}/submission/${sid}`);
+    }
+    /** final 榜（系统测试后冻结）。和 `/ladder` 是两张榜，不是同一张的换个皮。 */
+    async problems_id_tracks_id_ladder_final(id: string, track: string): Promise<Response> {
+        return await fetch(`/api/problem/${id}/tracks/${track}/ladder/final`);
+    }
+    /** 系统测试进度：让客户端分得清「还在跑」和「跑完了，没变化」。 */
+    async problems_id_tracks_id_systemtest(id: string, track: string): Promise<Response> {
+        return await fetch(`/api/problem/${id}/tracks/${track}/systemtest`);
+    }
 
     async problems_id_tracks_id_match_post(id: string, track: string): Promise<Response> {
         return await fetch(`/api/problem/${id}/tracks/${track}/match`, {

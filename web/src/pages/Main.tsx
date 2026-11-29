@@ -1,4 +1,4 @@
-import MarkdownView from "../components/MarkdownView";
+import MarkdownView from "../ui/MarkdownView";
 
 export default function Main() {
     return (

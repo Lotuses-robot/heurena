@@ -1,8 +1,9 @@
 import { Link, useLoaderData } from "react-router";
-import { roundTo } from "./Utils";
+import { roundTo } from "../../lib/format";
 import type { ReactElement } from "react";
-import { TableRow } from "../components/Utils";
-import type { SubmissionDetail } from "../api/types";
+import { TableRow } from "../../ui/TableRow";
+import { ModelBadge } from "./ui.js";
+import type { SubmissionDetail } from "./types";
 
 function Group({ data }: { data: object }) {
     const elements: ReactElement[] = [];
@@ -12,7 +13,7 @@ function Group({ data }: { data: object }) {
     return (<>{elements}</>);
 }
 
-export default function Submisison() {
+export default function VersusSubmission() {
     const { submission, problem, id, sid } = useLoaderData() as {
         submission: SubmissionDetail;
         problem?: { title?: string };
@@ -89,26 +90,5 @@ export default function Submisison() {
                 </div>
             ) }
         </div>
-    );
-}
-
-/** Fixed MiB: quotas are always large numbers, so a unit that moves around
- * makes them hard to compare. */
-function formatMiB(bytes: number): string {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-export function ModelBadge({ modelBytes, modelHash }: {
-    modelBytes: number;
-    modelHash: string | null;
-}) {
-    if (!modelHash || modelBytes <= 0) {
-        return <span className="muted">无模型</span>;
-    }
-    return (
-        <span title={`sha256: ${modelHash}`}>
-            {formatMiB(modelBytes)}
-            {' '}<code className="model-hash-short">{modelHash.slice(0, 7)}</code>
-        </span>
     );
 }
