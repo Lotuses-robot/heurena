@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+
+# Editors / tooling
+.serena/
+.idea/
+.vscode/
+
+# Server: local installs and the throwaway database
+server/.venv/
+server/.venv-win/
+server/.venv*/
+*.db
+*.db-wal
+*.db-shm
+
+# Local debris: proxy logs, scratch players, generated HTML, archives
+frpc.log
+*.log
+*.zip
+/player.py
+/docs/html/
+
+# Local working directories: database backups and scratch space.
+# `*.db` already covers the files; this keeps the directories out of
+# `git status` once they hold anything else.
+server/backups/
+server/.scratch/
+
+# Frontend build backups: dated copies of dist/, made by the deploy script.
+# They are build artifacts, not source; the tracked web/src/ is the truth.
+/web/dist.bak-*/
+
+# Problem packs are not in this repository: a pack's seeds are the answer key.
+# The directory and its README stay; everything under it does not.
+server/problems/*
+!server/problems/README.md
