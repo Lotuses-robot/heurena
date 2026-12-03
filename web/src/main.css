@@ -1,0 +1,611 @@
+.center {
+    text-align: center;
+}
+
+.header-rule {
+    margin: 0;
+    /* border: 0; */
+    /* border-top: 1px solid var(--pico-border-radius); */
+    margin-bottom: var(--pico-typography-spacing-vertical);
+}
+
+.login-container {
+    max-width: 350px;
+}
+
+:root { --pico-border-radius: 0.75rem; }
+
+.cluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(var(--pico-spacing) * 0.25)
+}
+/* index.css 末尾 —— Pico 之后 */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: .375em;
+  padding: .25em .75em;
+  border: 1px solid transparent;
+  border-radius: 5px;                     /* pill：比 --pico-border-radius(.25rem) 圆得多 */
+  background: rgba(127, 127, 127, .12);      /* 旧浏览器兜底 */
+  background: color-mix(in srgb, var(--pico-color) 10%, transparent);
+  color: var(--pico-muted-color);
+  font-size: .8125rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.tag--primary {
+  background: color-mix(in srgb, var(--pico-primary) 14%, transparent);
+  color: var(--pico-primary);
+}
+.tag--outline {
+  background: transparent;
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
+.tag--sm { font-size: .75rem; padding: .15em .6em; }
+
+/* 可删除的小叉 */
+button.tag {
+  background: var(--pico-primary-background);
+  border-color: var(--pico-primary-border);
+  color: var(--pico-primary-inverse);
+  /* 其余尺寸沿用 .tag */
+}
+
+.left-container {
+    width: calc(100% - (300px + 1rem));
+    padding-right: 1rem;
+}
+
+.right-container {
+    width: calc(300px + 1rem);
+    padding-left: 1rem;
+}
+
+.lr-container {
+    display: flex;
+    width: 100%;
+}
+
+.games-table {
+    zoom: .60;
+}
+
+.form-actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.form-actions > button {
+    width: 100%;
+    margin-right: 0;
+}
+
+.markdown-body {
+    padding: 2rem;
+}
+
+.main-div {
+    max-width: 61.8%;
+    min-width: 400px;
+}
+
+.error-text {
+    color: rgba(0, 145, 255, 0.673);
+}
+/* .main-notice {
+    max-width: 67.5%;
+} */
+
+.color-red {
+    color: rgb(204, 102, 102);
+}
+.color-green {
+    color: rgb(103, 197, 32);
+}
+
+@media (max-width: 768px) {
+    .lr-container {
+        flex-direction: column;
+    }
+    .left-container,
+    .right-container {
+        width: 100%;
+        padding-right: 0;
+        padding-left: 0;
+    }
+    .main-div { min-width: 0; max-width: 100%; }
+}
+
+.div-table {
+    overflow-x: auto;
+}
+
+.button-chosen {
+    opacity: .5;
+}
+
+.big-table {
+    zoom: 1;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+   图表（RatingChart.tsx / HistoryPanel.tsx）
+
+   全部用 PicoCSS 的变量（--pico-primary 等），深浅主题自动跟着变。
+   不要在这里写死颜色：写死一个 #0172ad，深色模式下就是一块看不清的蓝。
+   唯一例外是 .chart-danger，它是「警示」的语义色，Pico 没有对应的 token。
+   ───────────────────────────────────────────────────────────────────────── */
+
+.chart {
+    /* No bottom margin: the table sits right under the legend and the two
+       read as one block. The previous `var(--pico-spacing)` on both sides
+       left a gap that looked like missing content on a phone. */
+    margin: var(--pico-spacing) 0 0;
+}
+
+.chart-svg {
+    display: block;
+    width: 100%;
+    height: auto;             /* 有 viewBox 的 svg 这样写才是等比缩放 */
+    /* 不要 `overflow: visible`：末点标签已经按宽度收了位置，而 visible 会让
+       焦点环和描边溢出到容器外，在窄屏上顶出横向滚动条。 */
+    border-radius: var(--pico-border-radius);
+    outline: none;
+}
+
+.chart-svg:focus-visible {
+    box-shadow: 0 0 0 2px var(--pico-primary-focus);
+}
+
+/* 段底色：交替两档，让人一眼看出「换代码前后」。
+   不用颜色区分——颜色在这里只表示「这里换了一段」，没有别的含义。 */
+/* 网格：实线细线，比数据弱一档。虚线会被读成「阈值」或「预测」。 */
+.chart-band {
+    fill: color-mix(in srgb, var(--pico-color) 3%, transparent);
+}
+
+.chart-band--alt {
+    fill: color-mix(in srgb, var(--pico-color) 7%, transparent);
+}
+
+.chart-grid {
+    stroke: var(--pico-muted-border-color);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+/* 胜率图的 50% 线：它是「一半一半」的参考，比普通网格重一点。 */
+.chart-grid--mid {
+    stroke: var(--pico-muted-color);
+    stroke-dasharray: none;
+    opacity: .55;
+}
+
+/* 段的边界竖线：比网格明显，因为它承载信息（一次提交）。 */
+.chart-separator {
+    stroke: var(--pico-muted-color);
+    stroke-width: 1;
+    opacity: .5;
+    vector-effect: non-scaling-stroke;
+}
+
+.chart-axis-tick {
+    stroke: var(--pico-muted-color);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+/* 数据线：2px、圆角。这是图上唯一「响」的元素。 */
+.chart-line {
+    fill: none;
+    stroke: var(--pico-primary);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+/* 点：默认淡，悬停/末点才亮。末点同时也是「读数区没悬停时」的指示。 */
+.chart-dot {
+    fill: var(--pico-primary);
+    opacity: .35;
+}
+
+.chart-dot--active {
+    fill: var(--pico-primary);
+    opacity: 1;
+    stroke: var(--pico-background-color);   /* 与线交叠时留 2px 底色环 */
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+.chart-crosshair {
+    stroke: var(--pico-muted-color);
+    stroke-width: 1;
+    opacity: .6;
+    pointer-events: none;
+}
+
+.chart-tick-text {
+    fill: var(--pico-muted-color);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;      /* 刻度对齐，数字不抖 */
+}
+
+.chart-end-label {
+    fill: var(--pico-color);                 /* 文字用文字色，不用数据色 */
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.chart-empty {
+    margin: var(--pico-spacing) 0;
+    padding: calc(var(--pico-spacing) * 1.5);
+    border: 1px dashed var(--pico-muted-border-color);
+    border-radius: var(--pico-border-radius);
+    color: var(--pico-muted-color);
+    text-align: center;
+}
+
+/* 读数区：图外的一行。不用 SVG 浮层，因为浮层会盖住它正在解释的数据。 */
+.chart-readout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25em;
+    padding: .4em .6em;
+    border-radius: var(--pico-border-radius);
+    background: color-mix(in srgb, var(--pico-color) 5%, transparent);
+    font-size: .875rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.chart-readout-time {
+    color: var(--pico-muted-color);
+}
+
+/* The record id is a link, but it sits in a line of readout text where an
+ * underline would fight with the values around it. Hover restores it. */
+.chart-readout-link {
+    --pico-text-decoration: none;
+    color: var(--pico-muted-color);
+    font-variant-numeric: tabular-nums;
+}
+.chart-readout-link:hover,
+.chart-readout-link:focus-visible {
+    --pico-text-decoration: underline;
+    color: var(--pico-primary);
+}
+
+.chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4em;
+    margin-top: .5em;
+    color: var(--pico-muted-color);
+    font-size: .8125rem;
+}
+
+/* 图例色块：一小段线，和折线本身同宽同色，比一个圆点更像「线」。 */
+.chart-key {
+    display: inline-block;
+    width: 1.25rem;
+    height: 2px;
+    background: var(--pico-primary);
+    border-radius: 1px;
+}
+
+.chart-note {
+    color: var(--pico-muted-color);
+}
+
+/* 每段战绩表：窄屏横向滚动，不折行。 */
+.segment-table {
+    font-size: .875rem;
+    white-space: nowrap;
+}
+
+.segment-table th,
+.segment-table td {
+    padding: .35rem .6rem;
+}
+
+.history-controls {
+    display: flex;
+    flex-wrap: wrap;
+    /* `center`, not `end`: with an input present the row is tall, and `end`
+       lines the text up with the input's bottom edge. With `?user=` there is
+       no input, the row is short, and the same text sits somewhere else --
+       which read as "the name jumped up". Centring is the same position in
+       both cases. */
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: var(--pico-spacing);
+}
+
+.history-user {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin: 0;
+}
+
+/* Pico 给 `label` 设了 `display: block`，换成 flex 之后不会自动换行；
+   给个 `white-space: nowrap` 免得窄屏上「选手」两个字被拆成两行。 */
+.history-user > span {
+    flex: none;
+    white-space: nowrap;
+}
+
+.history-user input {
+    width: 14rem;
+    margin: 0;
+}
+
+.history-summary {
+    margin-bottom: .5rem;
+    color: var(--pico-muted-color);
+    font-size: .875rem;
+}
+
+.history-table-details {
+    margin-top: var(--pico-spacing);
+}
+
+.history-table-details summary {
+    cursor: pointer;
+    color: var(--pico-muted-color);
+    font-size: .875rem;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+   配额与模型状态（Quota.tsx）
+   ───────────────────────────────────────────────────────────────────────── */
+
+.quota {
+    margin: .5rem 0;
+}
+
+.quota-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .5rem;
+    font-size: .8125rem;
+    color: var(--pico-muted-color);
+}
+
+.quota-number {
+    font-variant-numeric: tabular-nums;
+}
+
+.quota-pct {
+    opacity: .7;
+}
+
+/* Pico 的进度条颜色取自 --pico-progress-color，所以只改变量，不写选择器。 */
+.quota progress {
+    margin-bottom: .25rem;
+}
+
+.quota--warn {
+    --pico-progress-color: #d9a300;
+}
+
+.quota--warn .quota-head {
+    color: #a87b00;
+}
+
+.quota--danger {
+    --pico-progress-color: var(--pico-del-color);
+}
+
+.quota--danger .quota-head {
+    color: var(--pico-del-color);
+}
+
+.quota-warn {
+    display: block;
+    color: var(--pico-del-color);
+}
+
+.model-state {
+    margin: .5rem 0;
+    padding: .5rem .75rem;
+    border-left: 3px solid var(--pico-muted-border-color);
+    border-radius: 0 var(--pico-border-radius) var(--pico-border-radius) 0;
+    background: color-mix(in srgb, var(--pico-color) 4%, transparent);
+    font-size: .875rem;
+}
+
+.model-state-line + .model-state-line {
+    margin-top: .25rem;
+}
+
+.model-hash {
+    color: var(--pico-muted-color);
+    font-size: .8125rem;
+}
+
+.model-hash-short {
+    font-size: .8125rem;
+}
+
+.model-upload {
+    margin: .5rem 0;
+}
+
+/* 代码字节数：常态是灰色小字，接近上限才变红。 */
+.code-size {
+    margin: -.25rem 0 .5rem;
+    color: var(--pico-muted-color);
+    font-size: .8125rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.code-size--warn {
+    color: var(--pico-del-color);
+}
+
+.model-upload-label {
+    font-size: .875rem;
+}
+
+.model-upload small {
+    display: block;
+    margin-top: .25rem;
+}
+
+.submit-status {
+    margin-top: .75rem;
+    padding-top: .75rem;
+    border-top: 1px solid var(--pico-muted-border-color);
+}
+
+.submit-status-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem;
+    font-size: .875rem;
+}
+
+.muted {
+    color: var(--pico-muted-color);
+}
+
+/* ---------------------------------------------------------------------------
+ * Links that sit inside table cells and headings: no underline.
+ *
+ * Why not every link: in prose an underline is what tells a reader "this is a
+ * link" -- remove it everywhere and the statement's links stop looking like
+ * links. But a table full of usernames and record ids is already a grid of
+ * clickable things, and underlining every one of them turns the table into
+ * noise. The rule is about *where the link lives*, not what it is.
+ *
+ * PicoCSS styles anchors through `--pico-text-decoration`, so overriding that
+ * variable (rather than `text-decoration` itself) keeps Pico's hover and
+ * focus behaviour intact -- the underline comes back on hover, which is also
+ * how a reader confirms the target before clicking.
+ *
+ * `player-link` had been used on usernames for a while without ever being
+ * defined, so those were drawing Pico's default underline.
+ */
+.player-link,
+table a,
+h1 a,
+h2 a,
+h3 a {
+    --pico-text-decoration: none;
+}
+
+/* Hover and keyboard focus put it back. Focus matters more than hover here:
+ * a keyboard user tabs through a table of names and needs to see which one
+ * they are on. */
+.player-link:hover,
+.player-link:focus-visible,
+table a:hover,
+table a:focus-visible,
+h1 a:hover,
+h1 a:focus-visible,
+h2 a:hover,
+h2 a:focus-visible,
+h3 a:hover,
+h3 a:focus-visible {
+    --pico-text-decoration: underline;
+}
+
+/* 平板/手机上，表单里的小字不要挤成一行。 */
+@media (max-width: 768px) {
+    .history-user input { width: 100%; }
+    .chart-readout { font-size: .8125rem; }
+}
+/* ---------------------------------------------------------------------------
+ * Markdown in dark mode.
+ *
+ * `github-markdown-css` defines its colours as custom properties on
+ * `.markdown-body` -- but only the light values, and its own
+ * `prefers-color-scheme: dark` block is empty (the package ships the dark
+ * palette as a separate file). So in dark mode the text stays near-black
+ * while Pico has already turned the page background dark, and code blocks
+ * become unreadable: dark text on a dark panel.
+ *
+ * Rather than importing a second stylesheet that would also override the
+ * light theme, point the same variables at Pico's own colours. Pico is the
+ * one that knows whether it is in dark mode, so there is one source of truth.
+ * The selectors mirror Pico's own: an explicit `data-theme` wins, otherwise
+ * the OS preference decides.
+ */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .markdown-body {
+        --fgColor-default: var(--pico-color);
+        --fgColor-muted: var(--pico-muted-color);
+        --fgColor-accent: var(--pico-primary);
+        --bgColor-default: transparent;
+        --bgColor-muted: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+        --bgColor-neutral-muted: rgba(127, 127, 127, .2);
+        --borderColor-default: var(--pico-muted-border-color);
+        --borderColor-muted: var(--pico-muted-border-color);
+    }
+}
+
+[data-theme="dark"] .markdown-body {
+    --fgColor-default: var(--pico-color);
+    --fgColor-muted: var(--pico-muted-color);
+    --fgColor-accent: var(--pico-primary);
+    --bgColor-default: transparent;
+    --bgColor-muted: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+    --bgColor-neutral-muted: rgba(127, 127, 127, .2);
+    --borderColor-default: var(--pico-muted-border-color);
+    --borderColor-muted: var(--pico-muted-border-color);
+}
+
+/* Highlight.js ships one theme per file and we import the light one, whose
+ * `.hljs` rule hard-codes `color:#24292e; background:#fff`. In dark mode that
+ * is near-black text on a white block inside a dark page -- the code looks
+ * missing. The token colours are left alone: they were chosen to be legible
+ * on a light panel, and at 100% opacity on Pico's dark surface most of them
+ * still are. Only the two hard-coded values are replaced. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .hljs {
+        color: var(--pico-color);
+        background: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+    }
+}
+
+[data-theme="dark"] .hljs {
+    color: var(--pico-color);
+    background: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+}
+
+/* 「评测中」的三个点：只用于这一个指示器。风格约定不做动画；这里是例外，
+   因为它表示的是一件事正在发生，静止的点会被读成句号。 */
+.evaluating-dots {
+    animation: evaluating-dots 1.2s steps(3, end) infinite;
+}
+
+@keyframes evaluating-dots {
+    0%   { opacity: .25; }
+    50%  { opacity: 1; }
+    100% { opacity: .25; }
+}
+
+article.markdown-body code {
+    display: inline;
+    white-space: break-spaces;
+    overflow-wrap: anywhere;
+}
+
+article.markdown-body pre code.hljs {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow-x: visible;
+    padding: 0;
+}

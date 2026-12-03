@@ -1,0 +1,29 @@
+-- v8 -> v9: record which language each submission is written in.
+--
+-- Until now every submission was Python (E1), so the language was implicit:
+-- two judges wrote `python3 main.py` into the sandbox and the platform had no
+-- opinion. The submission form now offers a language, and the judge has to
+-- know which one to run.
+--
+-- ## Why a column instead of detecting it from `code`
+--
+-- Because detection is wrong exactly when it matters. C++ and Java both start
+-- with `#`/`class`; Go and C can both omit semicolons; Python and Ruby are
+-- near-identical at the first line. A misdetection turns "this program does
+-- not compile" into "this program was run by the wrong interpreter", and the
+-- error the player gets is a page of unrelated syntax errors.
+--
+-- ## Why the default is 'python'
+--
+-- Every row written before this migration is Python -- that is what E1 means.
+-- `NOT NULL DEFAULT 'python'` states that truth once, so the migration needs
+-- no backfill pass and no row can end up with a NULL that means "unknown".
+--
+-- ## What reads it
+--
+-- `versus/advance.py` names the player's file after the language
+-- (`player_a.cpp`), which is how dispatch passes it along without knowing
+-- what a language is: `dispatch/` must not import `versus/` (module split
+-- §五), and the filename is already in `records.files`.
+
+ALTER TABLE submissions ADD COLUMN language TEXT NOT NULL DEFAULT 'python';

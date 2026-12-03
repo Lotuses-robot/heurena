@@ -1,0 +1,11 @@
+-- v3 -> v4: the snapshot remembers when each player last submitted.
+--
+-- The ladder row carries `lastSubmitAt`, so the frozen ladder must carry the
+-- value as it was at the freeze. Reading it from `submissions` at request time
+-- would answer "when did they last submit", which for anyone still playing
+-- after the track ended (L14) is not what the final standings said.
+--
+-- NULL for snapshots frozen before this migration, and for a player whose
+-- active submission is gone by then. NULL means "not recorded", the same
+-- convention `last_game_at` uses -- not "never submitted".
+ALTER TABLE rating_snapshots ADD COLUMN last_submit_at TEXT;
