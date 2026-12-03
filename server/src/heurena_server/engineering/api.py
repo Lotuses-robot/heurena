@@ -1,4 +1,4 @@
-"""The engineering user-facing API: the seven endpoints, as functions.
+"""The engineering user-facing API: the eight endpoints, as functions.
 
 Thin, like `versus/api.py`: each function reads what it needs, calls `store`,
 and returns a dict. The choices are which errors to raise and which fields a
@@ -247,6 +247,15 @@ def submit(cur, *, user_id: int, problem_id: str, track: str, code: object,
     submission_id = store.submit(
         cur, user_id=user_id, problem_id=problem_id, track=track,
         code=code, language=language, now=now)
+    # **Only the new submission keeps its `data`** (X52). This runs after the
+    # row exists, so the MAX(id) subquery sees it and spares it; every older
+    # submission of this player on this track loses its data. The rows, the
+    # scores and `engineering_case_results` are untouched (X9). Accepted
+    # consequence: while this submission is still evaluating -- and even if it
+    # turns out to be a compile failure -- the previous program's data is
+    # already gone.
+    store.prune_superseded_case_data(
+        cur, user_id=user_id, problem_id=problem_id, track=track)
     row = store.submission(cur, submission_id)
     # The probe: one record, seed 0 (X25). The rest are created by
     # `advance.on_result` once the probe answers.
@@ -320,6 +329,43 @@ def get_submission(cur, *, viewer_id: int | None, problem_id: str, track: str,
         # person who can act on it.
         payload["compileError"] = None
     return payload
+
+
+def get_case_data(cur, *, viewer_id: int | None, problem_id: str, track: str,
+                  sid: int, case_index: int, phase: str) -> dict:
+    """One case's judge `data`, for the renderer. Author only, like `cases`.
+
+    A separate endpoint rather than a key inside `cases` (X52): `data` can be
+    hundreds of KB per case, and the detail endpoint already returns the whole
+    `cases` array. Fetching it per case keeps one big replay off a page that
+    shows a table.
+
+    **The same visibility as `cases`** (X24): a viewer who is not the author is
+    refused with `submission_not_found`, not a 403, so the endpoint does not
+    confirm that a submission exists to someone who cannot read its detail.
+    Anonymous callers never reach here -- the route requires a login first.
+
+    `no_data` is a 404 and covers three cases deliberately: the judge sent no
+    `data`, the case failed (no outcome), or a newer submission pruned this
+    row. The client shows the same empty state for all three: "no replay for
+    this case".
+    """
+    _require_problem(cur, problem_id)
+    _require_track(cur, problem_id, track)
+    row = store.submission(cur, sid)
+    if row is None or row["problem_id"] != problem_id or row["track"] != track:
+        raise ApiError(404, "submission_not_found", "提交不存在")
+    if viewer_id is None or viewer_id != row["user_id"]:
+        raise ApiError(404, "submission_not_found", "提交不存在")
+
+    data = store.case_data(
+        cur, sid, phase=phase, case_index=case_index)
+    if data is None:
+        raise ApiError(
+            404, "no_data",
+            "这一例没有可展示的数据：judge 未返回 data，或这一例失败，"
+            "或它属于已被新提交取代的旧提交")
+    return {"data": data}
 
 
 # ── 5. GET ladder ────────────────────────────────────────────────────────────

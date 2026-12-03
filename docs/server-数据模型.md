@@ -104,6 +104,7 @@ bob 这份代码   = 单个 submission 的计数
 | | `submission_stats` | 一个提交的对局统计（胜负与违规计数） |
 | `engineering` | `engineering_submissions` | 一次工程题提交；每份都被保留和评测，不在榜上的靠查询筛 |
 | | `engineering_case_results` | 一例的结果（contest / system 两相分开存） |
+| | `engineering_case_data` | 一例的 judge `data`（渲染用，只留最新提交） |
 | | `engineering_final` | 系统测试结束那一刻的最终榜副本 |
 | | `engineering_problem_state` | 工程题下沉到系统测试后的阶段与截止 |
 | | `engineering_jobs` | 哪条 record 在跑哪个提交的哪一例 |
@@ -1261,10 +1262,13 @@ SELECT :problem_id, r.user_id, r.track, r.value,
 | `submissions` | 几百行（每次改代码一行） |
 | `matches` | 几千行（10 局一次） |
 | `records` | 几万行（match × 10） |
+| `engineering_case_data` | **每人每题一份提交的 data**——`data` 只留最新，大小由题包决定（gt3 这类回放可到几百 KB/例）。它可能是最大的一张表，量级取决于题包，不是提交次数 |
 | `refusals` | 很少 |
 | `sessions` | 几十行（过期清理） |
 
 `records` 是唯一会持续增长的表。几万行、每行几百字节，SQLite 完全不需要优化。
+
+`engineering_case_data` 不随提交次数累积：一份新提交删掉旧提交的 data（X52），所以它的行数上限是「玩家 × 题 × 赛道 × 每份提交的例数」，不是「全部历史提交」。单行可达数百 KB（`data` 是给渲染器的回放，上限沿用沙箱 1 MiB），这是它可能比 `records` 大的原因。
 
 **库文件不能放在 9p / 网络挂载上。** 锁和 WAL 在 9p 上不可靠。
 

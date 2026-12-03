@@ -87,6 +87,34 @@ CREATE TABLE IF NOT EXISTS engineering_case_results (
   PRIMARY KEY (submission_id, phase, case_index)
 );
 
+-- The judge's `data` for one finished case: arbitrary JSON, stored verbatim,
+-- never interpreted (L57). A table of its own rather than a column on
+-- `engineering_case_results` (X52), for two reasons: the results table is the
+-- scoreboard and is read wherever a score is needed, while `data` is rendering
+-- material with exactly one reader; and the retention rule below is a DELETE,
+-- which does not work as neatly on a column that shares a row with `score`.
+--
+-- **Only the latest submission's data is kept.** Every row here is written by
+-- settle, in the same transaction as its `engineering_case_results` row
+-- (`settle._store_case`), so there is no visible state where a case row exists
+-- and its data row does not. `api.submit` deletes a player's older rows in the
+-- same transaction that creates their new submission (X52). Historical
+-- submissions keep their case rows and their scores (X9); only this table is
+-- pruned.
+--
+-- No `record_id`: a record is reclaimed and re-dispatched, and the first
+-- answer wins here exactly as it does in `engineering_case_results`.
+CREATE TABLE IF NOT EXISTS engineering_case_data (
+  submission_id INTEGER NOT NULL
+                REFERENCES engineering_submissions(id) ON DELETE CASCADE,
+  phase         TEXT    NOT NULL,      -- 'contest' / 'system'
+  case_index    INTEGER NOT NULL,
+  data          TEXT    NOT NULL,      -- JSON object, judge-authored
+  CHECK (phase IN ('contest','system')),
+  CHECK (json_valid(data)),
+  PRIMARY KEY (submission_id, phase, case_index)
+);
+
 -- The final board, written once when the system test finishes.
 --
 -- **A table of its own, not a view over the live ladder** (contract §十一):

@@ -73,7 +73,8 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
     score, verdict = _score_of(outcome)
     _store_case(
         cur, submission_id=submission_id, phase=phase,
-        case_index=case_index, verdict=verdict, score=score)
+        case_index=case_index, verdict=verdict, score=score,
+        data=outcome.get("data") if isinstance(outcome, dict) else None)
 
 
 def record_failure(cur, *, record_id: int) -> None:
@@ -84,6 +85,10 @@ def record_failure(cur, *, record_id: int) -> None:
     account for the case or it never finishes (X27). The seed is fixed, so a
     re-dispatch would be the same input, but X27 says this one is the
     submission's problem, not the machine's: zero, not a retry.
+
+    No `data`: there was no outcome to carry one. A case that ran and produced
+    nothing has a score and no rendering material, which is what the data
+    endpoint's 404 says.
     """
     located = store.case_index_of_record(cur, record_id)
     if located is None:
@@ -95,18 +100,28 @@ def record_failure(cur, *, record_id: int) -> None:
 
 
 def _store_case(cur, *, submission_id: int, phase: str, case_index: int,
-                verdict: str, score: int) -> None:
+                verdict: str, score: int, data: object = None) -> None:
     """Write the case row and bump the counters, unless it is a duplicate.
 
     `store.record_case` returns False for a case that already has a row -- a
     record reclaimed and re-dispatched, or the `ok:false` path racing a real
     result. The counters move only with the insert, so a duplicate cannot
     count twice.
+
+    **The data row is written here, right after the score row, in the same
+    transaction** (X52). Writing it only when `record_case` won the race keeps
+    `data` first-wins with its score, and the order (score row first) means no
+    reader can see data for a case that has no result. The data insert itself
+    is `ON CONFLICT DO NOTHING`, so a duplicate data write after a duplicate
+    score write would be harmless even if the guard above were removed.
     """
     if not store.record_case(
             cur, submission_id, phase=phase, case_index=case_index,
             verdict=verdict, score=score):
         return
+    if data is not None:
+        store.record_case_data(
+            cur, submission_id, phase=phase, case_index=case_index, data=data)
     store.add_case_totals(
         cur, submission_id, phase=phase, score=score,
         failed=(verdict == "failed"))

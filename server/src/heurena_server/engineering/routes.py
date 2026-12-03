@@ -1,8 +1,9 @@
 """Engineering's HTTP surface, registered as one unit (X12).
 
-Seven endpoints, contract §一. Four of them are engineering-only paths that
+Eight endpoints, contract §一. Five of them are engineering-only paths that
 versus does not register (`submissions`, `submission/{sid}` under a track,
-`ladder/final`, `systemtest`). **Three share a path with versus**, verbatim:
+`submission/{sid}/case/{index}/data`, `ladder/final`, `systemtest`). **Three
+share a path with versus**, verbatim:
 `GET/PUT .../tracks/{track}/mysubmission` and `GET .../tracks/{track}/ladder`.
 That is a real collision, not a mistake in this file: contract §一 and versus's
 own routes both use `/api/problem/{id}/tracks/{track}/...`, and FastAPI matches
@@ -32,6 +33,7 @@ from fastapi.responses import JSONResponse, Response
 
 from heurena_server.core import errors
 from heurena_server.engineering import api as engineering_api
+from heurena_server.engineering import store as engineering_store
 from heurena_server.versus import advance as versus_advance
 from heurena_server.versus import api as versus_api
 from heurena_server.versus import store as versus_store
@@ -189,6 +191,37 @@ def register(app: FastAPI, *, cfg, clock, query, require_user, current_user,
             return engineering_api.get_submission(
                 cur, viewer_id=viewer_id, problem_id=problem_id, track=track,
                 sid=sid)
+
+        return await query(request, work)
+
+    @app.get(
+        "/api/problem/{problem_id}/tracks/{track}/submission/{sid}"
+        "/case/{case_index}/data")
+    async def case_data(problem_id: str, track: str, sid: int,
+                        case_index: int, request: Request,
+                        phase: str = engineering_store.PHASE_CONTEST):
+        """One case's judge `data`, for the renderer. **Engineering only.**
+
+        The path is more specific than `submission/{sid}` so FastAPI's
+        first-match rule cannot swallow it, but it is registered after that
+        route anyway and the two shapes do not overlap.
+
+        `phase` is a query parameter with `contest` as the default. An unknown
+        value is a 400 here rather than an empty result downstream: a typo like
+        `test` would otherwise read as "this case has no data", which is the
+        same body as a real absence.
+        """
+        viewer_id = await require_user(request)
+        if phase not in (engineering_store.PHASE_CONTEST,
+                         engineering_store.PHASE_SYSTEM):
+            raise errors.ApiError(
+                400, "bad_request",
+                "phase 只能是 contest 或 system")
+
+        def work(cur):
+            return engineering_api.get_case_data(
+                cur, viewer_id=viewer_id, problem_id=problem_id, track=track,
+                sid=sid, case_index=case_index, phase=phase)
 
         return await query(request, work)
 

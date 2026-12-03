@@ -1,4 +1,4 @@
-"""The seven endpoints, end to end, through the real app.
+"""The eight endpoints, end to end, through the real app.
 
 This is the only place the *wire* is checked: the paths, the JSON keys, and the
 error codes. The unit tests above cover the rules; a key renamed here would
@@ -247,6 +247,119 @@ class TestSubmissionDetail(RouteCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(
             response.json()["error"]["code"], "submission_not_found")
+
+
+class TestCaseDataRoute(RouteCase):
+    """`GET …/submission/{sid}/case/{index}/data` (X52).
+
+    The seeding writes the row directly and in phase `contest`; the endpoint
+    under test is the reader, and `test_engineering_settle` already proves
+    settle produces these rows.
+    """
+
+    def _submission_id(self):
+        return self.conn.execute(
+            "SELECT id FROM engineering_submissions").fetchone()[0]
+
+    def _give_data(self, sid, *, case_index=0, phase="contest", value=None):
+        self.conn.execute(
+            "INSERT INTO engineering_case_data"
+            " (submission_id,phase,case_index,data) VALUES (?,?,?,?)",
+            (sid, phase, case_index,
+             json.dumps(value if value is not None else {"frames": [1]})))
+
+    def _path(self, sid, index=0):
+        return self.path(f"submission/{sid}/case/{index}/data")
+
+    def test_the_author_gets_the_data(self):
+        self.submit()
+        sid = self._submission_id()
+        self._give_data(sid, value={"frames": [1, 2, 3]})
+        response = self.client().get(self._path(sid))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"data": {"frames": [1, 2, 3]}})
+
+    def test_a_missing_data_is_404_no_data(self):
+        self.submit()
+        sid = self._submission_id()
+        response = self.client().get(self._path(sid))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "no_data")
+
+    def test_another_user_gets_404_not_403(self):
+        """The same visibility as `cases` (X24): a non-author cannot tell a
+        submission from no submission."""
+        self.submit()
+        sid = self._submission_id()
+        self._give_data(sid)
+        other = "c" * 43
+        with db.transaction(self.conn) as cur:
+            cur.execute(
+                "INSERT INTO users (username,password_hash,created_at)"
+                " VALUES ('mallory','x',?)", (NOW,))
+            uid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO sessions (token_hash,user_id,created_at,"
+                " last_seen_at,expires_at) VALUES (?,?,?,?,?)",
+                (accounts.hash_token(other), uid, NOW, NOW,
+                 "2027-11-19T00:00:00Z"))
+        client = self.client(login=False)
+        client.cookies.set("heurena_session", other)
+        response = client.get(self._path(sid))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.json()["error"]["code"], "submission_not_found")
+
+    def test_anonymous_is_401(self):
+        self.submit()
+        sid = self._submission_id()
+        response = self.client(login=False).get(self._path(sid))
+        self.assertEqual(response.status_code, 401)
+
+    def test_an_unknown_submission_is_404(self):
+        response = self.client().get(self._path(9999))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.json()["error"]["code"], "submission_not_found")
+
+    def test_an_unknown_track_is_404(self):
+        self.submit()
+        sid = self._submission_id()
+        response = self.client().get(
+            f"/api/problem/eng/tracks/other/submission/{sid}/case/0/data")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "track_not_found")
+
+    def test_phase_defaults_to_contest(self):
+        self.submit()
+        sid = self._submission_id()
+        self._give_data(sid, phase="contest", value={"c": 1})
+        self._give_data(sid, phase="system", value={"s": 2})
+        response = self.client().get(self._path(sid))
+        self.assertEqual(response.json(), {"data": {"c": 1}})
+
+    def test_phase_selects_the_other_batch(self):
+        self.submit()
+        sid = self._submission_id()
+        self._give_data(sid, phase="contest", value={"c": 1})
+        self._give_data(sid, phase="system", value={"s": 2})
+        response = self.client().get(self._path(sid) + "?phase=system")
+        self.assertEqual(response.json(), {"data": {"s": 2}})
+
+    def test_an_invalid_phase_is_400(self):
+        self.submit()
+        sid = self._submission_id()
+        response = self.client().get(self._path(sid) + "?phase=test")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "bad_request")
+
+    def test_a_case_index_with_no_row_is_no_data(self):
+        self.submit()
+        sid = self._submission_id()
+        self._give_data(sid, case_index=0)
+        response = self.client().get(self._path(sid, index=47))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "no_data")
 
 
 class TestLadderRoute(RouteCase):

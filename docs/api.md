@@ -267,6 +267,7 @@ answers `401`.
 | **工程题** |||
 | `GET …/tracks/{track}/submissions` | 登录 | 我的提交历史（全部，新的在前） |
 | `GET …/tracks/{track}/submission/{sid}` | 登录 | 单份详情；**逐例明细只有本人可见** |
+| `GET …/tracks/{track}/submission/{sid}/case/{index}/data` | 登录 | 一例的 judge `data`（渲染用）；**只有本人可见** |
 | `GET …/tracks/{track}/ladder/final` | — | **final 榜**（系统测试后冻结） |
 | `GET …/tracks/{track}/systemtest` | — | 系统测试进度 |
 | **判题机** |||
@@ -1368,6 +1369,40 @@ same reason: a compiler rejects by quoting the player's own source.
 
 **Errors** — `401`, `404 problem_not_found`, `404 track_not_found`,
 `404 submission_not_found`.
+
+### GET `…/submission/{sid}/case/{index}/data` — one case's render data
+
+**login** · The judge's `data` for one case, verbatim. **Author only**, the
+same visibility as the `cases` block above (X24, X52). A separate endpoint
+rather than a key in `cases`: `data` can be hundreds of KB per case, and a
+client that wants to draw one replay should not pull every case's.
+
+`?phase=contest` (default) or `?phase=system`; anything else is `400`.
+
+**200**
+
+```json
+{"data": {"frames": [{"t": 0, "x": 12.5, "y": 80.0}]}}
+```
+
+| Status | `code` | When |
+|---|---|---|
+| 200 | — | this case has data |
+| 400 | `bad_request` | `phase` is not `contest` / `system` |
+| 404 | `submission_not_found` | no such submission, wrong problem/track, **or I am not the author** |
+| 404 | `no_data` | the judge sent none, the case failed, or a newer submission pruned this row |
+| 401 | `unauthenticated` | not logged in |
+
+**`no_data` covers three causes on purpose** — no `data`, a failed case with
+no outcome, and a row pruned when a newer submission replaced this one. The
+client shows one empty state: "no replay for this case".
+
+**Only the latest submission keeps its data.** Submitting again deletes this
+player's older data rows on the same track; the submission rows, scores and
+`cases` block stay (X9). So while a new submission is still being evaluated,
+the previous program's data is already gone.
+
+**Errors** — `401`, `404 problem_not_found`, `404 track_not_found`.
 
 ### GET `…/tracks/{track}/ladder` — the live ladder
 

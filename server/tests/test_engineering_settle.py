@@ -317,6 +317,98 @@ class TestFailureWithNoOutcome(EngineeringCase):
         self.assertEqual(cases, [{"index": 0, "verdict": "failed", "score": 0}])
 
 
+class TestCaseData(EngineeringCase):
+    """X52: a judge's `data` is stored beside its case, author-only."""
+
+    def _settle_one(self, outcome):
+        sid = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=self.pack(), now=NOW)
+        rid = self.records_of(sid)[0][0]
+        self.settle_record(rid, outcome)
+        return sid
+
+    def test_a_judge_data_is_stored(self):
+        sid = self._settle_one(
+            {"score": 10, "reason": "ok", "data": {"frames": [1, 2, 3]}})
+        self.assertEqual(
+            store.case_data(self.cur, sid, phase="contest", case_index=0),
+            {"frames": [1, 2, 3]})
+
+    def test_a_non_dict_data_is_not_stored(self):
+        """A list or a scalar has no fields for a renderer; versus makes the
+        same choice. The case itself is still `ok` with its score."""
+        sid = self._settle_one({"score": 10, "reason": "ok", "data": [1, 2]})
+        self.assertIsNone(
+            store.case_data(self.cur, sid, phase="contest", case_index=0))
+
+    def test_no_data_stores_nothing(self):
+        sid = self._settle_one({"score": 10, "reason": "ok"})
+        self.assertIsNone(
+            store.case_data(self.cur, sid, phase="contest", case_index=0))
+
+    def test_a_failed_case_with_no_outcome_has_no_data(self):
+        """`ok:false` (judge crash) writes a zero through `record_failure`,
+        which never carries data."""
+        sid = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=self.pack(), now=NOW)
+        rid = self.records_of(sid)[0][0]
+        self.finish_record(rid)
+        advance.on_result(self.cur, record_id=rid, now=NOW, gate=1)
+        self.assertIsNone(
+            store.case_data(self.cur, sid, phase="contest", case_index=0))
+
+    def test_a_bad_outcome_keeps_its_data(self):
+        """An off-contract outcome is a failed case, but a dict `data` beside
+        it is still the judge's answer and is stored."""
+        sid = self._settle_one(
+            {"score": -1, "reason": "x", "data": {"why": "negative"}})
+        self.assertEqual(
+            store.case_data(self.cur, sid, phase="contest", case_index=0),
+            {"why": "negative"})
+
+    def test_first_wins_the_second_dispatch_does_not_overwrite(self):
+        sid = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=self.pack(), now=NOW)
+        rid = self.records_of(sid)[0][0]
+        # Settle the same case twice, as a reclaimed-and-redispatched record
+        # would. The first answer won the score; its data must win too.
+        self.assertTrue(store.record_case(
+            self.cur, sid, phase="contest", case_index=0,
+            verdict="ok", score=5))
+        store.record_case_data(
+            self.cur, sid, phase="contest", case_index=0,
+            data={"which": "first"})
+        self.assertFalse(store.record_case(
+            self.cur, sid, phase="contest", case_index=0,
+            verdict="ok", score=9))
+        store.record_case_data(
+            self.cur, sid, phase="contest", case_index=0,
+            data={"which": "second"})
+        self.assertEqual(
+            store.case_data(self.cur, sid, phase="contest", case_index=0),
+            {"which": "first"})
+
+    def test_a_system_case_data_is_keyed_by_its_phase(self):
+        sid = self.new_submission()
+        store.set_status(self.cur, sid, status="done")
+        store.mark_pending_system(self.cur, sid)
+        pack = self.pack()
+        judge.create_records(self.cur, submission=store.submission(self.cur, sid),
+                             pack=pack, phase="system",
+                             seeds=pack.system_test[0], now=NOW, limit=4)
+        rid, _index = self.records_of(sid, phase="system")[0]
+        self.settle_record(rid, {"score": 7, "reason": "ok",
+                                 "data": {"system": True}})
+        self.assertEqual(
+            store.case_data(self.cur, sid, phase="system", case_index=0),
+            {"system": True})
+        self.assertIsNone(
+            store.case_data(self.cur, sid, phase="contest", case_index=0))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

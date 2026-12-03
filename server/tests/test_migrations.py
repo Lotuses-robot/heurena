@@ -18,9 +18,14 @@ from heurena_server import migrations
 from heurena_server.core.db import create_schema, transaction as db_transaction
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.engineering.schema import SCHEMA as ENGINEERING_SCHEMA
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 
-ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+#: Every schema `create_app` applies, in the same order. The engineering one
+#: was missing here until X52: `TestTheTwoPathsAgree` did not look at its
+#: tables, so an upgraded database and a fresh one could have disagreed about
+#: them with every test green.
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA, ENGINEERING_SCHEMA)
 V1 = Path(migrations.__file__).parent / "v1.sql"
 NOW = "2026-11-19T10:00:00Z"
 
@@ -34,6 +39,25 @@ def open_memory() -> sqlite3.Connection:
 def build_v1(conn) -> None:
     conn.executescript(V1.read_text(encoding="utf-8"))
     conn.execute("PRAGMA user_version=1")
+
+
+def build_upgraded(conn) -> None:
+    """A v1 database brought to today the way the server brings one.
+
+    `lifecycle.open_and_prepare` calls `create_schema` on every start and
+    `migrations.run` for an existing database. A v1 database jumped straight to
+    v12 in one go cannot reapply every schema file first -- an index in
+    `versus/schema.sql` names a column only v8 adds -- so the order here is
+    migrations first, then the one schema that has no history to migrate.
+
+    That split is the point of X47: migrations describe **existing** tables,
+    and a problem type's `schema.sql` is the definition of tables that never
+    existed before. Applying engineering's schema to a migrated database is
+    what puts `engineering_case_data` and friends on it.
+    """
+    build_v1(conn)
+    migrations.run(conn)
+    create_schema(conn, (ENGINEERING_SCHEMA,))
 
 
 def build_v2(conn) -> None:
@@ -190,19 +214,17 @@ class TestNothingIsLost(UpgradeCase):
 class TestTheTwoPathsAgree(unittest.TestCase):
     """An upgraded database and a fresh one must be indistinguishable."""
 
-    def _shape(self, build, migrate):
+    def _shape(self, build):
         conn = open_memory()
         try:
             build(conn)
-            if migrate:
-                migrations.run(conn)
             return shape(conn)
         finally:
             conn.close()
 
     def test_same_tables_columns_and_indices(self):
-        upgraded = self._shape(build_v1, migrate=True)
-        fresh = self._shape(build_v2, migrate=False)
+        upgraded = self._shape(build_upgraded)
+        fresh = self._shape(build_v2)
         self.assertEqual(upgraded, fresh)
 
     def test_fresh_databases_are_born_at_the_latest_version(self):

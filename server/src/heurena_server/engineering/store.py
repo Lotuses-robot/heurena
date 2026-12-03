@@ -11,6 +11,7 @@ Everything here takes a cursor; the caller owns the transaction.
 from __future__ import annotations
 
 import hashlib
+import json
 
 #: The two phases a case can belong to. In one constant because it is the
 #: vocabulary of `engineering_case_results.phase` and `engineering_jobs.phase`,
@@ -372,6 +373,99 @@ def case_results(cur, submission_id: int, *, phase: str) -> list[dict]:
         {"index": index, "verdict": verdict, "score": score}
         for index, verdict, score in cur.fetchall()
     ]
+
+
+def record_case_data(cur, submission_id: int, *, phase: str, case_index: int,
+                     data: object) -> bool:
+    """Store one case's judge `data`. Returns False when nothing was stored.
+
+    Called right after `record_case` returns True, inside the same transaction
+    (X52). That ordering is the whole write invariant: the results row exists
+    before the data row, so the only cross-table state a reader can observe is
+    "a case with no data", never "data with no case". Nothing else writes this
+    table.
+
+    `first-wins`, like the score: a reclaimed-and-redispatched case answers
+    twice and the second `INSERT` is refused by the primary key. That keeps
+    `data` describing the same run as the `score` beside it.
+
+    **Only a dict is stored; anything else counts as absent.** The interface
+    gives `data` as a JSON object for the renderer, and versus makes the same
+    choice (`versus/store.detail`): a list or a scalar has no fields to render
+    and is more likely a judge mistake than a shape the frontend wants.
+    """
+    if not isinstance(data, dict):
+        return False
+    cur.execute(
+        "INSERT INTO engineering_case_data"
+        " (submission_id, phase, case_index, data)"
+        " VALUES (?,?,?,?)"
+        " ON CONFLICT(submission_id, phase, case_index) DO NOTHING",
+        (submission_id, phase, case_index,
+         json.dumps(data, ensure_ascii=False)),
+    )
+    return cur.rowcount == 1
+
+
+def case_data(cur, submission_id: int, *, phase: str,
+              case_index: int) -> object | None:
+    """One case's stored `data`, decoded, or None when there is none.
+
+    None means one of three things and the endpoint cannot tell them apart on
+    purpose: the judge sent no `data`, the case failed (no outcome reached
+    settle), or the row was pruned when a newer submission replaced this one
+    (X52).
+
+    A stored row that no longer parses is None too. `json_valid` on the column
+    makes that unreachable through this code; the guard is there because the
+    alternative is a 500 on a hand-edited row.
+    """
+    cur.execute(
+        "SELECT data FROM engineering_case_data"
+        " WHERE submission_id=? AND phase=? AND case_index=?",
+        (submission_id, phase, case_index),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row[0])
+    except json.JSONDecodeError:
+        return None
+
+
+def prune_superseded_case_data(cur, *, user_id: int, problem_id: str,
+                               track: str) -> int:
+    """Delete the data of every submission except the player's last non-CE one.
+
+    Called by `api.submit` in the transaction that inserts the new submission
+    (X52): once a player submits again, the previous program is no longer on
+    the board, so its rendering data is the one thing this platform does not
+    keep for it. **Only `engineering_case_data` is touched** -- the submission
+    row, its score, and its `engineering_case_results` all stay (X9).
+
+    "Last non-CE" is the same rule the ladder and the system test use
+    (`is_latest_non_ce`): a compile failure does not become the latest, so it
+    does not trigger a prune and does not survive one either. The subquery
+    finds the current row; every other submission of this player on this
+    problem and track loses its data. `IS NOT` rather than `<>` so a player
+    whose every submission is CE matches the NULL and keeps nothing -- the
+    faithful reading of "only the last non-CE row keeps data".
+
+    Returns how many rows were deleted, for the caller's log if it wants one.
+    """
+    cur.execute(
+        "DELETE FROM engineering_case_data"
+        " WHERE submission_id IN ("
+        "   SELECT id FROM engineering_submissions"
+        "    WHERE user_id=? AND problem_id=? AND track=?"
+        "      AND id IS NOT ("
+        "        SELECT MAX(id) FROM engineering_submissions"
+        "         WHERE user_id=? AND problem_id=? AND track=?"
+        "           AND status<>'compile_failed'))",
+        (user_id, problem_id, track, user_id, problem_id, track),
+    )
+    return cur.rowcount
 
 
 def total_score(cur, submission_id: int, *, phase: str) -> int:
