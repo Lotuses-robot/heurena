@@ -12,6 +12,7 @@ import type { SubmissionReceipt } from "./types.js";
 import type { Track } from "../shared/types.js";
 import { CODE_MAX_BYTES } from "../shared/constants.js";
 import type { Account } from "../../api/session.js";
+import { ResourcesTable } from "../../ui/ResourcesTable.js";
 
 /**
  * 这份回执是不是失败。
@@ -288,33 +289,6 @@ function SubmitStatus({ submission, model }: {
     );
 }
 
-function ResourcesTable({ id, files, user }: { id: string, files: { name: string, sizeBytes: number }[] | null, user: Account | null }) {
-    const gameElements: ReactElement[] = [];
-    if (files && files?.forEach && user) {
-        files.forEach(e => {
-            gameElements.push((
-                <tr key={e.name}>
-                    <th><a href={`/api/problem/${id}/resources/${encodeURIComponent(e.name)}`} download>{ e.name }</a></th>
-                    <th>{e.sizeBytes}</th>
-                </tr>
-            ));
-        });
-    }
-    return (
-        <table className='Resources-table'>
-            <thead>
-                <tr>
-                    <th>Files</th>
-                    <th>Size</th>
-                </tr>
-            </thead>
-            <tbody>
-                {gameElements}
-            </tbody>
-        </table>
-    );
-}
-
 function VersusLadderTable({ id, ladder, user, refLive, track }: { id:string, ladder: Ladder | null, user: null | Account, refLive: RefObject<Live>, track: string }) {
     const items = ladder?.items;
     const ladderElements: ReactElement[] = [];
@@ -477,15 +451,11 @@ function GamesTable({ id, games, track }: { id: string, games: Game[] | null, tr
 }
 
 /**
- * 面板按钮。`Final` 是**条件项**：versus 没有单独的 final 端点，赛道
- * `ended` 之后 `/ladder` 返回的就是冻结快照（`versus/api.py` 的 `ladder`），
- * 所以只有拿到 `status === 'ended'` 的榜时才多出这一栏。
+ * 面板按钮。`Final` 常驻：没有冻结榜时那一栏说一句「暂时无 Final 榜单」，
+ * 而不是让标签在赛道结束的一刻凭空出现（用户没法预期，也没地方看到
+ * 「还没结束」这件事）。
  */
-function pages(hasFinal: boolean): string[] {
-    return hasFinal
-        ? ['Description', 'Ladder', 'Games', 'Final']
-        : ['Description', 'Ladder', 'Games'];
-}
+const PAGES = ['Description', 'Ladder', 'Games', 'Final'];
 function PageSwitchButton({ label, type, status, setStatus }: { label: string, type: number, status: number, setStatus: (type: number) => void }) {
     return <button className={`tag${ type === status ? ' button-chosen' : '' }`} onClick={ () => { setStatus(type); } }>{ label }</button>
 }
@@ -502,12 +472,14 @@ async function upgradeLive(id: string, base: { user: Account }, status: number, 
             out.games = await api.problems_id_tracks_id_games(id, trackId, 1).then(e => e.json());
         }
     }
-    if (status === 1) {
-        out.ladder = await api.problems_id_tracks_id_ladder(id, trackId).then(e => e.json());
-    }
-    // Final 栏看的是同一份快照，只是换了一种取法：赛道结束后 `/ladder`
-    // 已经是冻结的，而 `/ladder/live` 永远实时。两样都取，两个面板各渲染
-    // 自己那份，不靠共享状态。
+    /**
+     * 拿榜要两样数据：`/ladder`（结束后是冻结快照）和 `/ladder/live`
+     * （永远实时）。两样都取，让 Ladder 栏和 Final 栏各显示各的，不靠共享
+     * 状态。
+     *
+     * **Final 常驻，所以它也得自己取一次**：第一次直接点进 Final（或者赛后
+     * 刷新落在这一栏）时，`live.ladder` 还是空的，不取就永远显示「暂无」。
+     */
     if (status === 1 || status === 3) {
         out.ladder = await api.problems_id_tracks_id_ladder(id, trackId).then(e => e.json());
         out.ladderLive = await api.problems_id_tracks_id_ladder_live(id, trackId).then(e => e.json());
@@ -533,20 +505,17 @@ export default function VersusProblem() {
     const [live, setLive] = useState<Live>({});
 
     /**
-     * 有没有 Final 榜可看。
-     *
-     * versus 没有单独的 final 端点：赛道 `ended` 之后 `/ladder` 就是冻结
-     * 快照（`versus/api.py` 的 `ladder` 按 `track_status` 选数据源）。所以
-     * 「有 final 榜」= 这份响应说 `ended`。它由服务端决定，不按时间猜。
+     * 有没有 Final 榜可看。versus 没有单独的 final 端点：赛道 `ended` 之后
+     * `/ladder` 就是冻结快照（`versus/api.py` 的 `ladder` 按 `track_status`
+     * 选数据源）。标签常驻，这里只决定那一栏里画表还是画一句话。
      */
     const hasFinal = live.ladder?.status === 'ended';
 
     /**
-     * Final 栏是凭空多出来的：`status` 可能是 3，而 `hasFinal` 变回 false 时
-     * 列表只剩三项。**派生出实际可用的下标，不写 effect 去「修正」状态**——
-     * 修正状态意味着一次多出来的渲染，而且会和用户点击打架。
+     * 下标就是 `status`：标签常驻，长度固定，不会再越界。保留这个名字是
+     * 为了让取数（`upgradeLive`）和渲染读同一个值。
      */
-    const shown = Math.min(status, pages(hasFinal).length - 1);
+    const shown = status;
 
     const refLive = useRef<Live>({});
     // console.log(data);
@@ -624,7 +593,7 @@ export default function VersusProblem() {
                         <div className="tag">{ base.problem.endsAt }</div>
                     </section>
                     <section className="cluster">
-                        {pages(hasFinal).map((name, i) => (
+                        {PAGES.map((name, i) => (
                             <PageSwitchButton key={name} label={name} type={i} status={shown} setStatus={setStatus} />
                         ))}
                     </section>
@@ -653,7 +622,7 @@ export default function VersusProblem() {
                             />
                             <hr />
                             <h4>Resources</h4>
-                            <ResourcesTable id={ params.id } files={ base.files } user={ base.user } />
+                            <ResourcesTable id={ params.id } files={ base.files } loggedIn={ Boolean(base.user) } />
                         </div>
                     </div>
                 ), (
@@ -671,12 +640,15 @@ export default function VersusProblem() {
                         <GamesTable id={ params.id } games={ live.games?.items ?? null } track={currentTrack.id} />
                     </div>
                 ), (
-                    // versus 的 Final 就是赛道冻结时快照下来的那张榜。
+                    // versus 的 Final 就是赛道冻结时快照下来的那张榜。赛道还没
+                    // 结束就没有快照——那时说一句就够，不画空表。
                     <div className="container">
-                        <VersusLadderTable
-                            id={ params.id } ladder={ live.ladder ?? null }
-                            user={ base.user } refLive={refLive} track={currentTrack.id}
-                        />
+                        {hasFinal && (live.ladder?.items.length ?? 0) > 0
+                            ? <VersusLadderTable
+                                id={ params.id } ladder={ live.ladder ?? null }
+                                user={ base.user } refLive={refLive} track={currentTrack.id}
+                            />
+                            : <p className="center muted">暂时无 Final 榜单</p>}
                     </div>
                 )][shown]
             }

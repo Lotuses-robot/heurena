@@ -54,11 +54,9 @@ export default function EngineeringSubmissionPage() {
                         读者数一下就能对上。 */}
                     {cases && (
                         <>
-                            <h4>Cases</h4>
+                            <h4>Cases {`${cases.length} / ${submission.casesTotal}`}</h4>
                             <p>
-                                {`${cases.length} / ${submission.casesTotal}`}
-                                {'，'}失败 {submission.casesFailed} 例。
-                                {submission.status === 'evaluating' && ' 评测还没结束，下面是已经回来的结果。'}
+                                {submission.status === 'evaluating' && '- Evaluating -'}
                             </p>
                             {/* 编译失败时一个例结果都没有（X25：探测例就挂了，
                                 后面的例根本不创建），空表会被读成「全 0 分」。
@@ -89,6 +87,7 @@ export default function EngineeringSubmissionPage() {
                                 )}
                         </>
                     )}
+                    {!cases && <p> - </p>}
                 </div>
                 <div className="right-container">
                     <h4>Information</h4>
@@ -99,7 +98,6 @@ export default function EngineeringSubmissionPage() {
                             <TableRow a='Status' b={submission.status} />
                             <TableRow a='Score' b={submission.score.toLocaleString()} />
                             <TableRow a='Cases' b={`${submission.casesDone} / ${submission.casesTotal}`} />
-                            <TableRow a='Failed' b={String(submission.casesFailed)} />
                             {/* 系统测试三行只在当前提交上才有意义；其余是 null，
                                 缺值写 `—`（§1.6），不写 0。 */}
                             <TableRow a='System test' b={submission.systemTest ?? '—'} />
@@ -124,10 +122,6 @@ export default function EngineeringSubmissionPage() {
                     )}
                 </div>
             </div>
-            {/* `cases` 缺席只可能是「不是作者」——非作者连这个键都拿不到
-                （X24）。逐例表格在左栏；这句话说的是它为什么不在，
-                所以放页尾、横跨两栏，不占任何一栏的位置。 */}
-            {!cases && <p>逐例结果只有作者本人可见。</p>}
         </div>
     );
 }

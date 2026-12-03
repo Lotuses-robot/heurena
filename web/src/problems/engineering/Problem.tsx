@@ -1,7 +1,8 @@
-import { Form, Link, useActionData, useLoaderData, useParams } from "react-router";
+import { Form, Link, useActionData, useLoaderData, useNavigate, useParams } from "react-router";
 import { useEffect, useState, type ReactElement } from "react";
 import MarkdownView from "../../ui/MarkdownView";
 import { TableRow } from "../../ui/TableRow";
+import { ResourcesTable } from "../../ui/ResourcesTable";
 import { api } from "../../api/client";
 import { formatBytes } from "../../lib/format";
 import type {
@@ -33,18 +34,26 @@ import { isEngineeringSubmitError, type EngineeringActionResult } from "./action
 const POLL_MS = 5000;
 
 /**
- * 面板按钮。`Final` 是**条件项**：只有 final 榜跑出来（`status === 'done'`）
- * 才出现，不去占一个永远空着的标签页。
+ * 面板按钮。
+ *
+ * **栏的集合固定，不随登录态和比赛阶段变。** `Submissions` 匿名也显示，
+ * 栏内说「登录后可见」；`Final` 同样常驻——没有最终榜时那一栏说一句，顺带
+ * 报系统测试的进度，而不是让标签在某个时刻凭空出现。
+ *
+ * **系统测试不单开一栏。** 它只在 Final 里有意义：说的就是「最终榜为什么
+ * 还没有」。单开一栏等于把同一件事说两遍，而且题包没声明 `systemTest` 时
+ * 那栏永远是空的。
  */
-function pageTitles(hasFinal: boolean): string[] {
-    return hasFinal ? ['Description', 'Ladder', 'Final'] : ['Description', 'Ladder'];
-}
+const PAGES = ['Description', 'Ladder', 'Submissions', 'Final'];
 
 /** loader 给出的、页面首屏就有的东西；之后不再变。 */
 type LoaderData = {
     user: null | { id: number, username: string, isAdmin: boolean };
     problem: ProblemDetail;
     track: string;
+    /** 题目声明的资源文件。`loadProblem` 把 `/resources` 的响应展开，所以
+     *  这里直接是数组（不是 `{files: [...]}`）；未登录时 undefined。 */
+    files?: { name: string, sizeBytes: number }[];
 };
 
 /** 轮询来的数据，整份替换。请求失败的那一项是 `null`。 */
@@ -67,13 +76,20 @@ const EMPTY_LIVE: EngineeringLive = { my: null, submissions: [], ladder: null, f
  * 404 是「还没提交过」，不是错误；未登录时 `/submissions` 是 401。两件事
  * 都只该让对应的那一块显示空态，不该把榜单也一起清掉。
  *
- * 榜单相关的三个端点只在榜单面板取——和 versus 的 `upgradeLive` 按面板
- * 分支是同一个理由：描述面板不需要榜，评测中的每 5 秒轮询也就不必去问。
+ * 榜单相关的端点只在榜单面板取——和 versus 的 `upgradeLive` 按面板分支是
+ * 同一个理由：描述面板不需要榜，评测中的每 5 秒轮询也就不必去问。
+ *
+ * **Final 栏要两样：final 榜和系统测试进度。** 最终榜是由系统测试的分数
+ * 排出来的（`docs/api.md` §7），榜还没出时，那栏里唯一能说的就是系统测试
+ * 现在到哪一步了。两样一起取，一个响应决定那一栏画表还是画进度。
+ *
+ * **按面板名分支，不按下标。** 下标会随栏的顺序漂移；用名字判断，调整栏的
+ * 顺序不用回头改这里。
  *
  * `loggedIn` 是硬条件：`/mysubmission` 和 `/submissions` 都要求会话
  * （`docs/api.md` §3 标 login），匿名时服务端只会回 401。
  */
-async function loadLive(id: string, track: string, loggedIn: boolean, tab: number): Promise<EngineeringLive> {
+async function loadLive(id: string, track: string, loggedIn: boolean, tab: string): Promise<EngineeringLive> {
     const get = async <T,>(res: Promise<Response>): Promise<T | null> => {
         try {
             const r = await res;
@@ -82,12 +98,13 @@ async function loadLive(id: string, track: string, loggedIn: boolean, tab: numbe
             return null;
         }
     };
+    const board = tab === 'Ladder' || tab === 'Final';
     const [my, submissions, ladder, final, systemTest] = await Promise.all([
         loggedIn ? get<EngineeringSubmission>(api.problems_id_tracks_id_mysubmission(id, track)) : null,
         loggedIn ? get<EngineeringSubmissionList>(api.problems_id_tracks_id_submissions(id, track)) : null,
-        tab === 1 ? get<EngineeringLadder>(api.problems_id_tracks_id_ladder(id, track)) : null,
-        tab === 1 ? get<EngineeringFinalLadder>(api.problems_id_tracks_id_ladder_final(id, track)) : null,
-        tab === 1 ? get<SystemTestProgress>(api.problems_id_tracks_id_systemtest(id, track)) : null,
+        board ? get<EngineeringLadder>(api.problems_id_tracks_id_ladder(id, track)) : null,
+        board ? get<EngineeringFinalLadder>(api.problems_id_tracks_id_ladder_final(id, track)) : null,
+        tab === 'Final' ? get<SystemTestProgress>(api.problems_id_tracks_id_systemtest(id, track)) : null,
     ]);
     return {
         my,
@@ -137,11 +154,16 @@ function score(n: number): string {
 function MySubmissionPanel({ id, track, live }: { id: string, track: string, live: EngineeringLive }) {
     const my = live.my;
     if (!my) {
-        return <p>还没有提交。</p>;
+        return <p>No Submission</p>;
     }
     // 评测中的分数是部分和：这是唯一看得到它的地方，不说清楚会让人以为
     // 那就是最终分（`docs/api.md` §3：部分和「只在这里出现，不进榜」）。
+    //
+    // 那三个点原本是 `setDot(dot % 3 + 1)` 写在渲染里的，`dot` 永远不收敛，
+    // React 会抛 Too many re-renders。动画交给 CSS（`main.css` 的
+    // `.evaluating-dots`），组件这边只有静态的三个点。
     const partial = my.status === 'evaluating';
+
     return (
         <table>
             <tbody>
@@ -151,11 +173,10 @@ function MySubmissionPanel({ id, track, live }: { id: string, track: string, liv
                 <TableRow a='Score' b={
                     <>
                         {score(my.score)}
-                        {partial && <span className="muted">{' '}（评测中，这是已完成各例的分数之和）</span>}
+                        {partial && <span className="muted evaluating-dots">{'...'}</span>}
                     </>
                 } />
                 <TableRow a='Cases' b={`${my.casesDone} / ${my.casesTotal}`} />
-                <TableRow a='Failed' b={my.casesFailed.toString()} />
                 <TableRow a='Submitted' b={when(my.submittedAt)} />
                 <TableRow a='Language' b={my.language} />
                 <TableRow a='Hash' b={my.codeHash.substring(0, 7)} />
@@ -290,9 +311,6 @@ function EngineeringLadderTable({ id, track, rows, me, myName }: {
     me: { rank: number } | null;
     myName: string | undefined;
 }) {
-    if (rows.length === 0) {
-        return <p>还没有人上榜。</p>;
-    }
     const elements: ReactElement[] = rows.map(row => {
         const mine = me !== null && myName !== undefined && row.username === myName;
         // 整行加粗：颜色只给数据和状态（§1.4），「这一行是你」不是数据，
@@ -335,24 +353,67 @@ function EngineeringLadderTable({ id, track, rows, me, myName }: {
 }
 
 /**
- * 榜单面板：一行状态说明 → 实时榜 → final 榜。
+ * final 榜还没有时，说清楚为什么没有。**这是 Final 栏唯一的补充说明，
+ * 系统测试不单开一栏**：它的全部意义就是回答「最终榜怎么还没出」。
  *
- * **系统测试只在赛后提。** `/systemtest` 在比赛进行中也会答
- * `scheduled`——服务端 `_system_test_phase` 的 `state is None` 分支直接返回
- * 它，没看时钟（`engineering/api.py`）。所以在赛前/赛中把 `scheduled` 念成
- * 「排队中」会让一个 2027 年才结束的题目顶着「系统测试排队中：0 / 0 份
- * 提交已完成」。这个端点的用途是区分「还在跑」和「跑完了但结果没变」，
- * 而那两件事只发生在截止之后。`ending` / `ended` 由题目自己的阶段回答，
- * 不需要再问系统测试。
+ * 三件事按信息量从少到多：
+ * - 赛前 / 赛中：系统测试还没开始，最终榜当然没有——一句话，不报进度；
+ * - 赛后、正在重测：报 `done / total`，这是唯一会随时间变的数字；
+ * - 题包没声明 `systemTest`：永远不会有最终榜，实时榜就是最终结果。
  *
- * 停赛之后的三个说明：
- * - `scheduled` / `running`：说进度（`done / total` 是已有结果的**提交数**，
- *   不是例数）；
- * - final 榜 `absent`：不重测，赛中成绩即最终成绩；
- * - final 榜 `pending`：还没出来。
+ * **按题目阶段判断，不按 `systemTest.status`。** 服务端 `_system_test_phase`
+ * 在状态行还不存在时直接答 `scheduled`，不看时钟（`engineering/api.py`），
+ * 所以一道 2027 年才结束的题也会说自己是 `scheduled`——照字面念就是假的。
  *
- * final 榜块只在 `done` 时出现，用自己的面板按钮切换（`PAGE_TITLES`）。
- * `pending` / `absent` 只在顶部说明里说一句：没有榜可看，不该多一个空面板。
+ * 进度是四五个数字，进表格；`submissions.running` 在服务端是
+ * `running + pending` 的和（`store.system_test_counts`），意思是「还没出
+ * 结果、正在处理」，不是并发数。
+ */
+function FinalPending({ progress, phase }: { progress: SystemTestProgress | null, phase: string }) {
+    const over = phase === 'ending' || phase === 'ended';
+    if (progress === null) {
+        return <p className="center muted">暂时无 Final 榜单</p>;
+    }
+    if (progress.status === 'absent') {
+        return <p className="center muted">这道题没有系统测试，赛中成绩即最终成绩。</p>;
+    }
+    if (!over) {
+        return (
+            <>
+                <p className="center muted">暂时无 Final 榜单</p>
+                <p className="center muted">比赛结束后开始系统测试</p>
+            </>
+        );
+    }
+    const s = progress.submissions;
+    return (
+        <div className="container">
+            <p className="center muted">
+                {progress.status === 'done' ? '系统测试已结束' : '系统测试进行中'}
+                {`：${s.done} / ${s.total} 份提交已完成`}
+                {s.running > 0 && `，${s.running} 份处理中`}
+            </p>
+            <table>
+                <tbody>
+                    <TableRow a='Status' b={progress.status} />
+                    <TableRow a='Cases' b={String(progress.cases)} />
+                    <TableRow a='Submissions' b={`${s.done} / ${s.total}`} />
+                    <TableRow a='Running' b={String(s.running)} />
+                    <TableRow a='Started' b={progress.startedAt ? when(progress.startedAt) : '—'} />
+                    <TableRow a='Deadline' b={progress.deadlineAt ? when(progress.deadlineAt) : '—'} />
+                    <TableRow a='Finished' b={progress.finishedAt ? when(progress.finishedAt) : '—'} />
+                </tbody>
+            </table>
+        </div>
+    );
+}
+
+/**
+ * 榜单面板：顶部一行状态说明 → 实时榜或 final 榜。
+ *
+ * **Final 栏常驻**，没有榜时居中一句话，不画空表；那句话由 `FinalPending`
+ * 给出，顺带报系统测试进度。系统测试不再单开一栏——它只在 Final 里
+ * 有意义。
  */
 function LadderPanel({ id, track, live, myName, phase, page }: {
     id: string;
@@ -361,34 +422,24 @@ function LadderPanel({ id, track, live, myName, phase, page }: {
     myName: string | undefined;
     /** 题目的阶段（`ProblemStatus`）。只有 `ending` / `ended` 才提系统测试。 */
     phase: string;
-    /** 0 = 实时榜，1 = final 榜。 */
-    page: number;
+    /** 'Ladder' 或 'Final'。 */
+    page: string;
 }) {
     const { ladder, final, systemTest } = live;
-    const over = phase === 'ending' || phase === 'ended';
-
-    let note: string | null = null;
-    if (over && systemTest && (systemTest.status === 'scheduled' || systemTest.status === 'running')) {
-        const s = systemTest.submissions;
-        note = `系统测试${systemTest.status === 'scheduled' ? '排队中' : '运行中'}：${s.done} / ${s.total} 份提交已完成。`;
-    } else if (over && final && final.status === 'absent') {
-        note = '这道题不重测，赛中成绩即最终成绩。';
-    } else if (over && final && final.status === 'pending') {
-        note = '系统测试结果还没出来。';
-    }
 
     return (
         <div className="container">
-            {note && <p>{note}</p>}
-            {page === 0 && ladder && (
+            {page === 'Ladder' && ladder && (
                 <EngineeringLadderTable
                     id={id} track={track} rows={ladder.items} me={ladder.me} myName={myName}
                 />
             )}
-            {page === 1 && final?.status === 'done' && (
-                <EngineeringLadderTable
-                    id={id} track={track} rows={final.items} me={final.me} myName={myName}
-                />
+            {page === 'Final' && (
+                final?.status === 'done'
+                    ? <EngineeringLadderTable
+                        id={id} track={track} rows={final.items} me={final.me} myName={myName}
+                    />
+                    : <FinalPending progress={systemTest} phase={phase} />
             )}
         </div>
     );
@@ -400,14 +451,32 @@ export default function EngineeringProblem() {
     const data = useLoaderData() as LoaderData;
     const actionData = useActionData() as EngineeringActionResult;
     const params = useParams();
+    const navigate = useNavigate();
     const id = params.id ?? '';
     const track = data.track;
 
-    const [status, setStatus] = useState(0);
-    const [base] = useState({ user: data.user, problem: data.problem });
-    const [live, setLive] = useState<EngineeringLive>(EMPTY_LIVE);
+    const [tab, setTab] = useState('Description');
+    const [base] = useState({ user: data.user, problem: data.problem, files: data.files ?? null });
+    /**
+     * 轮询来的数据，**连同它属于哪条赛道一起存**。
+     *
+     * `/track` 变了组件不会重新挂载，`live` 还是上一条赛道的：新请求回来
+     * 之前，右栏会把 fun 赛道的提交显示成 main 赛道的（榜同理）。存下
+     * `track` 就能在渲染时判断这份数据是不是当前赛道的，不用 effect 去
+     * 清空它——那是一次额外的渲染，而且和「第一次取数」抢时序。
+     */
+    const [liveState, setLiveState] = useState<{ track: string, live: EngineeringLive }>(
+        { track, live: EMPTY_LIVE },
+    );
+    const live = liveState.track === track ? liveState.live : EMPTY_LIVE;
 
     const loggedIn = Boolean(base.user);
+    /**
+     * 面板仍然是固定四项，`tab` 不会越界。**保留派生这一步**是因为它同时
+     * 是「`tab` 的合法值只有这四个」的断言：以后再加一栏，忘了处理旧值，
+     * 这里会把它兜回 Description，而不是渲染出一片空白。
+     */
+    const shown = PAGES.includes(tab) ? tab : PAGES[0];
 
     /**
      * 刚交上去的这份的编号。它进依赖数组，作用只有一个：**提交之后强制取
@@ -440,9 +509,12 @@ export default function EngineeringProblem() {
         let timer: number;
 
         const poll = async () => {
-            const next = await loadLive(id, track, loggedIn, status);
+            const next = await loadLive(id, track, loggedIn, shown);
             if (!cancelled) {
-                setLive(prev => JSON.stringify(next) === JSON.stringify(prev) ? prev : next);
+                setLiveState(prev => prev.track === track
+                    && JSON.stringify(next) === JSON.stringify(prev.live)
+                    ? prev
+                    : { track, live: next });
             }
             if (!cancelled && isEvaluating(next)) {
                 timer = window.setTimeout(poll, POLL_MS);
@@ -451,12 +523,16 @@ export default function EngineeringProblem() {
 
         void poll();
         return () => { cancelled = true; clearTimeout(timer); };
-    }, [id, track, loggedIn, status, evaluating, receiptId]);
+    }, [id, track, loggedIn, shown, evaluating, receiptId]);
 
-    const currentTrack = base.problem.tracks.find(t => t.id === track);
+    const tracks = base.problem.tracks;
+    const currentTrack = tracks.find(t => t.id === track);
+    const nextTrack = tracks.length > 1
+        ? tracks[(tracks.findIndex(t => t.id === track) + 1) % tracks.length]
+        : null;
+    const trackName = currentTrack?.name ?? track;
     const languages = base.problem.languages ?? ['python'];
     const myName = base.user?.username;
-    const titles = pageTitles(live.final?.status === 'done');
 
     return (
         <>
@@ -464,11 +540,28 @@ export default function EngineeringProblem() {
                 <h2>{`${base.problem.title} · ${currentTrack?.name ?? track}`}</h2>
                 <div>
                     <section className="cluster">
-                        {/* 和 versus 同一种 `<button className="tag">`：`.tag` 只给
-                            灰底，`button.tag` 还吃 Pico 的按钮填充，两者高度和颜色
-                            都不一样。工程题只有一条赛道（X20），所以不带切换动作，
-                            只是外观对齐。 */}
-                        <button className="tag">{currentTrack?.name ?? track}</button>
+                        {/* 和 versus 同一个 `🔁` 前缀、同一套动作：点击走
+                            `navigate`，赛道是 URL 里的一段（`:track`），所以切了
+                            能收藏、能刷新、能后退。
+
+                            工程题以前只能有一条赛道（X20），按钮是死的；X20 于
+                            2026-11-29 改成 1–4 条，两条赛道跑同一批种子、各有各
+                            的榜（典型用法是荣誉制分流）。
+
+                            单赛道时按钮仍在但点了不动，`title` 说明原因——和
+                            versus 一个写法，不因为「少一个可选项」就少一个标签。 */}
+                        <button
+                            className="tag"
+                            onClick={() => {
+                                if (!nextTrack) return;
+                                navigate(`/problem/${id}/${nextTrack.id}`);
+                            }}
+                            title={nextTrack
+                                ? `切换到 ${nextTrack.name}`
+                                : '这个题目只有一条赛道'}
+                        >
+                            {'🔁' + trackName}
+                        </button>
                         <div className="tag">{base.problem.status}</div>
                         {/* `ending` = 截止已过、系统测试还在跑。按 ongoing 的重量
                             渲染（`docs/api.md`「给前端的三处必改」②），加一句话说明
@@ -476,18 +569,18 @@ export default function EngineeringProblem() {
                         {base.problem.status === 'ending' && <div className="tag">系统测试运行中</div>}
                     </section>
                     <section className="cluster">
-                        {titles.map((name, i) => (
+                        {PAGES.map((name) => (
                             <button
                                 key={name}
-                                className={`tag${i === status ? ' button-chosen' : ''}`}
-                                onClick={() => setStatus(i)}
+                                className={`tag${name === shown ? ' button-chosen' : ''}`}
+                                onClick={() => setTab(name)}
                             >{name}</button>
                         ))}
                     </section>
                 </div>
             </div>
             <hr />
-            {status === 0 ? (
+            {shown === 'Description' && (
                 <div className="container lr-container">
                     <div className="left-container">
                         <MarkdownView content={base.problem.statement} />
@@ -503,9 +596,6 @@ export default function EngineeringProblem() {
                                     track={track}
                                     languages={languages}
                                 />
-                                <hr />
-                                <h4>My Submissions</h4>
-                                <HistoryTable id={id} track={track} submissions={live.submissions} />
                             </>
                         ) : (
                             <>
@@ -513,12 +603,23 @@ export default function EngineeringProblem() {
                                 <p>请先登录后才能提交代码。</p>
                             </>
                         )}
+                        <hr />
+                        <h4>Resources</h4>
+                        <ResourcesTable id={id} files={base.files} loggedIn={loggedIn} />
                     </div>
                 </div>
-            ) : (
+            )}
+            {shown === 'Submissions' && (
+                <div className="container">
+                    {loggedIn
+                        ? <HistoryTable id={id} track={track} submissions={live.submissions} />
+                        : <p className="center muted">登录后可见</p>}
+                </div>
+            )}
+            {(shown === 'Ladder' || shown === 'Final') && (
                 <LadderPanel
                     id={id} track={track} live={live} myName={myName}
-                    phase={base.problem.status} page={status - 1}
+                    phase={base.problem.status} page={shown}
                 />
             )}
         </>
@@ -540,9 +641,6 @@ function HistoryTable({ id, track, submissions }: {
     track: string;
     submissions: EngineeringSubmission[];
 }) {
-    if (submissions.length === 0) {
-        return <p>还没有提交。</p>;
-    }
     return (
         <div className="div-table">
             <table>
@@ -554,14 +652,13 @@ function HistoryTable({ id, track, submissions }: {
                         <th>Status</th>
                         <th>Score</th>
                         <th>Cases</th>
-                        <th>Current</th>
                     </tr>
                 </thead>
                 <tbody>
                     {submissions.map(s => (
                         <tr key={s.id}>
                             <th>
-                                <Link to={`/problem/${id}/${track}/submission/${s.id}`}>{s.id}</Link>
+                                <Link to={`/problem/${id}/${track}/submission/${s.id}`}>{s.id}{s.isCurrent && '*'}</Link>
                             </th>
                             <th>{when(s.submittedAt)}</th>
                             <th>{s.language}</th>
@@ -569,7 +666,6 @@ function HistoryTable({ id, track, submissions }: {
                             {/* `…` 是「未完成的状态」（§2.2）：评测中的分数是部分和。 */}
                             <th>{s.status === 'evaluating' ? `${score(s.score)}…` : score(s.score)}</th>
                             <th>{`${s.casesDone} / ${s.casesTotal}`}</th>
-                            <th>{s.isCurrent ? 'Yes' : ''}</th>
                         </tr>
                     ))}
                 </tbody>

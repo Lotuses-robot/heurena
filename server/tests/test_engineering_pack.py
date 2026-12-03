@@ -94,13 +94,29 @@ class TestEngineeringRules(PackCase):
         st = packs.load_pack(self.pack).system_test
         self.assertEqual(st, (("9",), 60000))
 
-    def test_exactly_one_track(self):
-        """X20: one formal track. Two is refused, zero is refused."""
-        self.write_meta(tracks=[{"id": "a"}, {"id": "b"}])
+    def test_many_tracks_load(self):
+        """X20 (revised 2026-11-29): 1..MAX_TRACKS tracks, all sharing seeds.
+
+        Two tracks used to be refused. They are now the point: an honour-system
+        split ("unaided" and "AI-assisted") is two rankings of the same
+        instances, which is what a second track expresses.
+        """
+        self.write_meta(tracks=[{"id": "main", "name": "正式"},
+                                {"id": "fun", "name": "娱乐"}])
+        pack = packs.load_pack(self.pack)
+        self.assertEqual([t["id"] for t in pack.tracks], ["main", "fun"])
+        # Both tracks score against the same list -- that is the shared-seed
+        # rule the loader now documents instead of forbidding.
+        self.assertTrue(pack.seeds)
+
+    def test_no_tracks_is_refused(self):
+        self.write_meta(tracks=[])
         with self.assertRaises(packs.LoadError):
             packs.load_pack(self.pack)
 
-        self.write_meta(tracks=[])
+    def test_too_many_tracks_is_refused(self):
+        self.write_meta(tracks=[{"id": f"t{i}"} for i in
+                                range(packs.MAX_TRACKS + 1)])
         with self.assertRaises(packs.LoadError):
             packs.load_pack(self.pack)
 

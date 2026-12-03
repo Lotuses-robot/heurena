@@ -26,6 +26,26 @@ PIDFILE="$DATA_DIR/server.pid"
 WSL_DISTRO="Ubuntu-24.04"
 # The address WSL uses to reach this machine. Not 127.0.0.1: WSL has its own.
 HOST_IP="192.168.1.107"
+# Where `model.bin` blobs live. **Both spellings are required on this host.**
+#
+# The server writes them from Windows (`C:/...`); the sandbox reads the same
+# directory from inside WSL (`/mnt/c/...`). Without the first, blobs go to the
+# default `/srv/heurena/models`, which on Windows is `C:\srv\heurena\models` --
+# creatable, so uploads silently succeed there. Without the second, `modelRef`
+# carries the Windows spelling, the driver's `os.path.isabs` disagrees, and
+# every evaluation whose player has a model is rejected:
+# `modelRef 'C:/...' is not an absolute path`. That is what happened between
+# 2026-11-26 and 2026-11-29: 41 rejected dispatches, five matches aborted as
+# `repeated_failure`.
+#
+# **`MSYS_NO_PATHCONV=1` on the server launch is not optional.** This script is
+# run by Git Bash, whose MSYS layer rewrites any argument that looks like a
+# POSIX path into a Windows one: `/mnt/c/...` becomes
+# `D:/Program Files/Git/mnt/c/...`. The driver then gets a path that is
+# absolute and simply wrong. Observed 2026-11-29 09:51 (three rejections logged
+# by the sandbox) and again at 16:44 when this script was first fixed.
+MODELS_DIR="C:/Users/robot/heurena-data/models"
+DRIVER_MODELS_DIR="/mnt/c/Users/robot/heurena-data/models"
 
 server_pid() {
     # The pidfile can go stale (a crash, a reboot); the listening socket is
@@ -60,11 +80,22 @@ start_server() {
     # took the site down while the API looked healthy.
     (
         cd "$SERVER_DIR" || exit 1
+        # See DRIVER_MODELS_DIR: without this Git Bash rewrites `/mnt/c/...`
+        # into a Windows path that the driver cannot resolve.
+        #
+        # A targeted exclusion, not `MSYS_NO_PATHCONV=1`: that would also stop
+        # the conversion of WEB_DIST and DB, which are Git Bash paths the
+        # Windows Python needs translated. This one matches a single argv
+        # element, and the value is passed attached (`--flag=value`) so the
+        # prefix match has something to bite on.
+        export MSYS2_ARG_CONV_EXCL="--driver-models-dir="
         export PYTHONPATH=src PYTHONUNBUFFERED=1
         "$PY" -m heurena_server \
             --db "$DB" \
             --problems-dir problems \
             --static-dir "$WEB_DIST" \
+            --models-dir "$MODELS_DIR" \
+            "--driver-models-dir=$DRIVER_MODELS_DIR" \
             --host 0.0.0.0 --port "$PORT" \
             --log-level info \
             < /dev/null >> "$SERVER_LOG" 2>&1 &
@@ -147,9 +178,11 @@ status() {
     if [ -n "$pid" ]; then
         echo "server    running on :$PORT (pid $pid)"
         local code
+        # `/api/problem`, singular. This said `/api/problems` until 2026-11-29
+        # and printed 404 on a perfectly healthy server.
         code=$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
-               "http://127.0.0.1:$PORT/api/problems" 2>/dev/null)
-        echo "health    GET /api/problems -> ${code:-no answer}"
+               "http://127.0.0.1:$PORT/api/problem" 2>/dev/null)
+        echo "health    GET /api/problem -> ${code:-no answer}"
     else
         echo "server    not running"
     fi

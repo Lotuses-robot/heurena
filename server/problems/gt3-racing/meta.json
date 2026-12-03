@@ -1,0 +1,71 @@
+{
+  "title": "GT3 赛道计时赛",
+  "kind": "engineering",
+  "statement": "statement.md",
+  "judge": "judge.py",
+  "startsAt": "2026-12-01T00:00:00Z",
+  "endsAt": "2027-06-01T00:00:00Z",
+  "limits": {
+    "cpuMs": 7000,
+    "wallMs": 30000,
+    "playerMemMb": 256,
+    "procLimit": 2
+  },
+  "judgeMemMb": 512,
+  "resources": [
+    "baseline.hpp",
+    "car.hpp",
+    "demo.cpp",
+    "fingerprint.hpp",
+    "math.hpp",
+    "race.hpp",
+    "resources__cars__porsche_911_gt3_r_992.json",
+    "resources__core__baseline.cpp",
+    "resources__core__baseline.hpp",
+    "resources__core__car.hpp",
+    "resources__core__config.cpp",
+    "resources__core__fingerprint.hpp",
+    "resources__core__math.hpp",
+    "resources__core__race.cpp",
+    "resources__core__race.hpp",
+    "resources__core__tire.cpp",
+    "resources__core__tire.hpp",
+    "resources__core__track.cpp",
+    "resources__core__track.hpp",
+    "resources__core__vehicle.cpp",
+    "resources__core__vehicle.hpp",
+    "resources__core__weather.hpp",
+    "resources__reference_laps.json",
+    "resources__sim_core.cpp",
+    "resources__tracks__real__SOURCES.md",
+    "resources__tracks__real__index.json",
+    "resources__tracks__real__licenses__Copernicus-EU-DEM-notice.md",
+    "resources__tracks__real__licenses__ODbL-1.0.txt",
+    "resources__tracks__real__licenses__TUMFTM-LICENSE.txt",
+    "resources__tracks__real__licenses__TUMFTM-README.md",
+    "resources__tracks__real__monza.json",
+    "resources__tracks__real__nordschleife.json",
+    "resources__tracks__real__nurburgring_gp.json",
+    "resources__tracks__real__spa.json",
+    "resources__tuning_schema.json",
+    "tire.hpp",
+    "track.hpp",
+    "vehicle.hpp",
+    "weather.hpp"
+  ],
+  "tracks": [
+    {
+      "id": "main",
+      "name": "正式赛道"
+    }
+  ],
+  "seeds": [
+    "20261201"
+  ],
+  "systemTest": {
+    "seeds": [
+      "20261202"
+    ],
+    "timeoutMs": 21600000
+  }
+}

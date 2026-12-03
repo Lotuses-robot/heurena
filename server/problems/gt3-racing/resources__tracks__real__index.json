@@ -1,0 +1,144 @@
+{
+  "schema": "gt3-real-tracks/2",
+  "start_finish_s_m": 0.0,
+  "start_finish_convention": "s=0 位于重采样后的第一个中心线点，圈向与源 CSV 行序一致；末点到首点由核心隐式闭合，不重复首点",
+  "sampling_convention": {
+    "target_spacing_m": 5.0,
+    "spacing_basis": "闭合水平中心线弧长",
+    "elevation_smoothing": "重采样后 5 点闭环移动平均，约 25 m 窗口",
+    "grade_definition": "相邻输出点的 Δz / 水平距离，含闭合段",
+    "grade_limit_pct": 40.0
+  },
+  "length_convention": "length_m 为源 CSV 闭合水平中心线长度，与 verify.md/meta 口径一致；centerline_length_m 为重采样后输出的闭合水平折线长度；length_3d_m 为重采样后输出的闭合三维折线长度，checkpoint 以其为基准；核心 Track 的内部弧长为三维 Hermite 采样结果，与 length_3d_m 略有差异",
+  "checkpoint_convention": {
+    "fractions": [
+      0.25,
+      0.5,
+      0.75
+    ],
+    "basis": "length_3d_m，重采样后闭合三维折线长度",
+    "note": "checkpoints_s_m 从 start_finish_s_m=0 沿行进方向严格递增"
+  },
+  "tracks": [
+    {
+      "slug": "spa",
+      "name": "Circuit de Spa-Francorchamps",
+      "file": "spa.json",
+      "source_csv": "source/spa/spa.csv",
+      "source_meta": "source/spa/meta.json",
+      "source_point_count": 1401,
+      "point_count": 1400,
+      "sample_spacing_m": 5.000036,
+      "sample_spacing_min_m": 4.95153,
+      "sample_spacing_max_m": 5.000037,
+      "length_m": 7000.05,
+      "centerline_length_m": 6998.919,
+      "length_3d_m": 7015.199,
+      "source_closure_gap_m": 4.999,
+      "closure_gap_m": 5.0,
+      "elevation_range_m": [
+        364.84,
+        471.81
+      ],
+      "max_uphill_grade_pct": 15.25,
+      "max_downhill_grade_pct": -23.94,
+      "segments_over_40pct": 0,
+      "start_finish_s_m": 0.0,
+      "checkpoints_s_m": [
+        1753.8,
+        3507.599,
+        5261.399
+      ]
+    },
+    {
+      "slug": "monza",
+      "name": "Autodromo Nazionale di Monza",
+      "file": "monza.json",
+      "source_csv": "source/monza/monza.csv",
+      "source_meta": "source/monza/meta.json",
+      "source_point_count": 1159,
+      "point_count": 1158,
+      "sample_spacing_m": 5.000174,
+      "sample_spacing_min_m": 4.912238,
+      "sample_spacing_max_m": 5.000175,
+      "length_m": 5790.202,
+      "centerline_length_m": 5789.134,
+      "length_3d_m": 5790.671,
+      "source_closure_gap_m": 4.998,
+      "closure_gap_m": 5.0,
+      "elevation_range_m": [
+        180.91,
+        199.41
+      ],
+      "max_uphill_grade_pct": 7.08,
+      "max_downhill_grade_pct": -8.55,
+      "segments_over_40pct": 0,
+      "start_finish_s_m": 0.0,
+      "checkpoints_s_m": [
+        1447.668,
+        2895.335,
+        4343.003
+      ]
+    },
+    {
+      "slug": "nurburgring_gp",
+      "name": "Nürburgring Grand-Prix-Strecke",
+      "file": "nurburgring_gp.json",
+      "source_csv": "source/nurburgring_gp/nurburgring_gp.csv",
+      "source_meta": "source/nurburgring_gp/meta.json",
+      "source_point_count": 1029,
+      "point_count": 1029,
+      "sample_spacing_m": 4.999131,
+      "sample_spacing_min_m": 4.986747,
+      "sample_spacing_max_m": 4.999132,
+      "length_m": 5144.105,
+      "centerline_length_m": 5143.768,
+      "length_3d_m": 5148.853,
+      "source_closure_gap_m": 5.002,
+      "closure_gap_m": 4.999,
+      "elevation_range_m": [
+        566.57,
+        622.38
+      ],
+      "max_uphill_grade_pct": 14.0,
+      "max_downhill_grade_pct": -11.46,
+      "segments_over_40pct": 0,
+      "start_finish_s_m": 0.0,
+      "checkpoints_s_m": [
+        1287.213,
+        2574.426,
+        3861.639
+      ]
+    },
+    {
+      "slug": "nordschleife",
+      "name": "Nürburgring Nordschleife",
+      "file": "nordschleife.json",
+      "source_csv": "source/nordschleife/nordschleife.csv",
+      "source_meta": "source/nordschleife/meta.json",
+      "source_point_count": 1067,
+      "point_count": 4149,
+      "sample_spacing_m": 5.00028,
+      "sample_spacing_min_m": 4.944153,
+      "sample_spacing_max_m": 5.000281,
+      "length_m": 20746.161,
+      "centerline_length_m": 20741.673,
+      "length_3d_m": 20790.672,
+      "source_closure_gap_m": 202.027,
+      "closure_gap_m": 5.0,
+      "elevation_range_m": [
+        339.74,
+        628.59
+      ],
+      "max_uphill_grade_pct": 21.21,
+      "max_downhill_grade_pct": -21.81,
+      "segments_over_40pct": 0,
+      "start_finish_s_m": 0.0,
+      "checkpoints_s_m": [
+        5197.668,
+        10395.336,
+        15593.004
+      ]
+    }
+  ]
+}

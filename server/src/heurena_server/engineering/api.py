@@ -66,16 +66,22 @@ def _pack(problem_id: str):
     return pack
 
 
-def _problem_phase(cur, problem_id: str) -> str:
-    """The problem's phase, from the type (never `upcoming` -- core owns that)."""
+def _problem_phase(cur, problem_id: str, track: str) -> str:
+    """That **track's** phase, from the type (never `upcoming` -- core owns that).
+
+    Takes `track` because the answer is per track. It used to take the first
+    (only) entry of the dict, which was right while engineering had exactly one
+    track and silently wrong the moment it had two: every track would report
+    whichever phase happened to come out of the dict first.
+
+    For engineering the phases cannot actually differ -- one `endsAt`, one
+    system test, one `engineering_problem_state` row -- but reading the
+    requested track's own answer means a future per-track wind-down would not
+    need this function changed again.
+    """
     phases = engineering_type.track_phases(
         cur, problem_id=problem_id, now=clock.now())
-    if not phases:
-        return "ongoing"
-    # Engineering has one track; take its answer. `summarise` would give the
-    # same word for a one-track problem, but the ladder's `status` is per
-    # track, and using the track's own phase keeps the two identical.
-    return next(iter(phases.values()))
+    return phases.get(track, "ongoing")
 
 
 def _system_test_phase(cur, problem_id: str, pack) -> str:
@@ -332,7 +338,7 @@ def ladder(cur, *, user_id: int | None, problem_id: str, track: str) -> dict:
     rows = store.live_ladder(cur, problem_id=problem_id, track=track)
     store.assign_ranks(rows)
     return {
-        "status": _problem_phase(cur, problem_id),
+        "status": _problem_phase(cur, problem_id, track),
         "items": _ladder_items(cur, rows),
         "me": _me(cur, rows, user_id),
     }

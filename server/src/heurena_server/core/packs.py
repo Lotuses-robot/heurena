@@ -356,18 +356,28 @@ def _seeds_and_system_test(
         raise LoadError("an engineering pack must declare seeds")
     seeds = _seed_list("seeds", raw["seeds"])
 
-    # **Exactly one track** (X20). `MAX_TRACKS` is the platform-wide ceiling;
-    # engineering's is one, because a submission scores against one fixed seed
-    # list and a second track would mean a second leaderboard over the same
-    # instances with no rule saying how they relate. The check lives here, in
-    # the loader, not in `checkpack`: the author's tool is advisory, and a
-    # server that started with a two-track engineering pack would have to
-    # answer "which one is the score" at every read.
+    # Engineering takes the platform-wide track ceiling, the same as versus.
+    #
+    # It used to require exactly one (X20). The reason given was that "a
+    # submission scores against one fixed seed list and a second track would
+    # mean a second leaderboard over the same instances with no rule saying how
+    # they relate". That is still true -- both tracks run the *same* `seeds`,
+    # and their boards are not comparable in the sense of being different
+    # contests. But "separate ranking of the same instances" is exactly what
+    # a honour-system split wants (one track for unaided work, one for
+    # AI-assisted), and the platform now says so instead of forbidding it.
+    #
+    # X20 revised 2026-11-29: engineering may declare 1..MAX_TRACKS tracks.
+    # They share `seeds` and `systemTest`; only the leaderboards differ.
     tracks = raw.get("tracks")
-    if tracks is not None and (not isinstance(tracks, list) or len(tracks) != 1):
-        raise LoadError(
-            "an engineering pack must declare exactly one track (X20), got "
-            f"{len(tracks) if isinstance(tracks, list) else type(tracks).__name__}")
+    if tracks is not None:
+        if not isinstance(tracks, list) or not tracks:
+            raise LoadError(
+                "tracks must be a non-empty list, got "
+                f"{type(tracks).__name__ if not isinstance(tracks, list) else 'an empty list'}")
+        if len(tracks) > MAX_TRACKS:
+            raise LoadError(
+                f"at most {MAX_TRACKS} tracks, got {len(tracks)}")
 
     system_test = raw.get("systemTest")
     if system_test is None:

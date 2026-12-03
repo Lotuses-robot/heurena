@@ -1,0 +1,125 @@
+{
+  "schema": "gt3-car/2",
+  "public_source": "https://newsroom.porsche.com/en_US/2022/motorsport/porsche-911-gt3-r-generation-992-customer-racing-car-premiere-29222.html",
+  "name": {"value": "Porsche 911 GT3 R (992)", "provenance": "publicly_verified"},
+  "base_mass_kg": {"value": 1250, "provenance": "estimate", "basis": "Porsche quotes ca. 1250 kg depending on BoP; the M1 reference excludes simulated fuel."},
+  "wheelbase_m": {"value": 2.507, "provenance": "publicly_verified"},
+  "front_mass_fraction": {"value": 0.40, "provenance": "estimate"},
+  "cg_height_m": {"value": 0.35, "provenance": "estimate"},
+  "roll_inertia_kg_m2": {"value": 470, "provenance": "estimate"},
+  "pitch_inertia_kg_m2": {"value": 1650, "provenance": "estimate"},
+  "yaw_inertia_kg_m2": {"value": 1580, "provenance": "estimate"},
+  "body_width_m": {"value": 2.04, "provenance": "estimate"},
+  "front_overhang_m": {"value": 1.00, "provenance": "estimate"},
+  "rear_overhang_m": {"value": 1.08, "provenance": "estimate"},
+  "rolling_resistance": {"value": 0.014, "provenance": "estimate"},
+  "steering_limit_rad": {"value": 0.39, "provenance": "estimate"},
+  "steering_rate_rad_s": {"value": 1.9, "provenance": "estimate"},
+  "front_axle": {
+    "track_width_m": {"value": 1.68, "provenance": "estimate"},
+    "wheel_radius_m": {"value": 0.33, "provenance": "estimate"},
+    "wheel_inertia_kg_m2": {"value": 1.65, "provenance": "estimate"},
+    "spring_rate_n_m": {"value": 150000, "provenance": "to_calibrate"},
+    "anti_roll_stiffness_nm_rad": {"value": 42000, "provenance": "to_calibrate"}
+  },
+  "rear_axle": {
+    "track_width_m": {"value": 1.66, "provenance": "estimate"},
+    "wheel_radius_m": {"value": 0.345, "provenance": "estimate"},
+    "wheel_inertia_kg_m2": {"value": 1.90, "provenance": "estimate"},
+    "spring_rate_n_m": {"value": 165000, "provenance": "to_calibrate"},
+    "anti_roll_stiffness_nm_rad": {"value": 25000, "provenance": "to_calibrate"}
+  },
+  "tires": {
+    "dry": {
+      "front": {
+        "mu_peak": {"value": 1.626204, "provenance": "to_calibrate"},
+        "peak_slip_ratio": {"value": 0.10, "provenance": "to_calibrate"},
+        "peak_slip_angle_rad": {"value": 0.12217305, "provenance": "to_calibrate"},
+        "slide_ratio": {"value": 0.85, "provenance": "to_calibrate"},
+        "slide_multiple": {"value": 3.0, "provenance": "to_calibrate"},
+        "longitudinal_stiffness_n": {"value": 75066, "provenance": "to_calibrate"},
+        "cornering_stiffness_n_rad": {"value": 64471, "provenance": "to_calibrate"},
+        "relaxation_length_m": {"value": 0.40, "provenance": "to_calibrate"},
+        "reference_load_n": {"value": 2481, "provenance": "estimate"},
+        "load_sensitivity_per_n": {"value": -0.00008, "provenance": "to_calibrate"},
+        "wet_grip_loss": {"value": 0.52, "provenance": "to_calibrate"},
+        "optimum_road_temperature_k": {"value": 303.15, "provenance": "to_calibrate"},
+        "temperature_sensitivity_per_k2": {"value": 0.000050, "provenance": "to_calibrate"}
+      },
+      "rear": {
+        "mu_peak": {"value": 1.482248, "provenance": "to_calibrate"},
+        "peak_slip_ratio": {"value": 0.10, "provenance": "to_calibrate"},
+        "peak_slip_angle_rad": {"value": 0.12217305, "provenance": "to_calibrate"},
+        "slide_ratio": {"value": 0.85, "provenance": "to_calibrate"},
+        "slide_multiple": {"value": 3.0, "provenance": "to_calibrate"},
+        "longitudinal_stiffness_n": {"value": 103840, "provenance": "to_calibrate"},
+        "cornering_stiffness_n_rad": {"value": 89184, "provenance": "to_calibrate"},
+        "relaxation_length_m": {"value": 0.40, "provenance": "to_calibrate"},
+        "reference_load_n": {"value": 3722, "provenance": "estimate"},
+        "load_sensitivity_per_n": {"value": -0.00008, "provenance": "to_calibrate"},
+        "wet_grip_loss": {"value": 0.52, "provenance": "to_calibrate"},
+        "optimum_road_temperature_k": {"value": 303.15, "provenance": "to_calibrate"},
+        "temperature_sensitivity_per_k2": {"value": 0.000050, "provenance": "to_calibrate"}
+      }
+    },
+    "wet": {
+      "front": {
+        "mu_peak": {"value": 1.416837, "provenance": "to_calibrate"},
+        "peak_slip_ratio": {"value": 0.115, "provenance": "to_calibrate"},
+        "peak_slip_angle_rad": {"value": 0.135, "provenance": "to_calibrate"},
+        "slide_ratio": {"value": 0.83, "provenance": "to_calibrate"},
+        "slide_multiple": {"value": 3.1, "provenance": "to_calibrate"},
+        "longitudinal_stiffness_n": {"value": 62100, "provenance": "to_calibrate"},
+        "cornering_stiffness_n_rad": {"value": 49082, "provenance": "to_calibrate"},
+        "relaxation_length_m": {"value": 0.48, "provenance": "to_calibrate"},
+        "reference_load_n": {"value": 2481, "provenance": "estimate"},
+        "load_sensitivity_per_n": {"value": -0.00010, "provenance": "to_calibrate"},
+        "wet_grip_loss": {"value": 0.17, "provenance": "to_calibrate"},
+        "optimum_road_temperature_k": {"value": 290.15, "provenance": "to_calibrate"},
+        "temperature_sensitivity_per_k2": {"value": 0.000085, "provenance": "to_calibrate"}
+      },
+      "rear": {
+        "mu_peak": {"value": 1.264194, "provenance": "to_calibrate"},
+        "peak_slip_ratio": {"value": 0.115, "provenance": "to_calibrate"},
+        "peak_slip_angle_rad": {"value": 0.135, "provenance": "to_calibrate"},
+        "slide_ratio": {"value": 0.83, "provenance": "to_calibrate"},
+        "slide_multiple": {"value": 3.1, "provenance": "to_calibrate"},
+        "longitudinal_stiffness_n": {"value": 85904, "provenance": "to_calibrate"},
+        "cornering_stiffness_n_rad": {"value": 67895, "provenance": "to_calibrate"},
+        "relaxation_length_m": {"value": 0.48, "provenance": "to_calibrate"},
+        "reference_load_n": {"value": 3722, "provenance": "estimate"},
+        "load_sensitivity_per_n": {"value": -0.00010, "provenance": "to_calibrate"},
+        "wet_grip_loss": {"value": 0.17, "provenance": "to_calibrate"},
+        "optimum_road_temperature_k": {"value": 290.15, "provenance": "to_calibrate"},
+        "temperature_sensitivity_per_k2": {"value": 0.000085, "provenance": "to_calibrate"}
+      }
+    }
+  },
+  "powertrain": {
+    "transmission": {"value": "Six-speed sequential", "provenance": "publicly_verified"},
+    "torque_curve_rad_s_nm": {"value": [[0, 0], [104.72, 285], [261.8, 390], [418.879, 465], [575.959, 493], [733.038, 495], [837.758, 478], [921.534, 450], [942.478, 441], [968.658, 424]], "provenance": "to_calibrate"},
+    "gear_ratios": {"value": [3.20, 2.28, 1.76, 1.43, 1.20, 1.045], "provenance": "estimate"},
+    "peak_power_w": {"value": 416000, "provenance": "publicly_verified"},
+    "redline_rad_s": {"value": 968.6577, "provenance": "publicly_verified"},
+    "idle_speed_rad_s": {"value": 146.608, "provenance": "estimate"},
+    "launch_speed_rad_s": {"value": 398, "provenance": "to_calibrate"},
+    "engine_inertia_kg_m2": {"value": 0.26, "provenance": "estimate"},
+    "final_drive": {"value": 3.83, "provenance": "estimate"},
+    "efficiency": {"value": 0.94, "provenance": "estimate"},
+    "shift_seconds": {"value": 0.075, "provenance": "estimate"},
+    "clutch_capacity_nm": {"value": 590, "provenance": "estimate"},
+    "differential_preload_nm": {"value": 48, "provenance": "estimate"},
+    "differential_ramp": {"value": 0.28, "provenance": "to_calibrate"},
+    "differential_viscosity_nm_s_rad": {"value": 21, "provenance": "to_calibrate"},
+    "fuel_per_joule_kg_j": {"value": 0.000000078, "provenance": "estimate"}
+  },
+  "aero": {
+    "drag_area_m2": {"value": 1.1, "provenance": "to_calibrate"},
+    "front_downforce_area_m2": {"value": 1.68, "provenance": "to_calibrate"},
+    "rear_downforce_area_m2": {"value": 2.32, "provenance": "to_calibrate"}
+  },
+  "brakes": {
+    "total_torque_nm": {"value": 9100, "provenance": "estimate"},
+    "abs_enabled": {"value": true, "provenance": "publicly_verified"}
+  }
+}

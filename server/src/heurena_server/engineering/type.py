@@ -171,24 +171,43 @@ def _start_system_test(cur, *, problem_id: str, now: str) -> None:
         return
 
     system_seeds, _declared_timeout = pack.system_test
-    for submission in store.last_non_ce_per_player(
-            cur, problem_id=problem_id, track=pack.tracks[0]["id"],
-            submitted_at_or_before=pack.ends_at):
-        if submission["status"] != "done":
-            # Still being evaluated at `endsAt`. `advance.on_result` will
-            # queue and start its system batch when the contest run finishes;
-            # touching `st_status` here would race that path.
-            continue
-        store.mark_pending_system(cur, submission["id"])
-        judge.create_records(
-            cur,
-            submission=submission,
-            pack=pack,
-            phase=store.PHASE_SYSTEM,
-            seeds=system_seeds,
-            now=now,
-            limit=judge.SYSTEM_TEST_INFLIGHT,
-        )
+    # **Every track, not `pack.tracks[0]`.** Both tracks share the same seed
+    # list and the same end time, but each has its own players and its own
+    # final board (`engineering_final` is keyed by problem AND track). Walking
+    # only the first track left everyone on a second track with no system
+    # batch -- `_system_test_done` would call the whole problem finished as
+    # soon as track one drained, and `_finish` would publish an empty board
+    # for the other. X20 revised 2026-11-29.
+    for track_id in _pack_track_ids(pack):
+        for submission in store.last_non_ce_per_player(
+                cur, problem_id=problem_id, track=track_id,
+                submitted_at_or_before=pack.ends_at):
+            if submission["status"] != "done":
+                # Still being evaluated at `endsAt`. `advance.on_result` will
+                # queue and start its system batch when the contest run
+                # finishes; touching `st_status` here would race that path.
+                continue
+            store.mark_pending_system(cur, submission["id"])
+            judge.create_records(
+                cur,
+                submission=submission,
+                pack=pack,
+                phase=store.PHASE_SYSTEM,
+                seeds=system_seeds,
+                now=now,
+                limit=judge.SYSTEM_TEST_INFLIGHT,
+            )
+
+
+def _pack_track_ids(pack) -> list[str]:
+    """The pack's track ids, in declaration order.
+
+    Named apart from `_track_ids_of(cur, problem_id)` on purpose: that one
+    reads the stored `problems.tracks` JSON, this one reads the pack object
+    already in hand. Two different sources, and a shadowed name would make the
+    system test read the wrong one without any error.
+    """
+    return [track["id"] for track in pack.tracks]
 
 
 def _write_state(cur, *, problem_id: str, now: str, deadline: str) -> None:

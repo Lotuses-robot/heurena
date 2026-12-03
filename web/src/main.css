@@ -56,12 +56,12 @@ button.tag {
 }
 
 .left-container {
-    width: calc(100% - (400px + 1rem));
+    width: calc(100% - (300px + 1rem));
     padding-right: 1rem;
 }
 
 .right-container {
-    width: calc(400px + 1rem);
+    width: calc(300px + 1rem);
     padding-left: 1rem;
 }
 
@@ -582,4 +582,30 @@ h3 a:focus-visible {
 [data-theme="dark"] .hljs {
     color: var(--pico-color);
     background: var(--pico-code-background-color, rgba(127, 127, 127, .15));
+}
+
+/* 「评测中」的三个点：只用于这一个指示器。风格约定不做动画；这里是例外，
+   因为它表示的是一件事正在发生，静止的点会被读成句号。 */
+.evaluating-dots {
+    animation: evaluating-dots 1.2s steps(3, end) infinite;
+}
+
+@keyframes evaluating-dots {
+    0%   { opacity: .25; }
+    50%  { opacity: 1; }
+    100% { opacity: .25; }
+}
+
+article.markdown-body code {
+    display: inline;
+    white-space: break-spaces;
+    overflow-wrap: anywhere;
+}
+
+article.markdown-body pre code.hljs {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow-x: visible;
+    padding: 0;
 }

@@ -1,0 +1,15 @@
+{
+  "schema": "gt3-reference/1",
+  "simulator_version": "gt3-d2-1",
+  "car": "porsche_911_gt3_r_992",
+  "tuning": "default",
+  "start": "standing",
+  "laps": 3,
+  "entries": [
+    {
+      "track": "monza",
+      "weather": "dry",
+      "reference_lap_seconds": 125.965
+    }
+  ]
+}

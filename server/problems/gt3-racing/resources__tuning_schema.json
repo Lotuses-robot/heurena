@@ -1,0 +1,15 @@
+{
+  "parameters": {
+    "rear_wing_rad": {"minimum": 0.07, "maximum": 0.31, "default": 0.17},
+    "front_ride_height_m": {"minimum": 0.045, "maximum": 0.075, "default": 0.057},
+    "rear_ride_height_m": {"minimum": 0.055, "maximum": 0.095, "default": 0.072},
+    "spring_scale": {"minimum": 0.8, "maximum": 1.2, "default": 1.0},
+    "front_anti_roll_scale": {"minimum": 0.55, "maximum": 1.55, "default": 1.0},
+    "rear_anti_roll_scale": {"minimum": 0.55, "maximum": 1.55, "default": 1.0},
+    "differential_scale": {"minimum": 0.0, "maximum": 1.6, "default": 1.0},
+    "front_brake_bias": {"minimum": 0.52, "maximum": 0.69, "default": 0.61},
+    "tire_pressure_pa": {"minimum": 145000, "maximum": 215000, "default": 180000},
+    "fuel_mass_kg": {"minimum": 0.0, "maximum": 100.0, "default": 15.0}
+  },
+  "maximum_absolute_rake_m": 0.035
+}

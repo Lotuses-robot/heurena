@@ -1,5 +1,5 @@
 {
-  "title": "数组求和（工程题示例）",
+  "title": "【测试】数组求和（工程题示例）",
   "kind": "engineering",
   "statement": "statement.md",
   "judge": "judge.py",
