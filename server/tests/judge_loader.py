@@ -85,7 +85,7 @@ def pack_dir(pack: str) -> str:
 #: the judges started asking for a language table.
 SANDBOX = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
-    "..", "..", "..", "heurena-execution", "heurena-sandbox", "src",
+    "..", "..", "..", "heurena-sandbox", "src",
     "heurena_sandbox")
 
 

@@ -1,5 +1,12 @@
 """Is /work really destroyed between two spawns?
 
+RETIRED. This analysed unisolate's `shim.py`, which no longer exists: the
+sandbox now hands processes to `isolate` through `isolate_runner.py`, and
+`unisolate/` is gone from the repository (commit 6d23b4b). The question it
+asked -- does the work dir survive between spawns -- is moot, because the
+split-spawn design it was evaluating was replaced. Kept for the record only;
+running it fails at the missing path.
+
 The proposal is to split compile and run into two spawns, with the judge
 pacing the time. That only works if the compiled artifact survives from the
 first spawn to the second.

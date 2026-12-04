@@ -8,7 +8,7 @@
 set -u
 
 REPO=/mnt/d/Fatalis/Projects/Heurena/server
-SANDBOX=/mnt/d/Fatalis/Projects/heurena-execution/heurena-sandbox/src/heurena_sandbox
+SANDBOX=/mnt/d/Fatalis/Projects/heurena-sandbox/src/heurena_sandbox
 LANG_FILE="$SANDBOX/languages.py"
 META="$REPO/problems/gomoku-reverse/meta.json"
 

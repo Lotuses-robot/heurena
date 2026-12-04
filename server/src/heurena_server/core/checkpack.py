@@ -241,9 +241,10 @@ def _provide_languages():
         return None
 
     here = os.path.dirname(os.path.abspath(__file__))
-    # core/ -> heurena_server/ -> src/ -> server/ -> Heurena/ -> Projects/
+    # core/ -> heurena_server/ -> src/ -> server/ -> Heurena/ -> the sibling
+    # checkout of heurena-sandbox beside this repository.
     path = os.path.normpath(os.path.join(
-        here, "..", "..", "..", "..", "..", "heurena-execution",
+        here, "..", "..", "..", "..", "..",
         "heurena-sandbox", "src", "heurena_sandbox", "languages.py"))
     if not os.path.isfile(path):
         return (f"the sandbox package is not beside this repo ({path}); "

@@ -20,8 +20,8 @@ import sys
 import tempfile
 
 HEURENA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-EXECUTION = os.path.join(HEURENA, "..", "heurena-execution")
-SANDBOX_SRC = os.path.join(EXECUTION, "heurena-sandbox", "src")
+EXECUTION = os.path.join(HEURENA, "..", "heurena-sandbox")
+SANDBOX_SRC = os.path.join(EXECUTION, "src")
 
 
 def build_from_server() -> dict:

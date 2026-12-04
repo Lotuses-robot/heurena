@@ -128,7 +128,7 @@ def run_one(seed, cpp_side):
 
     # The sandbox ships these beside the judge.
     sandbox_src = os.path.abspath(os.path.join(
-        ROOT, "..", "..", "heurena-execution", "heurena-sandbox", "src",
+        ROOT, "..", "..", "heurena-sandbox", "src",
         "heurena_sandbox"))
     for module in ("languages", "rpc_client"):
         path = os.path.join(sandbox_src, module + ".py")

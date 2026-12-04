@@ -52,7 +52,7 @@ print()
 print("=" * 74)
 print("ENVELOPE ARITHMETIC")
 print("=" * 74)
-RPC = os.path.join(r"D:\Fatalis\Projects\heurena-execution\heurena-sandbox\src\heurena_sandbox")
+RPC = os.path.join(r"D:\Fatalis\Projects\heurena-sandbox\src\heurena_sandbox")
 extra = 0
 for name in ("rpc_client.py", "languages.py"):
     p = os.path.join(RPC, name)
