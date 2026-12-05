@@ -266,7 +266,7 @@ answers `401`.
 | `GET /api/problem/{id}/record/{recordId}` | 登录 | 一局详情（平台字段 + 题包 `data`） |
 | **工程题** |||
 | `GET …/tracks/{track}/submissions` | 登录 | 我的提交历史（全部，新的在前） |
-| `GET …/tracks/{track}/submission/{sid}` | 登录 | 单份详情；**逐例明细只有本人可见** |
+| `GET …/tracks/{track}/submission/{sid}` | — | 单份详情；**源码、逐例明细、编译错误只有本人可见** |
 | `GET …/tracks/{track}/ladder/final` | — | **final 榜**（系统测试后冻结） |
 | `GET …/tracks/{track}/systemtest` | — | 系统测试进度 |
 | **判题机** |||
@@ -1326,8 +1326,9 @@ Same fields as `GET …/mysubmission`; see §3 for the table.
 
 ### GET `…/tracks/{track}/submission/{sid}` — one submission in detail
 
-**login** · One submission. **Per-case results, the compiler error and the
-source are visible only to its author** (X24).
+**optional** · One submission. Anyone may read it — anonymous callers get the
+public fields. **The source, the per-case results and the compiler error are
+visible only to its author** (X24).
 
 **200** — same object as above, plus:
 
@@ -1337,6 +1338,12 @@ source are visible only to its author** (X24).
   "compileError": null
 }
 ```
+
+| Caller | What comes back |
+|---|---|
+| Anonymous | Public fields; `compileError` is `null`, no `code`, no `cases` |
+| Logged in, not the author | Identical to anonymous |
+| The author | Public fields, the real `compileError`, plus `code` and `cases` |
 
 **And, only when the caller is the author**, a `cases` block:
 
@@ -1368,11 +1375,13 @@ scored 0" tells you which class of input is broken. AHC publishes only the
 total. The author needs it to tell a platform bug from their own.
 
 **`compileError`** is non-null only when `status == "compile_failed"`, and is
-the compiler's raw output truncated to 4 KiB. It is **author-only** for the
-same reason: a compiler rejects by quoting the player's own source.
+the compiler's raw output truncated to 4 KiB. The key is present for every
+caller and `null` for everyone but the author, for the same reason: a compiler
+rejects by quoting the player's own source.
 
-**Errors** — `401`, `404 problem_not_found`, `404 track_not_found`,
-`404 submission_not_found`.
+**Errors** — `404 problem_not_found`, `404 track_not_found`,
+`404 submission_not_found`. No `401`: an anonymous caller is answered, not
+rejected.
 
 ### GET `…/tracks/{track}/ladder` — the live ladder
 
