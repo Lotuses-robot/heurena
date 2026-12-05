@@ -90,9 +90,10 @@ async def run_forever(database, cfg, limiter=None) -> None:
     `database` is a `core.database.Database`, not a connection: the tick does
     blocking SQLite work and must not run it on the event loop (L66).
 
-    **Three transactions, still.** Each step is awaited separately, so each
-    gets its own transaction on the worker thread -- the isolation the module
-    docstring describes is not lost by moving threads. Combining them into one
+    **Three steps plus one transaction per event, still.** Each step is awaited
+    separately, and each due event is fired separately, so each gets its own
+    transaction on the worker thread -- the isolation the module docstring
+    describes is not lost by moving threads. Combining them into one
     `database.run` would have made a `KeyError` in versus roll back the reclaim
     of expired evaluations, which is the exact bug the split exists to prevent.
     """
@@ -101,6 +102,7 @@ async def run_forever(database, cfg, limiter=None) -> None:
             moment = clock.now()
             await _step_async(database, "reclaim", lambda cur: (
                 records.reclaim_expired(cur, now=moment)))
+            await _fire_events_async(database, moment)
             await _step_async(database, "advance", lambda cur: (
                 advance.run(cur, now=moment,
                             gate=cfg.max_running_per_problem)))
@@ -116,6 +118,23 @@ async def run_forever(database, cfg, limiter=None) -> None:
             # around them, which must not kill the loop either.
             log.exception("scheduler tick failed")
         await asyncio.sleep(cfg.tick_seconds)
+
+
+async def _fire_events_async(database, moment: str) -> None:
+    """Run every due time event, each in its own transaction on the DB thread.
+
+    `_fire_events` for the production loop: `run_forever` never called it, so
+    events registered at load time never fired (versus was covered by
+    `advance.run`'s scan; engineering's system test was not).
+    """
+    for event in events.pending():
+        if event.when > moment:
+            break
+        done = await _step_async(
+            database, f"event:{event.problem_id}",
+            lambda cur, e=event: events.fire_one(cur, event=e, now=moment))
+        if done:
+            events.drop(event)
 
 
 async def _step_async(database, name: str, work):
