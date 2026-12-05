@@ -22,6 +22,26 @@ from heurena_server import config as config_module
 from heurena_server.api.app import create_app
 
 
+class _IdlePollFilter(logging.Filter):
+    """Drop the access line for a long poll that found no work.
+
+    The sandbox asks for work every 30 seconds and is answered 204 whenever
+    the queue is empty, which measured 46% of the access log. Any view that
+    keeps only the last N lines therefore holds mostly this one line, and a
+    real WARNING scrolls out of it. Only this exact response is dropped: a 200
+    on the same path is a dispatch worth recording, and any other status is a
+    failure worth recording.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not isinstance(args, tuple) or len(args) != 5:
+            return True
+        method, target, status = args[1], args[2], args[4]
+        return not (method == "GET" and status == 204
+                    and str(target).split("?", 1)[0] == "/api/sandbox/work")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="heurena-server",
@@ -76,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unknown log level: {args.log_level}", file=sys.stderr)
         return 2
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Attached before uvicorn.run: it calls dictConfig, which replaces the
+    # access logger's handlers but keeps its filters.
+    logging.getLogger("uvicorn.access").addFilter(_IdlePollFilter())
 
     if args.db.startswith("/mnt/"):
         print("refusing to use a database on /mnt: SQLite locking is unreliable on 9p",
