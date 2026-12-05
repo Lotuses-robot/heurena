@@ -15,6 +15,7 @@ would have been a production outage:
   blank the whole problem list rather than one phase.
 """
 
+import asyncio
 import sqlite3
 import unittest
 
@@ -238,6 +239,87 @@ class TestIsolation(Base):
         title = self.cur.execute(
             "SELECT title FROM problems WHERE id='p'").fetchone()[0]
         self.assertEqual(title, "P", "the failed event's write was rolled back")
+
+
+# ── the production loop ─────────────────────────────────────────────────────
+
+
+class TestRunForever(unittest.IsolatedAsyncioTestCase):
+    """`run_forever` is the loop production actually runs.
+
+    Regression for b25f7fb: `_fire_events` was wired into `tick` only, and
+    production calls `run_forever`, not `tick`. Every end-time event therefore
+    never fired -- ohjing's system test sat unstarted four and a half hours
+    past its `endsAt`, `engineering_problem_state` empty, the API still saying
+    `ongoing`.
+
+    No clock injection is needed: the event is due in 2000, and the only
+    thing the test waits on is the loop cadence.
+    """
+
+    async def asyncSetUp(self):
+        from heurena_server.core.database import Database
+
+        def open_conn():
+            conn = sqlite3.connect(":memory:", isolation_level=None)
+            conn.execute("PRAGMA foreign_keys=ON")
+            create_schema(conn, ALL_SCHEMAS)
+            return conn
+
+        events.reset()
+        self.database = Database(open_conn)
+        self._task = None
+
+    async def asyncTearDown(self):
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        self.database.close()
+        events.reset()
+
+    def _start(self):
+        from dataclasses import replace
+
+        from heurena_server import config
+
+        self._task = asyncio.create_task(
+            scheduler.run_forever(
+                self.database, replace(config.Config(), tick_seconds=0.01)))
+
+    async def _until(self, predicate):
+        for _ in range(200):
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        self.fail("the scheduler did not reach the expected state in 2s")
+
+    async def test_a_due_event_fires_and_is_dropped(self):
+        fired = []
+        events.at(when="2000-01-01T00:00:00Z", problem_id="p",
+                  callback=lambda cur, **k: fired.append(1) or True)
+
+        self._start()
+
+        await self._until(lambda: not events.pending())
+        self.assertEqual(fired, [1])
+
+    async def test_an_event_asking_for_another_tick_stays_scheduled(self):
+        calls = []
+
+        def poll(cur, **kwargs):
+            calls.append(1)
+            return False
+
+        events.at(when="2000-01-01T00:00:00Z", problem_id="p", callback=poll)
+
+        self._start()
+
+        await self._until(lambda: len(calls) >= 3)
+        self.assertEqual(len(events.pending()), 1,
+                         "a callback returning False is polling, not done")
 
 
 # ── phases ──────────────────────────────────────────────────────────────────
