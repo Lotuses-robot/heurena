@@ -332,6 +332,24 @@ def user_of(cur, submission_id: int) -> int:
     return row[0]
 
 
+def code_of(cur, submission_id: int) -> str:
+    """The source of one submission, read only by the author's detail view.
+
+    Its own read rather than a column on `_SUBMISSION_COLUMNS`: a submission
+    can carry 256 KiB of source, and the history list, the ladder and the PUT
+    echo have no business copying it. A missing row raises, like `user_of`;
+    the API resolves the row before asking, so this only fires on a bad id.
+    """
+    cur.execute(
+        "SELECT code FROM engineering_submissions WHERE id=?",
+        (submission_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise KeyError(f"no engineering submission {submission_id}")
+    return row[0]
+
+
 # ── case results ────────────────────────────────────────────────────────────
 
 

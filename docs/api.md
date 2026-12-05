@@ -1326,8 +1326,8 @@ Same fields as `GET …/mysubmission`; see §3 for the table.
 
 ### GET `…/tracks/{track}/submission/{sid}` — one submission in detail
 
-**login** · One submission. **Per-case results are visible only to its author**
-(X24).
+**login** · One submission. **Per-case results, the compiler error and the
+source are visible only to its author** (X24).
 
 **200** — same object as above, plus:
 
@@ -1349,6 +1349,11 @@ Same fields as `GET …/mysubmission`; see §3 for the table.
   ]
 }
 ```
+
+**The author also gets `code`**, the submitted source verbatim. It is returned
+under the same check as `cases` and `compileError`; for every other viewer the
+key is absent. No other engineering endpoint returns it — `mysubmission` and
+the history carry only `codeHash` and `sizeBytes`.
 
 | `verdict` | Meaning |
 |---|---|

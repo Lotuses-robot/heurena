@@ -10,12 +10,14 @@ interface's `status` for the ladder is the problem type's phase
 platform uses, so the board and the problem page never disagree about whether
 `endsAt` has passed.
 
-Two visibility rules, and both come from X24:
+Three visibility rules, all from X24:
 
 * per-case detail is the author's only -- a case-by-case score is gradient
   information about which inputs a program handles;
 * `compileError` is the author's only -- a compiler echoes source lines, which
-  is the same leak by a different door.
+  is the same leak by a different door;
+* the source is the author's only -- `code` is the program itself, and every
+  other endpoint hands out only its hash.
 """
 
 from __future__ import annotations
@@ -125,6 +127,11 @@ def _submission_payload(cur, *, row: dict, pack, user_id: int,
     `isCurrent` is passed in, not computed here: "is this the one on the
     board" is a question about the whole history (only one row per player has
     it), and answering it per row would need the whole list.
+
+    The two author-only additions -- `code` and `cases` -- are appended by
+    `get_submission` under its own `viewer_id == row["user_id"]` test. This
+    shape is shared by `mysubmission`, the history list and the PUT echo,
+    where neither belongs.
     """
     del user_id  # the caller already knows whose row this is
     return {
@@ -287,9 +294,10 @@ def list_submissions(cur, *, user_id: int, problem_id: str, track: str) -> dict:
 
 def get_submission(cur, *, viewer_id: int | None, problem_id: str, track: str,
                    sid: int) -> dict:
-    """One submission. Per-case detail and the compiler error: author only.
+    """One submission. Per-case detail, compiler error and source: author only.
 
-    X24: `cases` is the author's. The public fields -- id, username, hash,
+    X24: `cases` is the author's, and `code` shares its test -- both describe
+    the program rather than the score. The public fields -- id, username, hash,
     score, counts -- are what the ladder already publishes.
     """
     _require_problem(cur, problem_id)
@@ -311,6 +319,7 @@ def get_submission(cur, *, viewer_id: int | None, problem_id: str, track: str,
     if is_author:
         payload["compileError"] = (
             row["compile_error"] if row["status"] == "compile_failed" else None)
+        payload["code"] = store.code_of(cur, sid)
         payload["cases"] = store.case_results(
             cur, sid, phase=store.PHASE_CONTEST)
     else:
