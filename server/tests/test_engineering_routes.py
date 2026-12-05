@@ -57,6 +57,7 @@ class RouteCase(unittest.TestCase):
         self.conn.execute("PRAGMA foreign_keys=ON")
         db.create_schema(self.conn, ALL_SCHEMAS)
         self.token = "b" * 43
+        self.bob_token = "c" * 43
         with db.transaction(self.conn) as cur:
             for pid, kind in (("eng", "engineering"), ("vs", "versus")):
                 cur.execute(
@@ -73,10 +74,16 @@ class RouteCase(unittest.TestCase):
                 " VALUES ('alice','x',?)", (NOW,))
             self.uid = cur.lastrowid
             cur.execute(
-                "INSERT INTO sessions (token_hash,user_id,created_at,"
-                " last_seen_at,expires_at) VALUES (?,?,?,?,?)",
-                (accounts.hash_token(self.token), self.uid, NOW, NOW,
-                 "2027-11-19T00:00:00Z"))
+                "INSERT INTO users (username,password_hash,created_at)"
+                " VALUES ('bob','x',?)", (NOW,))
+            self.bob_uid = cur.lastrowid
+            for token, user_id in ((self.token, self.uid),
+                                   (self.bob_token, self.bob_uid)):
+                cur.execute(
+                    "INSERT INTO sessions (token_hash,user_id,created_at,"
+                    " last_seen_at,expires_at) VALUES (?,?,?,?,?)",
+                    (accounts.hash_token(token), user_id, NOW, NOW,
+                     "2027-11-19T00:00:00Z"))
         self.app = create_app(
             db_path=":memory:", cfg=config_module.Config(),
             problems_dir=self.problems_dir, conn=self.conn)
@@ -85,12 +92,12 @@ class RouteCase(unittest.TestCase):
         self._tmp.cleanup()
         self.conn.close()
 
-    def client(self, *, login=True):
+    def client(self, *, login=True, token=None):
         client = TestClient(self.app)
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)
         if login:
-            client.cookies.set("heurena_session", self.token)
+            client.cookies.set("heurena_session", token or self.token)
         return client
 
     def path(self, suffix, problem="eng", track="main"):
@@ -113,6 +120,7 @@ class TestSubmit(RouteCase):
         self.assertEqual(body["casesDone"], 0)
         self.assertTrue(body["isCurrent"])
         self.assertIsNone(body["systemTest"])
+        self.assertNotIn("code", body, "the PUT echo carries no source")
 
     def test_submit_creates_exactly_one_probe_record(self):
         self.submit()
@@ -228,6 +236,7 @@ class TestHistory(RouteCase):
         self.assertGreater(items[0]["id"], items[1]["id"])
         # Exactly one row is current: the newest non-CE.
         self.assertEqual([i["isCurrent"] for i in items], [True, False])
+        self.assertNotIn("code", items[0], "the history carries no source")
 
 
 class TestSubmissionDetail(RouteCase):
@@ -241,6 +250,44 @@ class TestSubmissionDetail(RouteCase):
         self.assertIn("cases", body, "the author sees per-case detail")
         self.assertIn("compileError", body)
         self.assertEqual(body["username"], "alice")
+
+    def test_the_author_gets_the_source(self):
+        self.submit(code="print(42)\n")
+        sid = self.conn.execute(
+            "SELECT id FROM engineering_submissions").fetchone()[0]
+        body = self.client().get(self.path(f"submission/{sid}")).json()
+        self.assertEqual(body["code"], "print(42)\n")
+
+    def test_another_player_does_not_get_the_source(self):
+        self.submit()
+        sid = self.conn.execute(
+            "SELECT id FROM engineering_submissions").fetchone()[0]
+        response = self.client(token=self.bob_token).get(
+            self.path(f"submission/{sid}"))
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertNotIn("code", body)
+        self.assertNotIn("cases", body)
+        self.assertIsNone(body["compileError"])
+
+    def test_an_anonymous_reader_does_not_get_the_source(self):
+        self.submit()
+        sid = self.conn.execute(
+            "SELECT id FROM engineering_submissions").fetchone()[0]
+        response = self.client(login=False).get(self.path(f"submission/{sid}"))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("code", response.json())
+
+    def test_a_compile_failure_still_returns_its_source_to_the_author(self):
+        self.submit(code="broken(\n")
+        self.conn.execute(
+            "UPDATE engineering_submissions SET status='compile_failed',"
+            " compile_error='boom'")
+        sid = self.conn.execute(
+            "SELECT id FROM engineering_submissions").fetchone()[0]
+        body = self.client().get(self.path(f"submission/{sid}")).json()
+        self.assertEqual(body["code"], "broken(\n")
+        self.assertEqual(body["compileError"], "boom")
 
     def test_detail_of_an_unknown_submission_is_404(self):
         response = self.client().get(self.path("submission/9999"))

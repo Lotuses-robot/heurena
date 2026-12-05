@@ -70,14 +70,17 @@ export type EngineeringCase = {
 /**
  * 一份提交的详情（`GET .../submission/{sid}`）。
  *
- * **只有作者本人**能拿到 `cases` 和真正的 `compileError`（X24）：逐例分数
- * 是「哪类输入没跑对」的梯度信息，编译器报错会引用源码。非作者拿到的
- * `compileError` 是 null、`cases` 直接不存在——页面按「有没有这个字段」分支。
+ * **只有作者本人**能拿到 `cases`、真正的 `compileError` 和源码 `code`（X24）：
+ * 逐例分数是「哪类输入没跑对」的梯度信息，编译器报错会引用源码。非作者
+ * 拿到的 `compileError` 是 null、`cases` 和 `code` 直接不存在——页面按
+ * 「有没有这个字段」分支。
  */
 export type EngineeringSubmissionDetail = EngineeringSubmission & {
     username: string;
     /** 原始编译器输出（≤4 KiB），只在 `status === 'compile_failed'` 且是作者时非 null。 */
     compileError: string | null;
+    /** 提交时的源码原文，**仅作者可见**，与 `cases`、`compileError` 同一判定。 */
+    code?: string;
     /** 仅作者可见；评测中可能缺例、乱序。 */
     cases?: EngineeringCase[];
 };

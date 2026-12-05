@@ -10,8 +10,8 @@ import type { EngineeringCase, EngineeringSubmissionDetail } from "./types";
  * 组件反而要到处分支。
  *
  * 可见性（X24，`docs/api.md` §6）决定版面：
- * - **作者**看得到逐例结果（`cases`）和编译错误（`compileError`）；
- * - **其他人**只看到公开字段，`cases` 这个键根本不存在。
+ * - **作者**看得到逐例结果（`cases`）、编译错误（`compileError`）和源码（`code`）；
+ * - **其他人**只看到公开字段，`cases` 和 `code` 这两个键根本不存在。
  *
  * 逐例结果的形态是页面自己的决定（契约只说「无序、可能不完整」）：
  * - 排序：按 `index`——契约明确说 `index` 是唯一可信的顺序；
@@ -122,6 +122,13 @@ export default function EngineeringSubmissionPage() {
                     )}
                 </div>
             </div>
+            {/* 源码和 `cases` 同一个判定：只有作者拿得到，非作者的响应里没有这个键。
+                用 React 文本节点渲染，不碰 innerHTML——源码是用户输入。 */}
+            {submission.code !== undefined && (
+                <div className="container">
+                    <pre><code>{submission.code}</code></pre>
+                </div>
+            )}
         </div>
     );
 }
