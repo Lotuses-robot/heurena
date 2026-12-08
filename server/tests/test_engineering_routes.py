@@ -375,6 +375,39 @@ class TestSubmissionTags(RouteCase):
         self.assertNotIn("tags", body)
 
 
+class TestVersusOnlyStats(RouteCase):
+    """`/stats` is registered by versus alone, so it must refuse other kinds.
+
+    The histograms read `versus_records`. An engineering problem writes none,
+    so an ungated call answered 200 with every count at zero -- which reads as
+    "nobody has played this problem" rather than "this endpoint is not for it".
+    """
+
+    def test_an_engineering_problem_is_404_no_stats(self):
+        response = self.client(login=False).get("/api/problem/eng/stats")
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["error"]["code"], "no_stats")
+
+    def test_a_named_track_does_not_get_past_the_gate(self):
+        response = self.client(login=False).get(
+            "/api/problem/eng/stats", params={"track": "main"})
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["error"]["code"], "no_stats")
+
+    def test_a_versus_problem_still_answers(self):
+        response = self.client(login=False).get("/api/problem/vs/stats")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertIn("outcomes", body)
+        self.assertIn("tags", body)
+
+    def test_an_unknown_problem_is_still_problem_not_found(self):
+        response = self.client(login=False).get("/api/problem/nope/stats")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.json()["error"]["code"], "problem_not_found")
+
+
 class TestLadderRoute(RouteCase):
     def test_ladder_is_public_and_shaped(self):
         self.submit()

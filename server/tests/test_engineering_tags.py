@@ -283,6 +283,25 @@ class TestTableOwnership(TagsCase):
         with self.assertRaises(sqlite3.IntegrityError):
             store.credit_tags(self.cur, sid, phase="warmup", tags=["x"])
 
+    def test_the_key_serves_every_read_there_is(self):
+        """No tag index: both reads are scoped by submission, so the primary
+        key is the index. A tag index would only help a query with neither a
+        submission nor a problem in scope, and there is no such question."""
+        for sql, params in (
+            ("SELECT tag, count FROM engineering_submission_stats"
+             " WHERE submission_id=? AND phase=?", (1, "contest")),
+            ("SELECT tag, SUM(count) FROM engineering_submission_stats"
+             " WHERE submission_id=? GROUP BY tag", (1,)),
+        ):
+            plan = " ".join(
+                row[3] for row in self.cur.execute(
+                    "EXPLAIN QUERY PLAN " + sql, params))
+            self.assertIn("sqlite_autoindex_engineering_submission_stats", plan)
+        names = {row[0] for row in self.cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'"
+            " AND tbl_name='engineering_submission_stats'")}
+        self.assertEqual(names, {"sqlite_autoindex_engineering_submission_stats_1"})
+
 
 if __name__ == "__main__":
     import unittest

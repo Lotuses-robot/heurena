@@ -495,7 +495,9 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 
 ### GET `/api/problem/{id}/stats`
 
-**公开** · 已结束对局的统计。
+**公开** · 已结束对局的统计。**只适用于对战题**：直方图读 `versus_records`，
+工程题不写那张表，所以工程题 id 回 404 `no_stats`（题目不存在仍是 `problem_not_found`）。
+工程题的词表计数属于提交，在 `GET …/tracks/{track}/submission/{sid}`。
 
 **参数**
 
@@ -529,6 +531,9 @@ JSON 里全部用 `camelCase`（`ratingBefore`，不是 `rating_before`）。数
 **`tags` 正相反，而且是有意的**：短语是题包的，平台只数不解释。两道题的词汇会不一样。标签记在**提供它的那一侧的玩家**头上——`aTags` 给 `playerA`，`bTags` 给 `playerB`——所以「这个人执黑多少次」是 `?by=<用户>` 再加上过滤 `black` 标签。
 
 **成本。** 两个直方图都走索引生成列（`versus_records_verdict`、`versus_records_reason`），查询耗时与对局数无关。
+
+**错误** — 404 `problem_not_found`（题目 id 不存在）、404 `no_stats`（题目存在但不是对战题）、
+404 `track_not_found`（`track` 不是这道题声明的赛道）。
 
 ### GET `/api/problem/{id}/submission/{submissionId}`
 
