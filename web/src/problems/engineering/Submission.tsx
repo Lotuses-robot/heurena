@@ -3,6 +3,24 @@ import { TableRow } from "../../ui/TableRow";
 import type { EngineeringCase, EngineeringSubmissionDetail } from "./types";
 
 /**
+ * 一块词表计数，一词一行。空的块什么都不画——赛后还没跑时补一堆 0
+ * 会被读成「这些情况一次都没出现」，而事实是还没测过。
+ */
+function TagGroup({ data }: { data: Record<string, number> }) {
+    const rows = Object.entries(data);
+    if (rows.length === 0) return null;
+    return (
+        <table>
+            <tbody>
+                {rows.map(([tag, count]) => (
+                    <TableRow key={tag} a={tag} b={count.toLocaleString()} />
+                ))}
+            </tbody>
+        </table>
+    );
+}
+
+/**
  * 一份工程题提交的详情：`/problem/:id/:track/submission/:sid`。
  *
  * 它**不是** versus 那个 `Submission.tsx`：那份是「一个程序打过的所有局」，
@@ -88,6 +106,17 @@ export default function EngineeringSubmissionPage() {
                         </>
                     )}
                     {!cases && <p> - </p>}
+                    {/* 词表计数是公开的，非作者也看得到（和榜单的 casesFailed
+                        同级）。两块分开画：赛中和赛后是两批不同的实例，合成
+                        一个表就等于替读者做了一次没有意义的相加。 */}
+                    <h4>Tags</h4>
+                    <TagGroup data={submission.tags.contest} />
+                    {Object.keys(submission.tags.system).length > 0 && (
+                        <>
+                            <h4>Tags · system test</h4>
+                            <TagGroup data={submission.tags.system} />
+                        </>
+                    )}
                 </div>
                 <div className="right-container">
                     <h4>Information</h4>

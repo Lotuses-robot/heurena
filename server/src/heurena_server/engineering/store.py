@@ -407,6 +407,61 @@ def total_score(cur, submission_id: int, *, phase: str) -> int:
     return cur.fetchone()[0]
 
 
+# ── tags ────────────────────────────────────────────────────────────────────
+
+
+def credit_tags(cur, submission_id: int, *, phase: str,
+                tags: list[str]) -> None:
+    """Add one to each word this case earned, keyed by submission and phase.
+
+    **One case, one credit per word it carried.** The count is per case, not
+    per submission: three cases that each said `correct` make `correct: 3`.
+    A word repeated inside one case's list counts twice -- the list is what the
+    judge said, and this layer does not reinterpret it. `settle` is what decides
+    a case is worth counting at all (first write only).
+    """
+    for tag in tags:
+        cur.execute(
+            "INSERT INTO engineering_submission_stats"
+            " (submission_id, phase, tag, count) VALUES (?,?,?,1)"
+            " ON CONFLICT(submission_id, phase, tag)"
+            " DO UPDATE SET count = count + 1",
+            (submission_id, phase, tag),
+        )
+
+
+def read_tags(cur, submission_id: int, *, phase: str | None = None,
+              vocabulary: tuple[str, ...] = ()) -> dict:
+    """`{word: count}` for one submission, in one phase or summed over both.
+
+    `phase=None` is the summed answer. `settle` writes per phase and the
+    interface shows both blocks, so nothing in the server asks for the sum
+    today; the parameter exists because "this program's words" is a question
+    with a meaning of its own, and a caller that wants it should not have to
+    add two dicts and re-apply the zero fill.
+
+    `vocabulary` is the pack's `statsTags`: every declared word is present,
+    zero included, so a client renders a fixed set of rows without first asking
+    which words exist. A word the counts know but the declaration does not is
+    still reported -- a judge emitting an undeclared word should be visible,
+    not hidden.
+    """
+    if phase is None:
+        cur.execute(
+            "SELECT tag, SUM(count) FROM engineering_submission_stats"
+            " WHERE submission_id=? GROUP BY tag",
+            (submission_id,),
+        )
+    else:
+        cur.execute(
+            "SELECT tag, count FROM engineering_submission_stats"
+            " WHERE submission_id=? AND phase=?",
+            (submission_id, phase),
+        )
+    counted = dict(cur.fetchall())
+    return {tag: counted.get(tag, 0) for tag in vocabulary} | counted
+
+
 def case_index_of_record(cur, record_id: int) -> tuple[int, int, str] | None:
     """`(submission_id, case_index, phase)` for a record, or None.
 

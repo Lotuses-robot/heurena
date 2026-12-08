@@ -157,6 +157,28 @@ def _submission_payload(cur, *, row: dict, pack, user_id: int,
     }
 
 
+def _tags(cur, submission_id: int, pack) -> dict:
+    """The pack's words for one submission, one block per phase.
+
+    **Two blocks, always.** `contest` and `system` are two seed batches, so
+    their counts are two quantities; a client that summed the blocks would be
+    doing arithmetic the platform already refuses to do. `system` is `{}` until
+    the re-run produces words -- unless the pack declares a vocabulary, in which
+    case both blocks carry every declared word at zero, which is what lets the
+    page render fixed rows from the first request.
+
+    Only this endpoint reads them. The history list, `mysubmission` and the PUT
+    echo are polled while a submission runs, and a per-submission tag read on
+    each of those rows would multiply the queries for a field none of them
+    renders.
+    """
+    return {
+        phase: store.read_tags(
+            cur, submission_id, phase=phase, vocabulary=pack.stats_tags)
+        for phase in (store.PHASE_CONTEST, store.PHASE_SYSTEM)
+    }
+
+
 def _current_id(cur, *, user_id: int, problem_id: str, track: str) -> int | None:
     current = store.current_submission(
         cur, user_id=user_id, problem_id=problem_id, track=track)
@@ -299,6 +321,13 @@ def get_submission(cur, *, viewer_id: int | None, problem_id: str, track: str,
     X24: `cases` is the author's, and `code` shares its test -- both describe
     the program rather than the score. The public fields -- id, username, hash,
     score, counts -- are what the ladder already publishes.
+
+    **`tags` is public, and it is a different kind of number from `cases`.**
+    A tag count is one aggregate over the whole submission, the same sort of
+    figure as `casesFailed` on the ladder; a per-case verdict says *which*
+    instance broke. Publishing the first does not publish the second, and
+    hiding it would hide the only vocabulary the pack has for describing its
+    own results.
     """
     _require_problem(cur, problem_id)
     _require_track(cur, problem_id, track)
@@ -314,6 +343,7 @@ def get_submission(cur, *, viewer_id: int | None, problem_id: str, track: str,
         cur, row=row, pack=pack, user_id=owner,
         is_current=(row["id"] == current_id))
     payload["username"] = _username(cur, owner)
+    payload["tags"] = _tags(cur, sid, pack)
 
     is_author = viewer_id is not None and viewer_id == owner
     if is_author:

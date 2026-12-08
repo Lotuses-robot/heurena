@@ -1335,15 +1335,19 @@ visible only to its author** (X24).
 ```json
 {
   "username": "alice",
-  "compileError": null
+  "compileError": null,
+  "tags": {
+    "contest": {"all_placed": 147, "no_valid_lap": 3},
+    "system": {}
+  }
 }
 ```
 
 | Caller | What comes back |
 |---|---|
-| Anonymous | Public fields; `compileError` is `null`, no `code`, no `cases` |
+| Anonymous | Public fields and `tags`; `compileError` is `null`, no `code`, no `cases` |
 | Logged in, not the author | Identical to anonymous |
-| The author | Public fields, the real `compileError`, plus `code` and `cases` |
+| The author | Public fields and `tags`, the real `compileError`, plus `code` and `cases` |
 
 **And, only when the caller is the author**, a `cases` block:
 
@@ -1378,6 +1382,30 @@ total. The author needs it to tell a platform bug from their own.
 the compiler's raw output truncated to 4 KiB. The key is present for every
 caller and `null` for everyone but the author, for the same reason: a compiler
 rejects by quoting the player's own source.
+
+**`tags` is the pack's own vocabulary, counted — and it is public.** One block
+per seed batch: `contest` is the instances the submission was scored on,
+`system` the after-the-contest re-run. They are two different quantities and
+**the platform never sums them**; neither should a client. A block is `{}` until
+that batch produces words, unless the pack declares `statsTags`, in which case
+every declared word is present in both blocks, zero included.
+
+One case credits each word it carried once. A `failed` case keeps its words —
+it ran, and what it said about the instance is a fact. A compile-failed probe
+credits nothing (the program never ran), a case whose evaluation died with no
+answer credits nothing (there is no answer to read), and a re-dispatched case is
+credited only on its first write, the same guard the score uses. A `tags` value
+that is not a list of non-empty strings is dropped whole and the case is scored
+anyway: `score` and `reason` are what a case is scored on.
+
+**Why this is public when `cases` is not.** A tag count is one aggregate over
+the whole submission, the same kind of figure as the ladder's `casesFailed`.
+"147 instances were fully placed" points at no instance; "case 47 scored 0"
+points at one.
+
+`tags` is on this endpoint only. `mysubmission`, the history list and the PUT
+echo do not carry it — they are polled while a submission runs, and none of them
+renders it.
 
 **Errors** — `404 problem_not_found`, `404 track_not_found`,
 `404 submission_not_found`. No `401`: an anonymous caller is answered, not

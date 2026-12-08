@@ -87,6 +87,33 @@ CREATE TABLE IF NOT EXISTS engineering_case_results (
   PRIMARY KEY (submission_id, phase, case_index)
 );
 
+-- The words the pack's judge earned, counted per submission and phase.
+--
+-- **`phase` is in the key, like `engineering_case_results`.** The contest seeds
+-- and the system-test seeds are two different batches; one sum over both would
+-- let a large contest run bury what happened in the re-run, and "how did this
+-- program do after the contest" would stop being answerable.
+--
+-- **Engineering's own table, not versus's `submission_stats`.** That one's
+-- foreign key points at versus's `submissions`; these ids are a separate space,
+-- so a shared table would either refuse the insert or credit the words to a
+-- match program that happens to own the same number. Table ownership is
+-- docs/server-模块划分.md §六.
+CREATE TABLE IF NOT EXISTS engineering_submission_stats (
+  submission_id INTEGER NOT NULL
+                REFERENCES engineering_submissions(id) ON DELETE CASCADE,
+  phase         TEXT    NOT NULL,      -- 'contest' / 'system'
+  tag           TEXT    NOT NULL,      -- the pack's own word, never the verdict
+  count         INTEGER NOT NULL DEFAULT 0,
+  CHECK (phase IN ('contest','system')),
+  PRIMARY KEY (submission_id, phase, tag)
+);
+
+-- "How often was this word credited on this problem" is a scan by tag across
+-- submissions; the key above only serves the one-submission read.
+CREATE INDEX IF NOT EXISTS engineering_submission_stats_by_tag
+  ON engineering_submission_stats(tag);
+
 -- The final board, written once when the system test finishes.
 --
 -- **A table of its own, not a view over the live ladder** (contract §十一):

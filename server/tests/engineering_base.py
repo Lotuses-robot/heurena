@@ -164,3 +164,35 @@ class EngineeringCase(unittest.TestCase):
         self.finish_record(record_id, now=now)
         settle.apply(self.cur, record_id=record_id, outcome=outcome, now=now)
         advance.on_result(self.cur, record_id=record_id, now=now, gate=1)
+
+    def declare_stats_tags(self, *words):
+        """Give the pack a `statsTags` vocabulary, for the zero-fill tests."""
+        path = os.path.join(self.pack_dir, "meta.json")
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+        raw["statsTags"] = list(words)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(raw, f, ensure_ascii=False)
+
+    def system_records(self, submission_id):
+        """Queue and create the system-test batch for one finished submission.
+
+        Every contest record is finished first: `records.claim` takes the oldest
+        `created` row regardless of phase, so a contest case left in flight
+        would be handed out instead of the system case the caller asked for.
+        """
+        pack = self.pack()
+        submission = store.submission(self.cur, submission_id)
+        while store.job_count(self.cur, submission_id,
+                              phase=store.PHASE_CONTEST) < len(pack.seeds):
+            judge.top_up(self.cur, submission=submission, pack=pack, now=NOW)
+        for rid, _index in self.records_of(submission_id):
+            if self.state_of(rid) != "finished":
+                self.settle_record(rid, {"score": 0, "reason": "ok"})
+        store.set_status(self.cur, submission_id, status="done")
+        store.mark_pending_system(self.cur, submission_id)
+        judge.create_records(
+            self.cur, submission=store.submission(self.cur, submission_id),
+            pack=pack, phase=store.PHASE_SYSTEM,
+            seeds=pack.system_test[0], now=NOW, limit=4)
+        return self.records_of(submission_id, phase=store.PHASE_SYSTEM)
