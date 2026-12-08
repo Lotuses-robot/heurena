@@ -103,6 +103,9 @@ class RouteCase(unittest.TestCase):
     def path(self, suffix, problem="eng", track="main"):
         return f"/api/problem/{problem}/tracks/{track}/{suffix}"
 
+    def credit_tags(self, sid, *tags, phase="contest"):
+        store.credit_tags(self.conn.cursor(), sid, phase=phase, tags=list(tags))
+
     def submit(self, *, code=CODE, language="python", problem="eng",
                client=None):
         client = client or self.client()
@@ -121,6 +124,7 @@ class TestSubmit(RouteCase):
         self.assertTrue(body["isCurrent"])
         self.assertIsNone(body["systemTest"])
         self.assertNotIn("code", body, "the PUT echo carries no source")
+        self.assertNotIn("tags", body, "the PUT echo carries no tag counts")
 
     def test_submit_creates_exactly_one_probe_record(self):
         self.submit()
@@ -294,6 +298,81 @@ class TestSubmissionDetail(RouteCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(
             response.json()["error"]["code"], "submission_not_found")
+
+
+class TestSubmissionTags(RouteCase):
+    """The counts are public; the per-case detail behind them is not (X24)."""
+
+    def _sid(self):
+        self.submit()
+        return self.conn.execute(
+            "SELECT id FROM engineering_submissions").fetchone()[0]
+
+    def _detail(self, sid, **kwargs):
+        response = self.client(**kwargs).get(self.path(f"submission/{sid}"))
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_the_author_gets_the_counts(self):
+        sid = self._sid()
+        self.credit_tags(sid, "correct", "correct", "wrong")
+        body = self._detail(sid)
+        self.assertEqual(body["tags"],
+                         {"contest": {"correct": 2, "wrong": 1}, "system": {}})
+
+    def test_another_player_gets_the_same_counts(self):
+        sid = self._sid()
+        self.credit_tags(sid, "correct")
+        body = self._detail(sid, token=self.bob_token)
+        self.assertEqual(body["tags"]["contest"], {"correct": 1})
+        self.assertNotIn("cases", body)
+        self.assertNotIn("code", body)
+
+    def test_an_anonymous_reader_gets_the_same_counts(self):
+        sid = self._sid()
+        self.credit_tags(sid, "correct")
+        body = self._detail(sid, login=False)
+        self.assertEqual(body["tags"]["contest"], {"correct": 1})
+        self.assertNotIn("cases", body)
+        self.assertNotIn("code", body)
+
+    def test_the_two_phases_are_separate_blocks(self):
+        sid = self._sid()
+        self.credit_tags(sid, "correct")
+        self.credit_tags(sid, "correct", "correct", phase="system")
+        self.assertEqual(self._detail(sid, login=False)["tags"],
+                         {"contest": {"correct": 1}, "system": {"correct": 2}})
+
+    def test_a_declared_vocabulary_is_zero_filled_in_both_blocks(self):
+        path = os.path.join(self.pack_dir, "meta.json")
+        with open(path, encoding="utf-8") as f:
+            meta = json.load(f)
+        meta["statsTags"] = ["correct", "wrong"]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        sid = self._sid()
+        self.credit_tags(sid, "correct")
+        self.assertEqual(self._detail(sid, login=False)["tags"], {
+            "contest": {"correct": 1, "wrong": 0},
+            "system": {"correct": 0, "wrong": 0},
+        })
+
+    def test_no_tags_yet_is_two_empty_blocks(self):
+        sid = self._sid()
+        self.assertEqual(self._detail(sid)["tags"],
+                         {"contest": {}, "system": {}})
+
+    def test_the_history_carries_no_tags(self):
+        sid = self._sid()
+        self.credit_tags(sid, "correct")
+        items = self.client().get(self.path("submissions")).json()["items"]
+        self.assertNotIn("tags", items[0])
+
+    def test_mysubmission_carries_no_tags(self):
+        sid = self._sid()
+        self.credit_tags(sid, "correct")
+        body = self.client().get(self.path("mysubmission")).json()
+        self.assertNotIn("tags", body)
 
 
 class TestLadderRoute(RouteCase):

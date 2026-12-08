@@ -68,6 +68,21 @@ export type EngineeringCase = {
 };
 
 /**
+ * 一份提交攒下的题包词表计数（`GET .../submission/{sid}` 的 `tags`）。
+ *
+ * **两个块，按批次分开**：`contest` 是赛中那批实例，`system` 是赛后重测那批。
+ * 两批的实例不同，加起来就没有意义了——服务端也不给合计。没跑到那一块时是
+ * 空对象；题包声明了 `statsTags` 时，声明过的词在两块里都出现（含 0）。
+ *
+ * **公开**：和榜单上的 `casesFailed` 同级，是整份提交的一个汇总数字。逐例
+ * 结果仍然只有作者拿得到（X24）。
+ */
+export type EngineeringTags = {
+    contest: Record<string, number>;
+    system: Record<string, number>;
+};
+
+/**
  * 一份提交的详情（`GET .../submission/{sid}`）。
  *
  * **只有作者本人**能拿到 `cases`、真正的 `compileError` 和源码 `code`（X24）：
@@ -83,6 +98,8 @@ export type EngineeringSubmissionDetail = EngineeringSubmission & {
     code?: string;
     /** 仅作者可见；评测中可能缺例、乱序。 */
     cases?: EngineeringCase[];
+    /** 题包词表的计数，**所有访客都有**（含匿名）。 */
+    tags: EngineeringTags;
 };
 
 /**

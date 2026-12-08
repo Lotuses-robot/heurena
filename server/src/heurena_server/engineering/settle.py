@@ -42,7 +42,9 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
     `outcome` is the judge's `{"score", "reason", "tags"}` (contract §九). It
     may be missing, malformed, negative or too large: every such case is
     `failed`, 0 points, no retry (X27). A case only scores when the answer is
-    exactly what the contract asked for.
+    exactly what the contract asked for. `tags` is the exception -- it is an
+    annotation, so a bad one is dropped and the case is scored anyway
+    (`_tags_of`).
 
     The one exception to "bad outcome means zero" is **a compile failure**,
     which is not a case score at all: it means the program does not build, so
@@ -73,7 +75,8 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
     score, verdict = _score_of(outcome)
     _store_case(
         cur, submission_id=submission_id, phase=phase,
-        case_index=case_index, verdict=verdict, score=score)
+        case_index=case_index, verdict=verdict, score=score,
+        tags=_tags_of(outcome))
 
 
 def record_failure(cur, *, record_id: int) -> None:
@@ -89,19 +92,24 @@ def record_failure(cur, *, record_id: int) -> None:
     if located is None:
         return
     submission_id, case_index, phase = located
+    # No tags: `ok:false` carries no outcome at all, so there is nothing the
+    # judge said to credit.
     _store_case(
         cur, submission_id=submission_id, phase=phase,
         case_index=case_index, verdict="failed", score=0)
 
 
 def _store_case(cur, *, submission_id: int, phase: str, case_index: int,
-                verdict: str, score: int) -> None:
+                verdict: str, score: int,
+                tags: list[str] | None = None) -> None:
     """Write the case row and bump the counters, unless it is a duplicate.
 
     `store.record_case` returns False for a case that already has a row -- a
     record reclaimed and re-dispatched, or the `ok:false` path racing a real
     result. The counters move only with the insert, so a duplicate cannot
-    count twice.
+    count twice. **The tag counts are inside that same guard**: they are
+    counters too, and crediting them outside it would let one case's words be
+    counted once per dispatch.
     """
     if not store.record_case(
             cur, submission_id, phase=phase, case_index=case_index,
@@ -110,6 +118,35 @@ def _store_case(cur, *, submission_id: int, phase: str, case_index: int,
     store.add_case_totals(
         cur, submission_id, phase=phase, score=score,
         failed=(verdict == "failed"))
+    if tags:
+        store.credit_tags(cur, submission_id, phase=phase, tags=tags)
+
+
+def _tags_of(outcome: object) -> list[str]:
+    """The pack's words from this answer, or `[]`.
+
+    **A bad `tags` costs the tags, not the score.** `score` and `reason` are
+    what a case is scored on (X27); `tags` is an optional annotation, so a judge
+    that sends a string where a list belongs has said nothing countable about
+    this case -- it has not failed to score it. The same argument that makes a
+    missing `tags` legal makes a malformed one harmless.
+
+    The whole list is dropped rather than filtered element by element: a value
+    of the wrong shape means the judge and the contract disagree about what
+    this field is, and picking out the elements that happen to be strings would
+    invent a reading of an answer nobody wrote.
+
+    A `failed` case keeps its words. It ran, and what it managed to say about
+    the instance is a fact worth counting.
+    """
+    if not isinstance(outcome, dict):
+        return []
+    tags = outcome.get("tags")
+    if not isinstance(tags, list):
+        return []
+    if not all(isinstance(tag, str) and tag for tag in tags):
+        return []
+    return tags
 
 
 def _score_of(outcome: object) -> tuple[int, str]:
@@ -176,6 +213,8 @@ def _mark_compile_failed(cur, *, submission: dict, compile_error: str) -> None:
     deletion live beside the top-up that would otherwise recreate them.
 
     `cases_done` is set to 1 (the probe ran and failed); the score stays 0.
+    Nothing is credited to `engineering_submission_stats`: the program never
+    ran, so the probe's words describe the compiler, not an instance.
     """
     store.set_status(cur, submission["id"], status="compile_failed")
     store.set_compile_error(cur, submission["id"], compile_error[:4096])
