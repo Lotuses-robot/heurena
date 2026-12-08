@@ -3,16 +3,11 @@ import { TableRow } from "../../ui/TableRow";
 import type { EngineeringCase, EngineeringSubmissionDetail } from "./types";
 
 /**
- * 一块词表计数排好序、算好占比的一行。
- *
- * `share` 是「这个词的计数占该批次已结算例数的比例」，**不是饼图那种份额**：
- * 一例可以带多个词，所以各行相加可以超过 1。分母只在该批次真的结算过例时才有，
- * 拿不到就是 `null`——宁可不显示，也不编一个分母。
+ * 一块词表计数排好序的一行。
  */
 type TagRow = {
     tag: string;
     count: number;
-    share: number | null;
 };
 
 /**
@@ -22,14 +17,10 @@ type TagRow = {
  * 会让同数的两行在两次渲染之间换位置，读者以为数据变了。降序也顺便让第一行就是
  * 条长的基准（`<progress max>` 取它）。
  */
-function tagRows(data: Record<string, number>, settled: number | null): TagRow[] {
+function tagRows(data: Record<string, number>): TagRow[] {
     return Object.entries(data)
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-        .map(([tag, count]) => ({
-            tag,
-            count,
-            share: settled !== null && settled > 0 ? count / settled : null,
-        }));
+        .map(([tag, count]) => ({ tag, count }));
 }
 
 /**
@@ -37,7 +28,7 @@ function tagRows(data: Record<string, number>, settled: number | null): TagRow[]
  *
  * **条长按该块内最大计数归一化**，不按总例数：一眼要看的是「哪个词最多、其它词
  * 相对它多少」。按总例数归一化时，一份只跑对 3/150 例的提交所有条都短得看不见，
- * 分布就读不出来了。占已结算例数的比例另外给（`share`），两个问题分开回答。
+ * 分布就读不出来了。
  *
  * **颜色不表达词义。** 词是题包自己起的，平台不理解 `correct` 是好是坏，所以
  * 没有「绿=对、红=错」这种映射；条一律用主色，靠长度和数字说话（风格约定 §1.4：
@@ -46,11 +37,8 @@ function tagRows(data: Record<string, number>, settled: number | null): TagRow[]
  *
  * 用原生 `<progress>` 而不是自己画 div：浏览器自带进度语义，读屏能念（§3.7）。
  */
-function TagGroup({ data, settled }: {
-    data: Record<string, number>;
-    settled: number | null;
-}) {
-    const rows = tagRows(data, settled);
+function TagGroup({ data }: { data: Record<string, number> }) {
+    const rows = tagRows(data);
     if (rows.length === 0) return <p className="muted">这批还没有结果。</p>;
     return (
         <div className="div-table">
@@ -64,15 +52,7 @@ function TagGroup({ data, settled }: {
                                 <progress value={row.count} max={Math.max(1, rows[0].count)}
                                     aria-label={`${row.tag} ${row.count}`} />
                             </th>
-                            <th className="tagdist-count">
-                                {row.count.toLocaleString()}
-                                {row.share !== null && (
-                                    <span className="tagdist-share"
-                                        title={`占该批次已结算 ${settled} 例的比例`}>
-                                        {`（${(row.share * 100).toFixed(0)}%）`}
-                                    </span>
-                                )}
-                            </th>
+                            <th className="tagdist-count">{row.count.toLocaleString()}</th>
                         </tr>
                     ))}
                 </tbody>
@@ -90,7 +70,8 @@ function TagGroup({ data, settled }: {
  *
  * 可见性（X24，`docs/api.md` §6）决定版面：
  * - **作者**看得到逐例结果（`cases`）、编译错误（`compileError`）和源码（`code`）；
- * - **其他人**只看到公开字段，`cases` 和 `code` 这两个键根本不存在。
+ * - **其他人**只看到公开字段，`cases` 和 `code` 这两个键根本不存在；
+ * - 词表计数（`tags`）是公开的汇总，所有访客都有。
  *
  * 逐例结果的形态是页面自己的决定（契约只说「无序、可能不完整」）：
  * - 排序：按 `index`——契约明确说 `index` 是唯一可信的顺序；
@@ -167,17 +148,13 @@ export default function EngineeringSubmissionPage() {
                         </>
                     )}
                     {!cases && <p> - </p>}
-                    {/* 词表计数是公开的，非作者也看得到（和榜单的 casesFailed
-                        同级）。两块分开画：赛中和赛后是两批不同的实例，合成
-                        一个表就等于替读者做了一次没有意义的相加。 */}
-                    <h4>Tags</h4>
-                    <p className="muted">赛中和赛后是两批不同的实例，两块计数不可相加。</p>
-                    <TagGroup data={submission.tags.contest} settled={submission.casesDone} />
-                    <h4>Tags · system test</h4>
-                    {/* 赛后那块**没有分母**：详情载荷只给赛中的 casesDone，
-                        没有 st_casesDone。按任务约定「拿不到就只给相对条」，
-                        所以这里传 null，不拿赛中的例数冒充。 */}
-                    <TagGroup data={submission.tags.system} settled={null} />
+                    {/* 两块分开画：赛中和赛后是两批不同的实例，合成一个表就等于
+                        替读者做了一次没有意义的相加（契约 §九）。界面只给标题，
+                        不解释——那句话是给开发者的。 */}
+                    <h4>Tags · 赛中</h4>
+                    <TagGroup data={submission.tags.contest} />
+                    <h4>Tags · 赛后</h4>
+                    <TagGroup data={submission.tags.system} />
                 </div>
                 <div className="right-container">
                     <h4>Information</h4>
