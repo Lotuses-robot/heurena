@@ -3,20 +3,81 @@ import { TableRow } from "../../ui/TableRow";
 import type { EngineeringCase, EngineeringSubmissionDetail } from "./types";
 
 /**
- * 一块词表计数，一词一行。空的块什么都不画——赛后还没跑时补一堆 0
- * 会被读成「这些情况一次都没出现」，而事实是还没测过。
+ * 一块词表计数排好序、算好占比的一行。
+ *
+ * `share` 是「这个词的计数占该批次已结算例数的比例」，**不是饼图那种份额**：
+ * 一例可以带多个词，所以各行相加可以超过 1。分母只在该批次真的结算过例时才有，
+ * 拿不到就是 `null`——宁可不显示，也不编一个分母。
  */
-function TagGroup({ data }: { data: Record<string, number> }) {
-    const rows = Object.entries(data);
-    if (rows.length === 0) return null;
+type TagRow = {
+    tag: string;
+    count: number;
+    share: number | null;
+};
+
+/**
+ * 排序：计数降序，同数按词名字典序。
+ *
+ * 字典序那一档是为了**稳定**：服务端返回的是 JSON 对象，键序不保证，只按计数排
+ * 会让同数的两行在两次渲染之间换位置，读者以为数据变了。降序也顺便让第一行就是
+ * 条长的基准（`<progress max>` 取它）。
+ */
+function tagRows(data: Record<string, number>, settled: number | null): TagRow[] {
+    return Object.entries(data)
+        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+        .map(([tag, count]) => ({
+            tag,
+            count,
+            share: settled !== null && settled > 0 ? count / settled : null,
+        }));
+}
+
+/**
+ * 一批实例的词表分布：一词一行，词名 + 条 + 计数。
+ *
+ * **条长按该块内最大计数归一化**，不按总例数：一眼要看的是「哪个词最多、其它词
+ * 相对它多少」。按总例数归一化时，一份只跑对 3/150 例的提交所有条都短得看不见，
+ * 分布就读不出来了。占已结算例数的比例另外给（`share`），两个问题分开回答。
+ *
+ * **颜色不表达词义。** 词是题包自己起的，平台不理解 `correct` 是好是坏，所以
+ * 没有「绿=对、红=错」这种映射；条一律用主色，靠长度和数字说话（风格约定 §1.4：
+ * 颜色不能是唯一的信息载体）。计数为 0 的词（题包声明过但没发生）弱化：文字转灰、
+ * 条走 --pico-muted-border-color，那是「有没有发生」这个状态，不是词义。
+ *
+ * 用原生 `<progress>` 而不是自己画 div：浏览器自带进度语义，读屏能念（§3.7）。
+ */
+function TagGroup({ data, settled }: {
+    data: Record<string, number>;
+    settled: number | null;
+}) {
+    const rows = tagRows(data, settled);
+    if (rows.length === 0) return <p className="muted">这批还没有结果。</p>;
     return (
-        <table>
-            <tbody>
-                {rows.map(([tag, count]) => (
-                    <TableRow key={tag} a={tag} b={count.toLocaleString()} />
-                ))}
-            </tbody>
-        </table>
+        <div className="div-table">
+            <table className="tagdist">
+                <tbody>
+                    {rows.map(row => (
+                        <tr key={row.tag}
+                            className={row.count === 0 ? 'tagdist--none' : undefined}>
+                            <th className="tagdist-word">{row.tag}</th>
+                            <th className="tagdist-bar">
+                                <progress value={row.count} max={Math.max(1, rows[0].count)}
+                                    aria-label={`${row.tag} ${row.count}`} />
+                            </th>
+                            <th className="tagdist-count">
+                                {row.count.toLocaleString()}
+                                {row.share !== null && (
+                                    <span className="tagdist-share"
+                                        title={`占该批次已结算 ${settled} 例的比例`}>
+                                        {`（${(row.share * 100).toFixed(0)}%）`}
+                                    </span>
+                                )}
+                            </th>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
     );
 }
 
@@ -110,13 +171,13 @@ export default function EngineeringSubmissionPage() {
                         同级）。两块分开画：赛中和赛后是两批不同的实例，合成
                         一个表就等于替读者做了一次没有意义的相加。 */}
                     <h4>Tags</h4>
-                    <TagGroup data={submission.tags.contest} />
-                    {Object.keys(submission.tags.system).length > 0 && (
-                        <>
-                            <h4>Tags · system test</h4>
-                            <TagGroup data={submission.tags.system} />
-                        </>
-                    )}
+                    <p className="muted">赛中和赛后是两批不同的实例，两块计数不可相加。</p>
+                    <TagGroup data={submission.tags.contest} settled={submission.casesDone} />
+                    <h4>Tags · system test</h4>
+                    {/* 赛后那块**没有分母**：详情载荷只给赛中的 casesDone，
+                        没有 st_casesDone。按任务约定「拿不到就只给相对条」，
+                        所以这里传 null，不拿赛中的例数冒充。 */}
+                    <TagGroup data={submission.tags.system} settled={null} />
                 </div>
                 <div className="right-container">
                     <h4>Information</h4>
