@@ -989,7 +989,12 @@ neutral rows.
 
 ### GET `/api/problem/{id}/stats`
 
-**public** · Counts over finished games.
+**public** · Counts over finished games. **Versus problems only.**
+
+An engineering problem has no games, so this endpoint does not apply to it:
+the id answers `404 no_stats`. Engineering tag counts are per submission and
+live on `GET …/tracks/{track}/submission/{sid}` (§6); there is no problem-wide
+engineering histogram.
 
 **Query**
 
@@ -1034,6 +1039,10 @@ neutral rows.
 **`tags` is the opposite**, and deliberately: the phrases are the pack's, the platform only counts them. Two packs will use different vocabularies. A tag is credited to the **player on the side whose list it came from** — `aTags` to `playerA`, `bTags` to `playerB` — so "how often was this player black" is `?by=<user>` plus filtering on the `black` tag.
 
 **Cost.** Both histograms are indexed generated columns (`versus_records_verdict`, `versus_records_reason`); the query is flat in the number of games.
+
+**Errors** — `404 problem_not_found` (no such problem), `404 no_stats` (the
+problem exists but is not a versus problem), `404 track_not_found` (`track`
+names no declared track).
 
 ### GET `…/tracks/{track}/history?by=<name>`
 
@@ -1390,13 +1399,22 @@ per seed batch: `contest` is the instances the submission was scored on,
 that batch produces words, unless the pack declares `statsTags`, in which case
 every declared word is present in both blocks, zero included.
 
-One case credits each word it carried once. A `failed` case keeps its words —
-it ran, and what it said about the instance is a fact. A compile-failed probe
-credits nothing (the program never ran), a case whose evaluation died with no
-answer credits nothing (there is no answer to read), and a re-dispatched case is
-credited only on its first write, the same guard the score uses. A `tags` value
-that is not a list of non-empty strings is dropped whole and the case is scored
-anyway: `score` and `reason` are what a case is scored on.
+**The counts belong to the submission**, keyed by `(submission_id, phase, tag)`
+— one record per program, so twenty submissions own twenty independent sets of
+counts. There is no problem-wide or per-player engineering histogram:
+`GET /api/problem/{id}/stats` (§5) is a versus resource and answers `404 no_stats`
+for an engineering id.
+
+One case credits each word it carried once, and **a word repeated inside one
+case's list counts once per occurrence** — `["a", "a"]` adds two to `a`. The
+platform does not deduplicate; versus behaves the same way. A `failed` case keeps
+its words — it ran, and what it said about the instance is a fact. A
+compile-failed probe credits nothing (the program never ran), a case whose
+evaluation died with no answer credits nothing (there is no answer to read), and
+a re-dispatched case is credited only on its first write, the same guard the
+score uses. A `tags` value that is not a list of non-empty strings is dropped
+whole and the case is scored anyway: `score` and `reason` are what a case is
+scored on, and the verdict does not change either.
 
 **Why this is public when `cases` is not.** A tag count is one aggregate over
 the whole submission, the same kind of figure as the ladder's `casesFailed`.

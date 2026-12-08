@@ -99,6 +99,14 @@ CREATE TABLE IF NOT EXISTS engineering_case_results (
 -- so a shared table would either refuse the insert or credit the words to a
 -- match program that happens to own the same number. Table ownership is
 -- docs/server-模块划分.md §六.
+--
+-- **No index on `tag`.** Every read is "this submission's words", which the
+-- primary key serves; a problem-wide histogram would join through
+-- `engineering_submissions` and reach these rows by `submission_id` too
+-- (measured with EXPLAIN QUERY PLAN on 3200 rows: the planner picks
+-- `engineering_submissions_by_problem` then this key, never a tag index).
+-- Only a query with no submission and no problem in scope would want one, and
+-- there is no such question -- the counts belong to a submission.
 CREATE TABLE IF NOT EXISTS engineering_submission_stats (
   submission_id INTEGER NOT NULL
                 REFERENCES engineering_submissions(id) ON DELETE CASCADE,
@@ -108,11 +116,6 @@ CREATE TABLE IF NOT EXISTS engineering_submission_stats (
   CHECK (phase IN ('contest','system')),
   PRIMARY KEY (submission_id, phase, tag)
 );
-
--- "How often was this word credited on this problem" is a scan by tag across
--- submissions; the key above only serves the one-submission read.
-CREATE INDEX IF NOT EXISTS engineering_submission_stats_by_tag
-  ON engineering_submission_stats(tag);
 
 -- The final board, written once when the system test finishes.
 --

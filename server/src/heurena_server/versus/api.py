@@ -632,7 +632,7 @@ def _code_of(cur, submission_id: int) -> str:
 
 
 def stats(cur, *, problem_id: str, track: str | None) -> dict:
-    """Counts for a problem, or one of its tracks.
+    """Counts for a versus problem, or one of its tracks.
 
     **Public.** These are aggregate numbers over finished games -- how many
     ended by a five, how many by a crash -- and the ladder they summarise is
@@ -641,8 +641,22 @@ def stats(cur, *, problem_id: str, track: str | None) -> dict:
     **No per-player narrowing (L64).** A player's record lives on the ladder
     row (`current`) and in their timeline; a `by` here would answer the same
     question a third way and give `outcomes` a second meaning.
+
+    **Versus problems only.** The histograms read `versus_records`, which an
+    engineering problem never writes, so without the kind gate this answered
+    `200` with every count at zero -- indistinguishable from a real problem
+    nobody has played yet. `no_stats` says the resource is absent for this
+    problem, the same way `no_view` says a pack ships no renderer.
+
+    The gate is here and not in `_require_problem` because that helper answers a
+    different question -- "does this problem exist" -- for every endpoint in this
+    module, including the three shared paths engineering's dispatcher routes here
+    after it has already chosen the type (X48).
     """
     _require_problem(cur, problem_id)
+    cur.execute("SELECT kind FROM problems WHERE id=?", (problem_id,))
+    if cur.fetchone()[0] != versus_type.KIND:
+        raise ApiError(404, "no_stats", "这个端点只适用于对战题")
     if track is not None:
         require_track(cur, problem_id, track)
     return store.stats(cur, problem_id=problem_id, track=track,
