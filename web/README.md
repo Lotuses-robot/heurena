@@ -5,7 +5,7 @@ React + TypeScript + Vite。`docs/前端-风格约定.md` 是风格契约，动�
 ## 跑起来
 
 ```sh
-npm install
+npm ci
 npm run dev        # http://localhost:5173，/api 代理到 127.0.0.1:8081
 npm run build      # tsc -b && vite build，产物在 dist/
 npm run lint

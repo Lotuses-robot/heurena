@@ -1,7 +1,7 @@
 # heurena-server
 
 The platform's control plane: accounts, problems, submissions, matchmaking,
-dispatch, and rating. It runs on Windows or Linux, needs no root, and talks to
+dispatch, and rating. It runs on Linux or Windows, needs no root, and talks to
 `heurena-sandbox` over HTTP.
 
 It knows what a **match** is and what a **rating** is. It does not know what a
@@ -42,8 +42,8 @@ Exits non-zero on the first pack with an error.
 ## Running it
 
 ```sh
-./install.sh                                  # creates .venv, installs fastapi+uvicorn
-.venv/bin/python -m heurena_server \
+./install.sh                                  # uv: creates .venv, installs fastapi+uvicorn
+PYTHONPATH=src .venv/bin/python -m heurena_server \
     --db /var/lib/heurena/heurena.db \
     --problems-dir ./problems \
     --port 8801
@@ -64,7 +64,8 @@ launch path hard-codes `workers=1`.
 
 ## Connecting a sandbox
 
-The sandbox lives in WSL and reaches out; the server never connects to it.
+The sandbox runs in a Linux container and reaches out; the server never
+connects to it.
 
 ```sh
 # on the sandbox machine
@@ -74,7 +75,7 @@ heurena-sandbox --show-token                 # copy this
 ```sql
 -- on the server's database
 INSERT INTO sandboxes (token_hash, label, created_at)
-VALUES (<sha256-of-that-token>, 'wsl', '2026-11-19T00:00:00Z');
+VALUES (<sha256-of-that-token>, 'sandbox-1', '2026-11-19T00:00:00Z');
 ```
 
 Then `heurena-sandbox --server-url http://<server>:8801`.
@@ -91,19 +92,19 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
 ./tools/run_e2e.sh
 
 # integration by hand (separate terminals)
-python tools/integration/server.py --port 8802
-./tools/integration/attach-sandbox.sh http://127.0.0.1:8802      # in WSL, as root
-python tools/integration/drive.py --base http://127.0.0.1:8802
+PYTHONPATH=src .venv/bin/python tools/integration/server.py --port 8081 --models-dir <data-dir>/models
+./tools/integration/attach-sandbox.sh http://127.0.0.1:8081     # on the sandbox host
+PYTHONPATH=src .venv/bin/python tools/integration/drive.py --base http://127.0.0.1:8081
 ```
 
-The last three are how the platform was first proven against a real judge: the
-server on Windows, the sandbox in WSL, the judge spawning two real players.
+The last three are how the platform is proven against a real judge: a real
+server, a real sandbox, the judge spawning two real players.
 
 ---
 
 ## What it does not do
 
-Manage WSL · listen for the sandbox to connect in · know what "black" or
+Manage the sandbox host · listen for the sandbox to connect in · know what "black" or
 "white" mean · parse the judge's answer beyond `result` · have an admin
 interface (edit the database) · serve a frontend (that is `web/`).
 

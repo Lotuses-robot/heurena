@@ -68,7 +68,7 @@ function MatchRouter({ submission, match, actionData, track }: { submission: Sub
 /**
  * 提交表单。
  *
- * 比原版多了三样东西，都来自 `docs/04-前端/接口变更-前端清单.md` §4.1：
+ * 比原版多了三样东西，都来自 `internal/04-前端/接口变更-前端清单.md` §4.1：
  *
  * 1. **可选的文件输入**（`accept=".bin"`）。不选 = 沿用上一次的模型。
  * 2. **上传前的本地检查**：超过 64 MiB 直接拦下，不浪费一次上传；

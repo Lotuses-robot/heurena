@@ -163,6 +163,21 @@ gate      = 1        # 原样转交，dispatch 不解释
 
 未知 kind → 回 500 `internal_error`，日志写清 kind。那是 app.py 漏注册，属于配置错误。
 
+### 3.1a `/api/sandbox/ready` —— 只动 records，不经过题型
+
+```
+POST /api/sandbox/ready                        dispatch/api.py
+  ├── Bearer 认证
+  ├── key 不是当前派发 → 409 key_expired
+  └── 是当前派发 → 读题包算评测墙钟
+                  records.reanchor(cur, key, now, deadline)
+                  200 {"ok": true, "startedAt": now}
+```
+
+**没有题型 handler、没有 advancer。** 就绪不结算任何东西，它只把这次派发的起点与
+期限搬到此刻，所以 `dispatch` 不需要知道这是哪一种题——只需要题包的墙钟。
+新时刻走应答体，`Date` 仍是 `/work` 派单时刻的专用通道。
+
 ### 3.2 `/api/sandbox/work` —— 不经过 versus
 
 ```

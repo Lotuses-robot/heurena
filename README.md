@@ -3,19 +3,17 @@
 启发式竞赛的竞技场：同一批实例、同一把尺子、可比较的分数。
 题目可能没有正解，选手用各种方式逼近最优，平台负责测量。
 
-## 两个仓库
+## 仓库结构
 
-| 仓库 | 是什么 |
-|---|---|
-| **本仓库** `heurena` | 平台本体：账号、题目、提交、匹配、调度、评分、前端 |
-| [`heurena-sandbox`](https://github.com/Lotuses-robot/heurena-sandbox) | 执行层：在隔离环境里跑选手代码、编译、计资源、给出对局结果 |
-
-两者完全解耦，只通过 HTTP 契约相连：执行层向平台拉 `GET /api/sandbox/work`、
-把结果推回 `POST /api/sandbox/result`。平台不知道 `heurena-sandbox` 的内部，
-执行层也不知道 Heurena 的存在——那是刻意的黑箱边界。
+本仓库是平台本体：账号、题目、提交、匹配、调度、评分、前端。
+执行层是另一个仓库
+（[`heurena-sandbox`](https://github.com/Lotuses-robot/heurena-sandbox)），
+与平台只通过 HTTP 契约相连：执行层向平台拉
+`GET /api/sandbox/work`、把结果推回 `POST /api/sandbox/result`。
+平台不知道 `heurena-sandbox` 的内部，执行层也不知道 Heurena 的存在——那是刻意的黑箱边界。
 
 ```
-heurena/
+Heurena/
 ├── docs/          改代码前要照做的文档，和出题教程
 ├── server/        平台 Server。Python + FastAPI
 └── web/           前端。TypeScript + React，Vite
@@ -31,15 +29,15 @@ heurena/
 
 ## 怎么跑
 
-**Server**（需要 Python 3.10+，不需要 root）：
+**Server**（需要 uv 与 Python 3.10+，不需要 root）：
 
 ```sh
 cd server
-./install.sh                                        # 建 .venv，装 fastapi/uvicorn
+./install.sh                                        # uv 建 .venv，装 fastapi/uvicorn
 PYTHONPATH=src .venv/bin/python -m heurena_server \
-    --db /var/lib/heurena/heurena.db \
+    --db heurena.db \
     --problems-dir ./problems \
-    --port 8801
+    --port 8081
 ```
 
 数据库文件不能放在 9p / 网络挂载上（SQLite 的锁与 WAL 不可靠），放在原生盘。
@@ -48,12 +46,12 @@ PYTHONPATH=src .venv/bin/python -m heurena_server \
 
 ```sh
 cd web
-npm install
-npm run dev        # 5173，/api 代理到后端
+npm ci
+npm run dev        # 5173，/api 代理到后端 127.0.0.1:8081
 ```
 
-**执行层**：见 [`heurena-sandbox`](https://github.com/Lotuses-robot/heurena-sandbox)。
-它跑在 WSL / Linux 上、需要 root（碰 cgroup），装好后指向 Server 的地址。
+**执行层**：独立仓库 [`heurena-sandbox`](https://github.com/Lotuses-robot/heurena-sandbox)；
+它跑在 Linux 容器里，通过 isolate（唯一 setuid 组件）执行选手代码，装好后指向 Server 的地址。
 
 ## 出题
 
