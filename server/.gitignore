@@ -1,0 +1,20 @@
+# Local installs
+.venv*/
+
+# Databases: throwaway, backups, WAL sidecars
+*.db
+*.db-wal
+*.db-shm
+backups/
+.scratch/
+
+# Problem packs: a pack's seeds are the answer key. The directory and its
+# README stay; everything under it does not.
+problems/*
+!problems/README.md
+
+# Local tooling, never in the public repository
+heurena-service.sh
+heurena-watch.bat
+run-8081.bat
+tools/dev/
