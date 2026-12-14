@@ -10,7 +10,7 @@ between them, which is where languages were expected to break.
     # server (this machine)
     python tools/integration/server.py --port 8809 --data-dir /tmp/heurena-lang
 
-    # sandbox (WSL, as root) -- takes the token the line above printed
+    # sandbox host -- takes the token the line above printed
     heurena-sandbox --server-url http://<this-machine-ip>:8809
 
     # driver

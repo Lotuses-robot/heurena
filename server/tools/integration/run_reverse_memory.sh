@@ -1,5 +1,5 @@
 #!/bin/sh
-# Does a C++ player work on the reverse pack? Server + sandbox in WSL.
+# Does a C++ player work on the reverse pack? Server + sandbox on one Linux host.
 #
 # Same structure as run_languages.sh: everything lives under /tmp, the
 # database is native (never /mnt), and both processes are killed on exit.
@@ -12,12 +12,12 @@ set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PY="$REPO/.venv/bin/python"
-SANDBOX_PY=/usr/local/lib/python3.12/dist-packages
+SANDBOX_SRC=${SANDBOX_SRC:-$REPO/../../heurena-sandbox/src}
 PORT=8810
 DATA=${HEURENA_RM_DATA:-$(mktemp -d /tmp/heurena-rm.XXXXXX)}
 mkdir -p "$DATA"
 
-[ -x "$PY" ] || { echo "run ./install.sh in WSL first" >&2; exit 2; }
+[ -x "$PY" ] || { echo "run ./install.sh first" >&2; exit 2; }
 
 TOKEN=$("$PY" -c 'import secrets; print(secrets.token_hex(32))')
 INVITES=$("$PY" - <<'PY'
@@ -73,7 +73,7 @@ PY
 echo "starting the sandbox"
 echo "$TOKEN" > "$DATA/token"
 chmod 600 "$DATA/token"
-PYTHONPATH="$SANDBOX_PY" "$PY" -m heurena_sandbox \
+PYTHONPATH="$SANDBOX_SRC" "$PY" -m heurena_sandbox \
     --server-url "http://127.0.0.1:$PORT" \
     --token-file "$DATA/token" \
     --tmp-root "$DATA/tmp" \

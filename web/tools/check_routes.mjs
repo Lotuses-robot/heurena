@@ -11,11 +11,18 @@
  *     node tools/check_routes.mjs
  */
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME ?? [
+    'google-chrome-stable',
+    'google-chrome',
+    'chromium',
+    'chromium-browser',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+].find((c) => c.includes('/') ? existsSync(c) : true);
 const PORT = 9333;
-const BASE = 'http://127.0.0.1:5199';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:5173';
 
 const ROUTES = [
     // [path, what must appear in the rendered text]
@@ -26,9 +33,11 @@ const ROUTES = [
     ['/problem/gomoku', 'Ladder'],            // redirects to the first track
     ['/problem/gomoku/ai', 'Ladder'],
     ['/problem/gomoku/human', 'Ladder'],
-    ['/problem/gomoku/ai/history', '回到题目'],
-    ['/problem/gomoku/human/history', '回到题目'],
-    ['/problem/gomoku/human/history?user=why', 'why'],
+    // History is behind the login gate; logged out, every variant must
+    // render the gate rather than throw in a loader.
+    ['/problem/gomoku/ai/history', 'Log in to see match history'],
+    ['/problem/gomoku/human/history', 'Log in to see match history'],
+    ['/problem/gomoku/human/history?user=why', 'Log in to see match history'],
     // Both track tabs must be on the page: they are the design, not a menu.
     ['/problem/gomoku/ai', '人类赛道'],
     // An unknown track must not 404 -- the loader sends it to the first one.

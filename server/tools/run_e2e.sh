@@ -67,8 +67,8 @@ PYTHONPATH="$REPO/src" "$PY" -m heurena_server \
     --log-level warning >"$LOG" 2>&1 &
 SERVER_PID=$!
 
-# A python health check rather than curl: curl inside WSL honours proxy
-# settings in ways that made this loop hang silently.
+# A python health check rather than curl: curl honours proxy settings even
+# for loopback, which made this loop hang silently.
 health() {
     "$PY" - "$PORT" <<'PYHEALTH'
 import sys, urllib.request

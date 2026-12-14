@@ -14,9 +14,8 @@ SRC = os.path.join(REPO, "src")
 
 #: The interpreter that runs the server. `sys.executable` by default, so a
 #: probe started with the repository's venv uses that venv. Override with
-#: PROBE_PYTHON when the server has to run somewhere other than where the
-#: probe does -- the Windows/WSL split, which is how the cross-machine probes
-#: are run.
+#: PROBE_PYTHON when the server has to run with a different interpreter than
+#: the probe does.
 PYTHON = os.environ.get("PROBE_PYTHON") or sys.executable
 
 

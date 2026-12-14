@@ -7,17 +7,16 @@ response queued behind it. The client sees `ConnectionResetError` instead of
 the error it was supposed to get, and sees it at random: the race is between
 the response and the rest of the upload.
 
-Measured against a real uvicorn on WSL before the fix:
+Measured against a real uvicorn on Linux before the fix:
 
     an 8-byte body      11 / 200 resets
     a 200 KB body      115 / 200 resets
     no body              0 / 200
     a 400 (body read)    0 / 200
 
-The ratio tracks the body size, which is what identified the cause. It never
-reproduced on Windows, so a test that ran on one platform would have missed
-it -- these use a real socket against a real uvicorn rather than TestClient,
-because TestClient has no socket and cannot reset anything.
+The ratio tracks the body size, which is what identified the cause. These use
+a real socket against a real uvicorn rather than TestClient, because
+TestClient has no socket and cannot reset anything.
 """
 
 import json

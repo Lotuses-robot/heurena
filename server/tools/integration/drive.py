@@ -122,7 +122,8 @@ def main() -> int:
         if match["gamesCompleted"] >= args.games:
             break
 
-    _, payload, _ = call(args.base, "GET", "/api/problem/gomoku/games",
+    _, payload, _ = call(args.base, "GET",
+                         "/api/problem/gomoku/tracks/ai/games?page=1&limit=3",
                          cookie=first_cookie)
     print("games:", json.dumps(payload, ensure_ascii=False, indent=2)[:1200])
     return 0

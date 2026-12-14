@@ -2,12 +2,12 @@
 
 `probe_d_violations.py` proves the server settles a violation correctly when
 it is *told* one. This proves the whole chain: a submitted player that plays
-an illegal move, spawned by the real judge inside unisolate, makes the judge
+an illegal move, spawned by the real judge inside isolate, makes the judge
 report a violation, and the server blames the player who actually did it.
 
 Needs:
-  * the server running on this machine (Windows), reachable from WSL
-  * heurena-sandbox running in WSL as root, pointed at that server
+  * the server running on this machine, reachable from the sandbox host
+  * heurena-sandbox running on a Linux host with isolate, pointed at that server
   * this probe's sandbox token whitelisted on the server
 
 Run the server and the sandbox first, then:

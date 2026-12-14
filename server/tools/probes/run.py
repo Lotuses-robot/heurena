@@ -9,9 +9,9 @@ hide the results of the others.
     python tools/probes/run.py              # everything that needs no sandbox
     python tools/probes/run.py --only a c   # just the auth and dispatch probes
 
-What is NOT here: `probe_real_violation.py` needs the real sandbox running in
-WSL, and `flaky_wsl.py` measures a WSL-only failure. Both are documented in
-tools/probes/README.md and run by hand.
+What is NOT here: `probe_real_violation.py` needs the real sandbox running,
+and `flaky_wsl.py` stresses the loopback RST behaviour on Linux. Both are
+documented in tools/probes/README.md and run by hand.
 """
 
 import argparse

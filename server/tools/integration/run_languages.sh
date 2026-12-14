@@ -1,10 +1,9 @@
 #!/bin/sh
-# One real C++-vs-Python match, entirely inside WSL.
+# One real C++-vs-Python match on one Linux host.
 #
-# Server and sandbox both run here rather than the server on Windows, because
-# Windows' firewall blocks the port and the database must not live on /mnt
-# (9p makes SQLite locking unreliable). Running both sides in WSL is also
-# closer to how this deploys.
+# Server and sandbox both run here; the database lives under /tmp, never on
+# /mnt (9p makes SQLite locking unreliable). Needs isolate installed and the
+# running account in the `isolate` group.
 #
 #     ./tools/integration/run_languages.sh
 #
@@ -15,12 +14,12 @@ set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PY="$REPO/.venv/bin/python"
-SANDBOX_PY=/usr/local/lib/python3.12/dist-packages
+SANDBOX_SRC=${SANDBOX_SRC:-$REPO/../../heurena-sandbox/src}
 PORT=8809
 DATA=${HEURENA_LANG_DATA:-$(mktemp -d /tmp/heurena-lang.XXXXXX)}
 mkdir -p "$DATA"
 
-[ -x "$PY" ] || { echo "run ./install.sh in WSL first" >&2; exit 2; }
+[ -x "$PY" ] || { echo "run ./install.sh first" >&2; exit 2; }
 
 TOKEN=$("$PY" -c 'import secrets; print(secrets.token_hex(32))')
 INVITES=$("$PY" - <<'PY'
@@ -74,29 +73,17 @@ with db.transaction(conn) as cur:
 conn.close()
 PY
 
+echo "seeding the sandbox token"
+echo "$TOKEN" > "$DATA/token"
+chmod 600 "$DATA/token"
+
 echo "starting the sandbox"
-PYTHONPATH="$SANDBOX_PY" "$PY" -m heurena_sandbox \
+PYTHONPATH="$SANDBOX_SRC" "$PY" -m heurena_sandbox \
     --server-url "http://127.0.0.1:$PORT" \
     --token-file "$DATA/token" \
     --tmp-root "$DATA/tmp" \
     --lock-file "$DATA/sandbox.lock" \
     --log-level info >"$DATA/sandbox.log" 2>&1 &
-SANDBOX_PID=$!
-
-# The token file is written by the sandbox on first run; seed it before start
-# so the same token the database knows is the one it uses.
-sleep 1
-echo "$TOKEN" > "$DATA/token"
-chmod 600 "$DATA/token"
-kill "$SANDBOX_PID" 2>/dev/null || true
-wait "$SANDBOX_PID" 2>/dev/null || true
-
-PYTHONPATH="$SANDBOX_PY" "$PY" -m heurena_sandbox \
-    --server-url "http://127.0.0.1:$PORT" \
-    --token-file "$DATA/token" \
-    --tmp-root "$DATA/tmp" \
-    --lock-file "$DATA/sandbox.lock" \
-    --log-level info >>"$DATA/sandbox.log" 2>&1 &
 SANDBOX_PID=$!
 
 sleep 3

@@ -1,25 +1,24 @@
-# Line endings, stated once so the two Git installations agree.
+# Line endings, stated once so every checkout agrees.
 #
-# This repository is edited from Windows (core.autocrlf=true) and run from
-# WSL. Without this file, Windows checks out CRLF, WSL's Git sees that as a
-# diff against the LF blobs in the index, and reports every line of the
-# repository as modified -- measured at 9828 insertions / 9828 deletions with
-# zero content change. Committing from WSL in that state would rewrite every
-# line ending in the history.
+# The repository stores LF. Without these attributes, an editor or Git
+# installation that defaults to CRLF (`core.autocrlf=true`) checks out CRLF,
+# and another environment sees every line as modified with zero content
+# change -- measured once at 9828 insertions / 9828 deletions. Committing in
+# that state would rewrite every line ending in the history.
 #
-# `eol=lf` in the working tree keeps both environments looking at the same
-# bytes. Windows editors that default to CRLF will still write CRLF; the
-# attributes below normalise on commit, so the repository stores LF and no
-# diff appears.
+# `eol=lf` in the working tree keeps every environment looking at the same
+# bytes; the attributes below normalise on commit, so the repository stores
+# LF and no diff appears.
 * text=auto eol=lf
 
-# Shell scripts are executed inside WSL. A CRLF shebang line makes the kernel
+# Shell scripts run on Linux. A CRLF shebang line makes the kernel
 # fail to find the interpreter, and the error message ("no such file or
 # directory") points at a file that plainly exists.
 *.sh      text eol=lf
 install.sh text eol=lf
 
-# The command has no extension, so the pattern above misses it.
+# The commands have no extension, so the pattern above misses them.
+bin/heurena-server text eol=lf
 bin/heurena-sandbox text eol=lf
 
 # Binary or by-design byte-exact content: never touch these.

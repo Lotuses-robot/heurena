@@ -8,7 +8,7 @@ sandbox and a browser can be pointed at it.
     python tools/integration/server.py --port 8802
     python tools/integration/server.py --port 8802 --data-dir /tmp/heurena-integ
 
-Run from the repository root. Works on Linux and Windows; the database goes
+Run from the server directory with the venv interpreter. The database goes
 under a temp directory, never on /mnt (9p makes SQLite locking unreliable, and
 __main__ refuses it).
 """
@@ -36,6 +36,10 @@ def main() -> int:
         default=os.path.join(tempfile.gettempdir(), "heurena-integ"),
     )
     parser.add_argument("--players", type=int, default=3)
+    parser.add_argument("--models-dir", default=None,
+                        help="where model blobs live; defaults to the "
+                             "server's configured path, which a non-root "
+                             "server usually cannot write")
     args = parser.parse_args()
 
     os.makedirs(args.data_dir, exist_ok=True)
@@ -75,11 +79,14 @@ def main() -> int:
     problems = os.path.join(
         os.path.dirname(__file__), "..", "..", "problems"
     )
-    os.execv(sys.executable, [
+    argv = [
         sys.executable, "-m", "heurena_server",
         "--db", db_path, "--problems-dir", os.path.abspath(problems),
         "--host", args.host, "--port", str(args.port), "--log-level", "info",
-    ])
+    ]
+    if args.models_dir:
+        argv += ["--models-dir", os.path.abspath(args.models_dir)]
+    os.execv(sys.executable, argv)
     return 0
 
 

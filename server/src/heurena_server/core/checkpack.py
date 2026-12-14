@@ -241,8 +241,7 @@ def _provide_languages():
         return None
 
     here = os.path.dirname(os.path.abspath(__file__))
-    # core/ -> heurena_server/ -> src/ -> server/ -> Heurena/ -> the sibling
-    # checkout of heurena-sandbox beside this repository.
+    # core/ -> heurena_server/ -> src/ -> server/ -> Heurena/ -> projects/
     path = os.path.normpath(os.path.join(
         here, "..", "..", "..", "..", "..",
         "heurena-sandbox", "src", "heurena_sandbox", "languages.py"))

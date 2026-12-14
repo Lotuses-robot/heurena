@@ -55,36 +55,37 @@ no body              0 / 200
 a 400 (body read)    0 / 200
 ```
 
-The ratio tracks the body size, which is what identified the cause. It never
-reproduced on Windows, only on WSL — so the regression test
-(`tests/test_early_response.py`) starts a real uvicorn and uses a real socket,
-and was confirmed red on WSL with the fix removed.
+The ratio tracks the body size, which is what identified the cause. The
+regression test (`tests/test_early_response.py`) starts a real uvicorn and
+uses a real socket, and was confirmed red on Linux with the fix removed.
 
 ## The two that need a sandbox
 
-Run by hand, because they need `heurena-sandbox` running in WSL as root.
+Run by hand, because they need `heurena-sandbox` running on a Linux host with
+isolate.
 
 `probe_real_violation.py` proves the whole chain with the real judge: a
 submitted player that plays an illegal move, spawned by `judge.py` inside
-unisolate, makes the judge report a violation, and the server blames the player
+isolate, makes the judge report a violation, and the server blames the player
 who actually did it. This is the end-to-end check for the inverted-verdict bug.
 
 ```sh
 # server (this machine)
-python tools/integration/server.py --port 8808 --data-dir /tmp/heurena-real
+PYTHONPATH=src .venv/bin/python tools/integration/server.py --port 8808 --data-dir /tmp/heurena-real
 
-# sandbox (WSL, as root) -- takes the token the line above printed
+# sandbox host -- takes the token the line above printed
 heurena-sandbox --server-url http://<this-machine-ip>:8808
 
 # probe
-python tools/probes/probe_real_violation.py --base http://127.0.0.1:8808
+PYTHONPATH=src .venv/bin/python tools/probes/probe_real_violation.py --base http://127.0.0.1:8808
 ```
 
-`flaky_wsl.py` and `reset_cause.py` measure the RST behaviour from inside WSL,
-where it happens. They start their own server, so they need nothing else:
+`flaky_wsl.py` and `reset_cause.py` measure the RST behaviour on Linux
+loopback, where it happens (the file names keep the WSL spelling for git
+history). They start their own server, so they need nothing else:
 
 ```sh
-# in WSL, from the server directory
+# from the server directory
 cd server
 ROUNDS=400 .venv/bin/python tools/probes/reset_cause.py
 ```
