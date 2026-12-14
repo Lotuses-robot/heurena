@@ -4,6 +4,8 @@ React + TypeScript + Vite。`docs/前端-风格约定.md` 是风格契约，动�
 
 ## 跑起来
 
+需要 Node ≥ 22.18（`.nvmrc` 定在 24；fnm/nvm 都能读它）。
+
 ```sh
 npm ci
 npm run dev        # http://localhost:5173，/api 代理到 127.0.0.1:8081
@@ -12,6 +14,15 @@ npm run lint
 ```
 
 `npm run dev` 的代理目标写死在 `vite.config.ts`（`127.0.0.1:8081`），后端换端口时改那里。
+
+## 检查工具（不需要浏览器）
+
+```sh
+node tools/check_rating_data.ts   # History 的数据半场，纯函数直测（Node 原生剥类型）
+node tools/check_routes.mjs       # headless Chrome 走全部路由；需 dev server 在跑
+```
+
+`check_routes.mjs` 按 `CHROME` 环境变量或常见名字找浏览器，`BASE` 可改地址。
 
 ## 目录
 

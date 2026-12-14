@@ -1,19 +1,18 @@
 /**
  * Does `ratingData.ts` really run outside React?
  *
- * The claim in the implementation doc is that the data half is testable on
- * its own. If that is true, changing the win-rate rule is a five-second edit
+ * The claim is that the data half of the history page is testable on its
+ * own. If that is true, changing the segment rule is a five-second edit
  * plus one command -- no dev server, no browser. If it is not, every future
  * change means clicking through a page, and the "you can iterate on this
  * yourself" promise is empty.
  *
- * Run with the project's own TypeScript runner so no new dependency is
- * needed:
+ * Node 22.18+ strips the types itself, so no extra dependency is needed:
  *
- *     cd web && npx tsx tools/check_rating_data.ts
+ *     cd web && node tools/check_rating_data.ts
  */
-import { buildSeries, splitRuns, RECENT_GAMES } from '../src/components/ratingData.ts';
-import type { HistoryItem } from '../src/api/types.ts';
+import { buildSeries, splitRuns, niceScale } from '../src/problems/versus/ratingData.ts';
+import type { HistoryItem } from '../src/problems/versus/ratingData.ts';
 
 function game(id: number, at: string, result: string,
               before: number | null, after: number | null,
@@ -21,14 +20,14 @@ function game(id: number, at: string, result: string,
     return {
         type: 'game', at, recordId: id, result: result as never,
         ratingBefore: before, ratingAfter: after, submissionId,
-    } as HistoryItem;
+    };
 }
 
 function submit(id: number, at: string, submissionId: number): HistoryItem {
     return {
         type: 'submit', at, submissionId, codeHash: 'x', sizeBytes: 1,
         language: 'cpp',
-    } as HistoryItem;
+    };
 }
 
 let failures = 0;
@@ -44,7 +43,7 @@ function check(label: string, actual: unknown, expected: unknown) {
     }
 }
 
-console.log('=== rating mode: one segment, three games ===');
+console.log('=== one segment, three games ===');
 {
     const items: HistoryItem[] = [
         submit(1, '2026-01-01T00:00:00Z', 10),
@@ -52,10 +51,11 @@ console.log('=== rating mode: one segment, three games ===');
         game(2, '2026-01-01T00:02:00Z', 'loss', 1516, 1500, 10),
         game(3, '2026-01-01T00:03:00Z', 'win', 1500, 1516, 10),
     ];
-    const series = buildSeries(items, 'rating');
+    const series = buildSeries(items);
     check('one segment', series.segments.length, 1);
     check('three points', series.points.length, 3);
     check('ratings', series.points.map(p => p.value), [1516, 1500, 1516]);
+    check('wins and losses counted', [series.segments[0].wins, series.segments[0].losses], [2, 1]);
 }
 
 console.log('=== a submit starts a new segment ===');
@@ -66,83 +66,81 @@ console.log('=== a submit starts a new segment ===');
         submit(2, '2026-01-01T00:02:00Z', 11),
         game(2, '2026-01-01T00:03:00Z', 'win', 1516, 1532, 11),
     ];
-    const series = buildSeries(items, 'rating');
+    const series = buildSeries(items);
     check('two segments', series.segments.length, 2);
     check('second segment carries submission 11',
           series.segments[1].submissionId, 11);
 }
 
-console.log('=== r15 denominator: violation and no_contest excluded ===');
+console.log('=== a submit with no games still gets a row ===');
 {
-    // Twelve wins, then one violation and one no_contest. If they counted,
-    // the rate would be 12/14 = 86%; the platform rule says 12/12 = 100%.
-    const items: HistoryItem[] = [submit(1, '2026-01-01T00:00:00Z', 10)];
-    for (let i = 0; i < 12; i += 1) {
-        items.push(game(i, `2026-01-01T00:${String(i).padStart(2, '0')}:00Z`,
-                        'win', 1500 + i, 1516 + i, 10));
-    }
-    items.push(game(90, '2026-01-01T01:00:00Z', 'violation', null, null, 10));
-    items.push(game(91, '2026-01-01T01:01:00Z', 'no_contest', null, null, 10));
-
-    const series = buildSeries(items, 'r15');
-    const last = series.points[series.points.length - 1];
-    check('rate is 1.0 (12 of 12 effective), not 0.86', last.value, 1);
+    const items: HistoryItem[] = [
+        submit(1, '2026-01-01T00:00:00Z', 10),
+        submit(2, '2026-01-01T00:01:00Z', 11),
+        game(1, '2026-01-01T00:02:00Z', 'win', 1500, 1516, 11),
+    ];
+    const series = buildSeries(items);
+    check('two segments', series.segments.length, 2);
+    check('the empty one counts zero games', series.segments[0].games, 0);
 }
 
-console.log('=== r15 uses at most RECENT_GAMES ===');
-{
-    const items: HistoryItem[] = [submit(1, '2026-01-01T00:00:00Z', 10)];
-    // 20 games: 5 losses then 15 wins. The window should hold only the last
-    // 15, all wins.
-    for (let i = 0; i < 5; i += 1) {
-        items.push(game(i, `2026-01-01T00:0${i}:00Z`, 'loss', 1500, 1490, 10));
-    }
-    for (let i = 0; i < 15; i += 1) {
-        items.push(game(100 + i, `2026-01-01T01:${String(i).padStart(2, '0')}:00Z`,
-                        'win', 1500, 1516, 10));
-    }
-    const series = buildSeries(items, 'r15');
-    const last = series.points[series.points.length - 1];
-    check(`window is ${RECENT_GAMES}`, last.windowSize, RECENT_GAMES);
-    check('all 15 in the window were wins', last.windowWins, 15);
-    check('rate is 1.0', last.value, 1);
-}
-
-console.log('=== fewer than RECENT_GAMES games divides by the real count ===');
+console.log('=== violation and no_contest are voided, not losses ===');
 {
     const items: HistoryItem[] = [
         submit(1, '2026-01-01T00:00:00Z', 10),
         game(1, '2026-01-01T00:01:00Z', 'win', 1500, 1516, 10),
-        game(2, '2026-01-01T00:02:00Z', 'loss', 1516, 1500, 10),
+        game(2, '2026-01-01T00:02:00Z', 'violation', null, null, 10),
+        game(3, '2026-01-01T00:03:00Z', 'no_contest', null, null, 10),
     ];
-    const series = buildSeries(items, 'r15');
-    const last = series.points[series.points.length - 1];
-    check('window size counts real games', last.windowSize, 2);
-    check('one of two -> 0.5', last.value, 0.5);
+    const series = buildSeries(items);
+    const seg = series.segments[0];
+    check('three games total', seg.games, 3);
+    check('one win, zero losses', [seg.wins, seg.losses], [1, 0]);
+    check('two voided', seg.voided, 2);
 }
 
 console.log('=== a missing rating breaks the line, not the point ===');
 {
-    // A violation has no rating change (L24: it is not settled), so rating
-    // mode has no point for it. The line must be broken across the gap
-    // rather than drawn straight through -- a straight line would assert a
-    // rating path that was never computed.
+    // A violation has no rating change (L24: it is not settled), so there is
+    // no point for it. The line must be broken across the gap rather than
+    // drawn straight through -- a straight line would assert a rating path
+    // that was never computed.
     const items: HistoryItem[] = [
         submit(1, '2026-01-01T00:00:00Z', 10),
         game(1, '2026-01-01T00:01:00Z', 'win', 1500, 1516, 10),
         game(2, '2026-01-01T00:02:00Z', 'violation', null, null, 10),
         game(3, '2026-01-01T00:03:00Z', 'win', 1516, 1532, 10),
     ];
-    const series = buildSeries(items, 'rating');
+    const series = buildSeries(items);
     check('two points (the violation is skipped)', series.points.length, 2);
     check('the series records one skipped game', series.skipped, 1);
     const runs = splitRuns(series.points);
     check('the line is broken into two runs', runs.length, 2);
 }
 
+console.log('=== game numbers stay real across a skip ===');
+{
+    const items: HistoryItem[] = [
+        submit(1, '2026-01-01T00:00:00Z', 10),
+        game(1, '2026-01-01T00:01:00Z', 'win', 1500, 1516, 10),
+        game(2, '2026-01-01T00:02:00Z', 'violation', null, null, 10),
+        game(3, '2026-01-01T00:03:00Z', 'win', 1516, 1532, 10),
+    ];
+    const series = buildSeries(items);
+    check('points are games 1 and 3, not 1 and 2',
+          series.points.map(p => p.game), [1, 3]);
+}
+
+console.log('=== niceScale keeps small wiggles readable ===');
+{
+    const scale = niceScale([1500, 1502, 1501], { minSpan: 100 });
+    check('span is at least 100', scale !== null && scale.max - scale.min >= 100, true);
+    check('empty values give no scale', niceScale([]), null);
+}
+
 console.log('=== empty history ===');
 {
-    const series = buildSeries([], 'rating');
+    const series = buildSeries([]);
     check('no points', series.points.length, 0);
     check('no segments', series.segments.length, 0);
 }

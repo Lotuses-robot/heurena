@@ -69,8 +69,6 @@ export function ModelBadge({ modelBytes, modelHash }: {
     );
 }
 
-// src/components/EloRating.tsx
-
 /** 500 以下取色带最左端，2500 以上取最右端，中间线性插值。 */
 const ANCHORS = [
     { at: 500,  l: 56.0, c: 0.230, h: 262 },
