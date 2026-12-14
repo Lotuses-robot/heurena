@@ -26,6 +26,21 @@ class Config:
     #: S55. A key stays valid for the evaluation's wall clock plus this.
     key_grace_seconds: int = 30
 
+    #: How fast a model download is assumed to be, in bytes per second, when
+    #: the dispatch's prefetch window is derived from the manifest's byte
+    #: count (`docs/模型就绪预取.md`). Half the measured 10 KB/s link, so a
+    #: window is generous rather than a guess that fails a slow evaluation.
+    #:
+    #: **The driver derives its own window from a faster rate**, which is what
+    #: makes it give up and report first instead of being silently reclaimed
+    #: here -- the same direction as "read timeout > server hold".
+    prefetch_bytes_per_second: int = 5 * 1024
+
+    #: Added to every prefetch window: TLS handshake, connection setup and the
+    #: round trip of the ready call itself. Per dispatch rather than per model,
+    #: because a dispatch fetches at most two models on one link.
+    prefetch_margin_seconds: int = 120
+
     #: How often the scheduler runs.
     tick_seconds: float = 1.0
 
@@ -100,27 +115,15 @@ class Config:
 
     password_min_length: int = 8
 
-    #: Where `model.bin` blobs live, and the root `modelRef` is built from.
+    #: Where `model.bin` blobs live. The sandbox downloads them by hash; this
+    #: path never leaves the server.
     #:
-    #: **An absolute path on a native filesystem, not a 9p/CIFS mount.** The
-    #: driver reads these files during an evaluation and the whole point of the
-    #: path contract is that same-machine reads are cheap; on 9p they are not.
-    #: (The database has the same constraint, for the same class of reason --
-    #: see `CLAUDE.md`.)
+    #: **An absolute path on a native filesystem, not a 9p/CIFS mount.**
+    #: Collection and the download endpoint read these files; on 9p they are
+    #: slow. (The database has the same constraint, for the same class of
+    #: reason -- see `CLAUDE.md`.) The path stays on this machine: the sandbox
+    #: gets bytes over HTTP.
     models_dir: str = "/srv/heurena/models"
-
-    #: How the **sandbox** spells `models_dir`. `None` means "the same path".
-    #:
-    #: Only for a deployment where the two processes see one directory under
-    #: two names: this server runs on Windows and writes `C:/data/models`, the
-    #: driver runs in WSL and reads `/mnt/c/data/models`. Setting it lets
-    #: `modelRef` carry the driver's spelling while the server keeps writing to
-    #: its own.
-    #:
-    #: Not a second location -- nothing is copied, and it cannot point
-    #: anywhere the server is not also writing.
-    driver_models_dir: str | None = None
-
     #: Set by --secure-cookies in production. Off by default so local http
     #: development works; forgetting it in production sends the cookie in the
     #: clear, which docs/api.md records as an accepted limitation.

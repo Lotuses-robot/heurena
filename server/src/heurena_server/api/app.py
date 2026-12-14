@@ -21,7 +21,8 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (FileResponse, JSONResponse, PlainTextResponse,
+                               Response, StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 
 from heurena_server import config as config_module
@@ -54,11 +55,14 @@ ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA, ENGINEERING_SCHEMA)
 
 COOKIE = "heurena_session"
 
+#: How much of a database-held model one streaming read pulls. A model is at
+#: most 64 MiB; this is the unit that keeps that size out of memory.
+MODEL_CHUNK_BYTES = 1 << 20
+
 
 def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                static_dir: str | None = None, conn=None,
-               models_dir: str | None = None,
-               driver_models_dir: str | None = None) -> FastAPI:
+               models_dir: str | None = None) -> FastAPI:
     """Build the application.
 
     The SQLite connection is opened lazily, on startup, because it must belong
@@ -68,12 +72,9 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
 
     `conn` is accepted for tests, which drive the app in one thread.
 
-    `models_dir` is where `model.bin` blobs live and where `modelRef` points.
+    `models_dir` is where `model.bin` blobs live. The sandbox downloads them
+    from `/api/sandbox/model/{hash}`, so this path never leaves the server.
     Defaulted from the configuration so a deployment sets it in one place.
-
-    `driver_models_dir` is how the **sandbox** spells that same directory, when
-    the two processes differ (Windows server, WSL driver). `None` means the same
-    spelling -- correct whenever both run on Linux.
     """
     dispatch_api.configure(
         handlers={"versus": settle.apply,
@@ -82,6 +83,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                    "engineering": engineering_advance.on_result},
         problems_dir=problems_dir,
         gate=cfg.max_running_per_problem,
+        prefetch_bytes_per_second=cfg.prefetch_bytes_per_second,
+        prefetch_margin_seconds=cfg.prefetch_margin_seconds,
     )
     # What core needs from a problem type: how to register its time events,
     # and how to say what phase each track is in. The HTTP surface, the
@@ -108,9 +111,7 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
     # startup.
     register_types()
     dispatch_api.configure_models_dir(
-        models_dir if models_dir is not None else cfg.models_dir,
-        driver_path=(driver_models_dir if driver_models_dir is not None
-                     else cfg.driver_models_dir))
+        models_dir if models_dir is not None else cfg.models_dir)
     core_api.configure(problems_dir=problems_dir)
 
     @asynccontextmanager
@@ -334,8 +335,8 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 # "connection reset" instead of this 415, and sees it *at
                 # random*: the race is between the response and the rest of
                 # the upload, so it is rare for a small body and common for a
-                # large one. Measured on WSL: 11/200 resets for an 8-byte body,
-                # 115/200 for 200 KB, 0/200 when the body was read.
+                # large one. Measured on Linux: 11/200 resets for an 8-byte
+                # body, 115/200 for 200 KB, 0/200 when the body was read.
                 #
                 # This is the only early return in the request path; every
                 # other error is raised after the handler has read the body.
@@ -645,6 +646,73 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         finally:
             if app.state.polls.get(token) is superseded:
                 app.state.polls.pop(token, None)
+
+    @app.get("/api/sandbox/model/{digest}")
+    async def sandbox_model(request: Request, digest: str):
+        """The bytes of one model, for a sandbox that a dispatch named.
+
+        Every evaluation carries the model's sha256 and nothing else, so this
+        is how the file reaches a machine that shares no filesystem with this
+        one (contract §1.3 ①). The token is the same whitelist `/work` uses:
+        a sandbox that can claim records can read the models those records
+        carry.
+
+        Two sources, in order, because both exist in the wild. A fresh upload
+        has a file under `models_dir`; a migrated database has only the
+        `content` BLOB. **Both are streamed** -- a 64 MiB `read()` on the ECS
+        instance is the kind of allocation that takes the process out.
+        """
+        token = bearer(request)
+        info = await query(request, lambda cur: dispatch_api.model_access(
+            cur, token=token, digest=digest))
+
+        if info["path"] is not None:
+            return FileResponse(info["path"],
+                                media_type="application/octet-stream")
+
+        size = info["size"]
+        model_id = info["id"]
+
+        async def slices():
+            offset = 0
+            while offset < size:
+                chunk = await query(
+                    request,
+                    lambda cur: dispatch_api.model_chunk(
+                        cur, model_id=model_id, offset=offset,
+                        length=MODEL_CHUNK_BYTES))
+                if not chunk:
+                    return
+                offset += len(chunk)
+                yield chunk
+
+        return StreamingResponse(
+            slices(), media_type="application/octet-stream",
+            headers={"Content-Length": str(size)})
+
+    @app.post("/api/sandbox/ready")
+    async def sandbox_ready(request: Request):
+        """The driver has the dispatch's models; start the wall clock here.
+
+        The new dispatch moment travels **in the body**. `Date` is this
+        protocol's channel for the claim moment and the middleware below
+        rewrites it from a request-scope value; giving the same header a second
+        meaning on a second endpoint is the mistake `docs/模型就绪预取.md`
+        records as rejected.
+        """
+        token = bearer(request)
+        payload = await body_of(request)()
+        def work(cur):
+            return dispatch_api.ready(
+                cur, token=token, body=payload, now=clock.now(),
+                grace_seconds=cfg.key_grace_seconds,
+            )
+        moment = await query(request, work)
+        if moment == "expired":
+            return JSONResponse(
+                status_code=409, content={"error": {"code": "key_expired"}}
+            )
+        return {"ok": True, "startedAt": moment}
 
     @app.post("/api/sandbox/result")
     async def sandbox_result(request: Request):

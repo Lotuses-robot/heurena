@@ -52,9 +52,10 @@ class TestWorkPayload(EngineeringCase):
         payload = dispatch.payload
         self.assertEqual(
             set(payload),
-            {"evaluationId", "key", "judge", "players", "limits",
+            {"evaluationId", "key", "judge", "players", "models", "limits",
              "judgeMemMb", "evaluationWallMs", "maxPlayers"})
         self.assertEqual(payload["maxPlayers"], 1, "one player")
+        self.assertEqual(payload["models"], [], "an engineering player has no model")
         self.assertEqual(set(payload["players"]), {"a"})
         player = payload["players"]["a"]
         self.assertEqual(player["source"], CODE)

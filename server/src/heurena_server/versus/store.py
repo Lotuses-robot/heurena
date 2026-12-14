@@ -222,9 +222,9 @@ def collect_models(cur) -> list[tuple[str, int]]:
 
     **Returns what was collected so the caller can delete the files.** The
     bytes exist twice -- a BLOB in `models` and a file under `models_dir` -- and
-    leaving the file behind after the row is cleared would make `modelRef` point
-    at a blob the platform says it no longer has, which is worse than no path
-    at all (the driver would happily read a model the quota says is gone).
+    leaving the file behind after the row is cleared would keep serving a model
+    the platform says it no longer has: the download endpoint reads the disk
+    first, so the stale file would win over the 404 the hash now deserves.
 
     Called after each submission, inside the same transaction. Cheap: one
     `UPDATE` over the rows that still have content, which is at most the number

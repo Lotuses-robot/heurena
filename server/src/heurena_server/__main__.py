@@ -55,14 +55,6 @@ def build_parser() -> argparse.ArgumentParser:
                         "path, /srv/heurena/models). Must be a directory the "
                         "server can write to -- a non-root server cannot use "
                         "the default, which is root:root 755.")
-    p.add_argument("--driver-models-dir", default=None,
-                   help="how the SANDBOX spells --models-dir, when the two "
-                        "processes see the same directory differently. Only "
-                        "needed when the server and the driver are in "
-                        "different worlds: a Windows server writing "
-                        "C:/.../models and a WSL driver reading "
-                        "/mnt/c/.../models. Defaults to the same path, which "
-                        "is right whenever both run on Linux.")
     p.add_argument("--static-dir", default=None, help="built frontend (optional)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
@@ -112,11 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     cfg = config_module.Config(
         secure_cookies=args.secure_cookies,
         trust_forwarded_for=args.trust_forwarded_for,
-        driver_models_dir=args.driver_models_dir,
     )
     app = create_app(db_path=args.db, cfg=cfg, problems_dir=args.problems_dir,
-                     static_dir=args.static_dir, models_dir=args.models_dir,
-                     driver_models_dir=args.driver_models_dir)
+                     static_dir=args.static_dir, models_dir=args.models_dir)
     # One worker, always: the scheduler and the long-poll registry live in this
     # process, and a second one would run a second scheduler.
     uvicorn.run(

@@ -14,9 +14,10 @@ Three properties are worth more than the shape itself:
 * **`resources` reach both sides.** Contract §1.3 ③: a resource like
   `renju.py` is a file the *player* may `import`, so the driver needs it in
   every player's directory as well as the judge's.
-* **`modelRef` is a path, never bytes.** A model is up to 64 MiB; inlining it
-  was the reason the old payload reached 171 MiB and the whole isolate
-  migration exists.
+* **`modelRef` is the model's sha256, never bytes or a path.** A model is up to
+  64 MiB; inlining it was the reason the old payload reached 171 MiB and the
+  whole isolate migration exists (`internal/01-沙箱与执行层/最终架构-isolate.md` §3.5). A path would name
+  one machine's disk in a payload that crosses between two.
 """
 
 import json
@@ -147,7 +148,7 @@ class TestShape(WorkCase):
         payload = self.payload()
         self.assertEqual(
             set(payload),
-            {"evaluationId", "key", "judge", "players", "limits",
+            {"evaluationId", "key", "judge", "players", "models", "limits",
              "judgeMemMb", "evaluationWallMs", "maxPlayers"},
             "the driver validates every key; an extra or missing one is a "
             "rejected evaluation")
@@ -381,9 +382,9 @@ class TestLimits(WorkCase):
 
 
 class TestModelRef(WorkCase):
-    """3.4: the model travels as an absolute path, never as bytes."""
+    """3.4: the model travels as its sha256, never as bytes or a path."""
 
-    def test_a_player_with_a_model_gets_an_absolute_path(self):
+    def test_a_player_with_a_model_gets_its_hash(self):
         submitted = self.submit(1, model=b"WEIGHTS")
         files = {
             "player_a.py": {"submissionId": submitted["id"]},
@@ -391,10 +392,11 @@ class TestModelRef(WorkCase):
         }
         self.start_game(files=files)
         ref = self.payload()["players"]["a"]["modelRef"]
-        self.assertTrue(os.path.isabs(ref), ref)
-        self.assertTrue(ref.startswith(self.models), ref)
+        self.assertEqual(ref, store.model_of(self.cur, submitted["id"])["hash"])
+        self.assertRegex(ref, r"\A[0-9a-f]{64}\Z")
 
-    def test_the_path_names_the_hash_and_the_file_exists(self):
+    def test_the_hash_names_a_file_the_server_kept(self):
+        """The same hash is what the download endpoint reads from disk."""
         submitted = self.submit(1, model=b"WEIGHTS")
         files = {
             "player_a.py": {"submissionId": submitted["id"]},
@@ -402,9 +404,7 @@ class TestModelRef(WorkCase):
         }
         self.start_game(files=files)
         ref = self.payload()["players"]["a"]["modelRef"]
-        model = store.model_of(self.cur, submitted["id"])
-        self.assertIn(model["hash"], ref)
-        with open(ref, "rb") as f:
+        with open(os.path.join(self.models, f"{ref}.bin"), "rb") as f:
             self.assertEqual(f.read(), b"WEIGHTS")
 
     def test_the_bytes_never_appear_in_the_payload(self):
@@ -417,11 +417,12 @@ class TestModelRef(WorkCase):
         body = json.dumps(self.payload())
         self.assertNotIn("SECRET-WEIGHTS", body)
         self.assertNotIn("base64", body)
+        self.assertNotIn(self.models, body)
 
-    def test_a_collected_model_is_null_rather_than_a_broken_path(self):
+    def test_a_collected_model_is_null_rather_than_a_hash_nobody_can_fetch(self):
         """The row survives collection, so a stale reference is possible. A
-        path to a file that is gone would make the driver reject the whole
-        evaluation, and a collected model is not the player's fault."""
+        hash the endpoint answers 404 for would fail the player's spawn, and a
+        collected model is not the player's fault."""
         submitted = self.submit(1, model=b"WEIGHTS")
         files = {
             "player_a.py": {"submissionId": submitted["id"]},
@@ -441,31 +442,155 @@ class TestModelRef(WorkCase):
                            players=2, now=NOW)
         self.assertIsNone(self.payload()["players"]["a"]["modelRef"])
 
-    def test_the_path_uses_the_driver_spelling_not_the_server_spelling(self):
-        """One directory, two names: the payload must carry the driver's.
 
-        The bug this pins: a Windows server wrote `C:/.../models` and the WSL
-        driver rejected the whole evaluation because `os.path.isabs("C:/...")`
-        is False on Linux. The server still has to *write* the file under its
-        own spelling, which is why these are two settings and not one.
-        """
-        driver_spelling = "/mnt/c/data/models"
-        dispatch_api.configure_models_dir(
-            self.models, driver_path=driver_spelling)
+class TestModelManifest(WorkCase):
+    """`models`: the hashes this dispatch needs, and how many bytes each is.
 
+    The byte count is the reason the manifest exists: the prefetch window is
+    derived from it, and only this side knows it (`docs/模型就绪预取.md`).
+    """
+
+    def game_with_models(self, *, a=b"A-WEIGHTS", b=None):
+        files = {
+            "player_a.py": {"submissionId": self.submit(1, model=a)["id"]},
+            "player_b.py": {"submissionId": self.submit(2, model=b)["id"]},
+        }
+        self.start_game(files=files)
+        return self.payload()
+
+    def test_a_modelless_dispatch_carries_an_empty_manifest(self):
+        self.start_game()
+        self.assertEqual(self.payload()["models"], [])
+
+    def test_one_model_is_named_with_its_size(self):
+        payload = self.game_with_models()
+        self.assertEqual(payload["models"], [
+            {"hash": payload["players"]["a"]["modelRef"], "bytes": len(b"A-WEIGHTS")}])
+
+    def test_two_different_models_are_both_named(self):
+        payload = self.game_with_models(b=b"B-WEIGHTS-LONGER")
+        self.assertEqual(len(payload["models"]), 2)
+        by_hash = {m["hash"]: m["bytes"] for m in payload["models"]}
+        self.assertEqual(by_hash[payload["players"]["a"]["modelRef"]], len(b"A-WEIGHTS"))
+        self.assertEqual(by_hash[payload["players"]["b"]["modelRef"]],
+                         len(b"B-WEIGHTS-LONGER"))
+
+    def test_the_same_model_on_both_sides_is_named_once(self):
+        """The driver downloads one copy and both players read it; counting the
+        bytes twice would double a window that is already an hour long."""
+        payload = self.game_with_models(b=b"A-WEIGHTS")
+        self.assertEqual(payload["players"]["a"]["modelRef"],
+                         payload["players"]["b"]["modelRef"])
+        self.assertEqual(payload["models"], [
+            {"hash": payload["players"]["a"]["modelRef"], "bytes": len(b"A-WEIGHTS")}])
+
+    def test_a_collected_model_is_not_in_the_manifest(self):
         submitted = self.submit(1, model=b"WEIGHTS")
         files = {
             "player_a.py": {"submissionId": submitted["id"]},
             "player_b.py": {"submissionId": self.submit(2)["id"]},
         }
         self.start_game(files=files)
-        ref = self.payload()["players"]["a"]["modelRef"]
+        with db.transaction(self.conn) as cur:
+            cur.execute("UPDATE records SET state='finished'")
+            cur.execute("UPDATE submissions SET is_active=0 WHERE id=?",
+                        (submitted["id"],))
+            store.collect_models(cur)
+        with db.transaction(self.conn) as cur:
+            records.create(cur, problem_id="gomoku", seed="s", files=files,
+                           players=2, now=NOW)
+        payload = self.payload()
+        self.assertIsNone(payload["players"]["a"]["modelRef"])
+        self.assertEqual(payload["models"], [])
 
-        self.assertTrue(ref.startswith(driver_spelling + "/"), ref)
-        # ...and the server wrote the bytes under its own spelling.
-        hash_ = store.model_of(self.cur, submitted["id"])["hash"]
-        with open(os.path.join(self.models, f"{hash_}.bin"), "rb") as f:
-            self.assertEqual(f.read(), b"WEIGHTS")
+    def test_the_manifest_carries_no_bytes_and_no_path(self):
+        payload = self.game_with_models(a=b"SECRET-WEIGHTS")
+        body = json.dumps(payload["models"])
+        self.assertNotIn("SECRET", body)
+        self.assertNotIn(self.models, body)
+        for entry in payload["models"]:
+            self.assertEqual(set(entry), {"hash", "bytes"})
+
+
+class TestPrefetchWindow(WorkCase):
+    """The record's deadline while the driver is fetching bytes."""
+
+    def deadline_span(self, payload):
+        row = self.cur.execute(
+            "SELECT dispatched_at, deadline_at FROM records WHERE id=?",
+            (int(payload["evaluationId"]),)).fetchone()
+        return (clock.parse(row[1]) - clock.parse(row[0])).total_seconds()
+
+    def test_a_modelless_dispatch_keeps_the_evaluation_window(self):
+        self.start_game()
+        payload = self.payload()
+        self.assertEqual(self.deadline_span(payload),
+                         _ceil(payload["evaluationWallMs"]) + 30)
+
+    def test_a_model_dispatch_gets_bytes_over_rate_plus_margin(self):
+        model = b"W" * (5 * 1024 * 40)
+        files = {
+            "player_a.py": {"submissionId": self.submit(1, model=model)["id"]},
+            "player_b.py": {"submissionId": self.submit(2)["id"]},
+        }
+        self.start_game(files=files)
+        payload = self.payload()
+        self.assertEqual(self.deadline_span(payload), 40 + 120 + 30)
+
+    def test_the_window_grows_with_the_bytes(self):
+        spans = []
+        for size in (1024, 5 * 1024 * 100):
+            with db.transaction(self.conn) as cur:
+                cur.execute("UPDATE records SET state='finished'")
+            files = {
+                "player_a.py": {"submissionId": self.submit(
+                    1, model=b"W" * size)["id"]},
+                "player_b.py": {"submissionId": self.submit(2)["id"]},
+            }
+            self.start_game(files=files)
+            spans.append(self.deadline_span(self.payload()))
+        self.assertLess(spans[0], spans[1])
+
+    def test_a_tiny_model_still_gets_the_margin(self):
+        files = {
+            "player_a.py": {"submissionId": self.submit(1, model=b"W")["id"]},
+            "player_b.py": {"submissionId": self.submit(2)["id"]},
+        }
+        self.start_game(files=files)
+        self.assertEqual(self.deadline_span(self.payload()), 1 + 120 + 30)
+
+    def test_the_configured_rate_and_margin_are_what_is_used(self):
+        dispatch_api.configure(
+            handlers={}, problems_dir=self.problems, advancers={},
+            prefetch_bytes_per_second=1024, prefetch_margin_seconds=7)
+        self.addCleanup(dispatch_api.configure, handlers={},
+                        problems_dir=self.problems, advancers={})
+        files = {
+            "player_a.py": {"submissionId": self.submit(
+                1, model=b"W" * 4096)["id"]},
+            "player_b.py": {"submissionId": self.submit(2)["id"]},
+        }
+        self.start_game(files=files)
+        self.assertEqual(self.deadline_span(self.payload()), 4 + 7 + 30)
+
+    def test_the_server_window_outlasts_the_drivers(self):
+        """The driver must give up and report before this side reclaims the
+        record; a silent reclaim would re-dispatch the same download."""
+        driver_rate = 10 * 1024
+        driver_margin = 60
+        model = b"W" * (5 * 1024 * 400)
+        files = {
+            "player_a.py": {"submissionId": self.submit(1, model=model)["id"]},
+            "player_b.py": {"submissionId": self.submit(2)["id"]},
+        }
+        self.start_game(files=files)
+        server_span = self.deadline_span(self.payload())
+        driver_span = len(model) // driver_rate + driver_margin
+        self.assertGreater(server_span, driver_span)
+
+
+def _ceil(milliseconds):
+    return -(-milliseconds // 1000)
 
 
 class TestLiteralRecords(WorkCase):

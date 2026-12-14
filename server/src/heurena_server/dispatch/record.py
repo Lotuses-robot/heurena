@@ -1,6 +1,6 @@
 """records: the evaluation primitive.
 
-Five operations, all taking a cursor. The caller owns the transaction; nothing
+Six operations, all taking a cursor. The caller owns the transaction; nothing
 here commits. That is deliberate -- `finish` must run in the same transaction as
 whatever the problem type does with the answer, or a crash between them leaves
 an evaluation marked finished with no rating update.
@@ -171,6 +171,28 @@ def finish(cur, *, key: str, now: str) -> FinishResult:
     if row is not None and row[0] == "finished":
         return FinishResult("duplicate", None)
     return FinishResult("expired", None)
+
+
+def reanchor(cur, *, key: str, now: str, deadline: str) -> None:
+    """Move a live dispatch's start and expiry to `now` and `deadline`.
+
+    Called when the driver reports its models are in place: the evaluation's
+    wall clock starts there, not at the claim, so the record has to say so too
+    (`docs/模型就绪预取.md`). One window replaces the other -- the prefetch
+    allowance is not carried into the evaluation.
+
+    **Only the current dispatch.** `state='dispatched'` and the key together
+    are what make a late arrival for a reclaimed or settled record a no-op;
+    the caller checks the same predicate before it computes anything.
+
+    The state stays `dispatched`, so the reclaim scan, the matchmaking gate and
+    the model-collection guards keep reading one pair of states.
+    """
+    cur.execute(
+        "UPDATE records SET dispatched_at=?, deadline_at=?"
+        " WHERE key=? AND state='dispatched'",
+        (now, deadline, key),
+    )
 
 
 def reclaim_expired(cur, *, now: str) -> int:

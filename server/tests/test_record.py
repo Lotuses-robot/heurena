@@ -211,6 +211,90 @@ class TestReclaim(DbCase):
         self.assertEqual(again.dispatches, 2)
 
 
+class TestReanchor(DbCase):
+    """Moving a live dispatch's start and expiry to the ready moment."""
+
+    def test_the_start_and_the_window_move_together(self):
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(9000))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(600), deadline=iso(755))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(row.dispatched_at, iso(600))
+        self.assertEqual(row.deadline_at, iso(755))
+
+    def test_the_prefetch_allowance_is_not_carried_over(self):
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(9000))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(600), deadline=iso(755))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(
+            (datetime.strptime(row.deadline_at, "%Y-%m-%dT%H:%M:%SZ")
+             - datetime.strptime(row.dispatched_at, "%Y-%m-%dT%H:%M:%SZ")
+             ).total_seconds(), 155)
+
+    def test_the_state_and_the_key_are_untouched(self):
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(9000))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(600), deadline=iso(755))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(row.state, "dispatched")
+        self.assertEqual(row.key, claimed.key)
+        self.assertEqual(row.dispatches, 1)
+
+    def test_a_second_ready_moves_it_again(self):
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(9000))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(600), deadline=iso(755))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(700), deadline=iso(855))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(row.dispatched_at, iso(700))
+        self.assertEqual(row.deadline_at, iso(855))
+
+    def test_a_reclaimed_key_is_not_reanchored(self):
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(10))
+        rec.reclaim_expired(self.cur, now=iso(60))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(70), deadline=iso(200))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(row.state, "created")
+        self.assertIsNone(row.key)
+        self.assertEqual(row.deadline_at, iso(10))
+
+    def test_a_settled_key_is_not_reanchored(self):
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(9000))
+        rec.finish(self.cur, key=claimed.key, now=iso(30))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(70), deadline=iso(200))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(row.state, "finished")
+        self.assertEqual(row.dispatched_at, NOW)
+
+    def test_an_unknown_key_touches_nothing(self):
+        record_id = self.make()
+        self.claim(deadline=iso(9000))
+        rec.reanchor(self.cur, key="not-a-key", now=iso(70), deadline=iso(200))
+        row = rec.get(self.cur, record_id)
+        self.assertEqual(row.dispatched_at, NOW)
+        self.assertEqual(row.deadline_at, iso(9000))
+
+    def test_a_reanchored_dispatch_survives_the_old_deadline(self):
+        """The reclaim scan reads one window; a fetch that outlived the claim's
+        window must not be taken away from the driver that is still working."""
+        record_id = self.make()
+        claimed = self.claim(deadline=iso(10))
+        rec.reanchor(self.cur, key=claimed.key, now=iso(5), deadline=iso(9000))
+        self.assertEqual(rec.reclaim_expired(self.cur, now=iso(60)), 0)
+        self.assertEqual(rec.get(self.cur, record_id).state, "dispatched")
+
+    def test_a_prefetch_that_overruns_its_window_is_reclaimed_and_redispatched(self):
+        record_id = self.make()
+        self.claim(token="A", deadline=iso(9000))
+        self.assertEqual(rec.reclaim_expired(self.cur, now=iso(9001)), 1)
+        again = self.claim(token="B", now=iso(9001), deadline=iso(18000))
+        self.assertEqual(again.id, record_id)
+        self.assertEqual(again.dispatches, 2)
+
+
 class TestInvalidateAllOnRestart(DbCase):
     def test_every_dispatched_record_goes_back_to_created(self):
         self.make(seed="a")

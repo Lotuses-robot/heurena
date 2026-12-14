@@ -1,9 +1,11 @@
-"""The two sandbox endpoints: /work and /result.
+"""The three sandbox endpoints: /work, /ready and /result.
 
-Both are thin. `/work` claims a record and assembles a pack from it; `/result`
-asks `records.finish` whether the key is current, and only then hands the answer
-to the problem type's handler -- in the same transaction, because a crash
-between "marked finished" and "rating updated" cannot be repaired afterwards.
+All are thin. `/work` claims a record and assembles a pack from it; `/ready`
+re-anchors that record's dispatch moment once the driver has the models;
+`/result` asks `records.finish` whether the key is current, and only then hands
+the answer to the problem type's handler -- in the same transaction, because a
+crash between "marked finished" and "rating updated" cannot be repaired
+afterwards.
 
 Neither knows what a versus game is. The handler comes from a registry that
 `api/app.py` fills in.
@@ -13,7 +15,8 @@ is load-bearing:
 
     judge.entry + judge.files   the pack's own files, and only those
     players.<side>.source       a player's code, inline, and the only way in
-    players.<side>.modelRef     an absolute path to the model, or null
+    players.<side>.modelRef     the model's sha256, or null
+    models                      those models' hashes and byte counts
     limits / judgeMemMb / evaluationWallMs / maxPlayers
 
 It replaced a single flat `files` map that merged the pack and the players
@@ -28,6 +31,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import re
 from dataclasses import dataclass
 
 from heurena_server.core import clock, packs
@@ -53,26 +58,10 @@ _advancers: dict[str, object] = {}
 #: than shipping a pack with no judge.
 _problems_dir = "/"
 
-#: Where this process writes model blobs. **Local spelling.**
-#:
-#: An absolute path on the same machine as the driver. Same-machine deployment
-#: means the payload carries a path and the bytes never travel in JSON. The
-#: default is the deployment's; a test passes a temp dir.
+#: Where this process writes model blobs. The default is the deployment's; a
+#: test passes a temp dir. The sandbox no longer reads this path: it fetches
+#: bytes from the download endpoint (contract §1.3 ①).
 _models_dir = "/srv/heurena/models"
-
-#: How the **driver** spells the same directory. Defaults to `_models_dir`.
-#:
-#: Two spellings exist because the two processes can be in different worlds
-#: while still being one machine: a Windows server writes `C:/data/models`
-#: and the WSL driver reads it at `/mnt/c/data/models`. Sending the server's
-#: spelling made the driver reject every evaluation that carried a model --
-#: `os.path.isabs` is platform-bound, and `C:/...` is not an absolute path to
-#: Linux.
-#:
-#: This is a **translation of one directory**, not a second location: nothing
-#: is copied and no setting here can point somewhere the server cannot write.
-_driver_models_dir = _models_dir
-
 
 #: How many matches may run per problem. Opaque to dispatch -- it exists only
 #: to be handed to an advancer, which is the only thing that understands it,
@@ -82,46 +71,53 @@ _driver_models_dir = _models_dir
 _gate = 1
 
 
+#: The prefetch window's two inputs (`docs/模型就绪预取.md`). Defaults match
+#: `config.Config`; the composition point passes the configured values.
+_prefetch_bytes_per_second = 5 * 1024
+_prefetch_margin_seconds = 120
+
+
 def configure(*, handlers: dict, problems_dir: str,
               advancers: dict | None = None, gate: int = 1,
-              models_dir: str | None = None) -> None:
+              models_dir: str | None = None,
+              prefetch_bytes_per_second: int | None = None,
+              prefetch_margin_seconds: int | None = None) -> None:
     global _handlers, _advancers, _problems_dir, _gate, _models_dir
+    global _prefetch_bytes_per_second, _prefetch_margin_seconds
     _handlers = dict(handlers)
     _advancers = dict(advancers or {})
     _problems_dir = problems_dir
     _gate = gate
     if models_dir is not None:
         _models_dir = models_dir
+    if prefetch_bytes_per_second is not None:
+        _prefetch_bytes_per_second = prefetch_bytes_per_second
+    if prefetch_margin_seconds is not None:
+        _prefetch_margin_seconds = prefetch_margin_seconds
 
 
-def configure_models_dir(path: str, driver_path: str | None = None) -> None:
-    """Point `modelRef` at a different directory. For tests and deployments.
+def configure_models_dir(path: str) -> None:
+    """Point the blob directory at a different one. For tests and deployments.
 
     Separate from `configure` because most call sites (every dispatch test)
     never touch a model and should not have to know the directory exists.
-
-    `driver_path` is how the sandbox spells the same directory, when that
-    differs (a Windows server, a WSL driver). Omitted means "the same
-    spelling", which is the case whenever both run on Linux.
     """
-    global _models_dir, _driver_models_dir
+    global _models_dir
     _models_dir = path
-    _driver_models_dir = path if driver_path is None else driver_path
 
 
 def models_dir() -> str:
-    """The directory model blobs are written to and `modelRef` is built from.
+    """The directory model blobs are written to, and read from first.
 
-    `versus.api.put_submission` writes the file and this module builds the
-    path, so they read the same value -- two settings would be a model that
-    uploads successfully and never arrives.
+    `versus.api.put_submission` writes the file and the download endpoint
+    reads it, so they share one value.
     """
     return _models_dir
 
 
-def driver_models_dir() -> str:
-    """The directory as the **sandbox** spells it. Used only for `modelRef`."""
-    return _driver_models_dir
+#: `modelRef` and the download endpoint's path component. Exactly what
+#: `models.hash` holds: lowercase sha256 hex.
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def _authenticate(cur, token: str) -> str:
@@ -227,14 +223,6 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
     # was a third clock nobody compared.
     evaluation_wall_ms = packs.evaluation_wall_ms(pack.limits)
 
-    # The deadline depends on the problem, which is only known after the claim.
-    # Setting it now is safe: the caller holds the transaction, so no other
-    # request can observe the provisional value. Rounded up: `clock` has
-    # second resolution, and rounding down would make the record expire before
-    # the evaluation the driver was told to run.
-    deadline = _deadline(now, _ceil_seconds(evaluation_wall_ms), grace_seconds)
-    cur.execute("UPDATE records SET deadline_at=? WHERE id=?", (deadline, claimed.id))
-
     # `claimed.files` may hold references rather than code (L63). The
     # resolver is injected by the composition point: dispatch must not import
     # `versus` (docs/server-模块划分.md §五), and a problem type that stores
@@ -247,6 +235,7 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
     # tidy-up.
     players = (resolve_files(cur, claimed.files) if resolve_files
                else _literal_players(claimed.files))
+    model_bytes: dict[str, int] = {}
     for side, player in players.items():
         # Contract §1.3 ③ / §1.2: the pack's `resources` reach **both** the
         # judge's directory and every player's sandbox directory. The server
@@ -265,11 +254,33 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
         extra = player.pop("resources", None) or []
         player["resources"] = list(pack.resources) + [
             name for name in extra if name not in pack.resources]
-        # `modelId` -> the contract's `modelRef`, an absolute path on the same
-        # machine as the driver. The bytes never travel in JSON: a model is up
-        # to 64 MiB and contract §1.3 ① says paths, not contents. `None` when
-        # the player has no model at all.
-        player["modelRef"] = _model_ref(cur, player.pop("modelId", None))
+        # `modelId` -> the contract's `modelRef`, the model's sha256. The bytes
+        # never travel in JSON: a model is up to 64 MiB and contract §1.3 ①
+        # says the driver downloads them. `None` when the player has no model.
+        ref, size = _model_ref(cur, player.pop("modelId", None))
+        player["modelRef"] = ref
+        if ref is not None:
+            model_bytes[ref] = size
+
+    models = [{"hash": digest, "bytes": size}
+              for digest, size in sorted(model_bytes.items())]
+
+    # The deadline depends on the problem, which is only known after the claim.
+    # Setting it now is safe: the caller holds the transaction, so no other
+    # request can observe the provisional value. Rounded up: `clock` has
+    # second resolution, and rounding down would make the record expire before
+    # the evaluation the driver was told to run.
+    #
+    # **One window, and the manifest decides which one.** With models the
+    # driver fetches bytes before it starts the evaluation, so the window
+    # covers the fetch; `ready` replaces it wholesale with the evaluation's own
+    # (`docs/模型就绪预取.md`). Without models it is the evaluation's window,
+    # unchanged.
+    window_seconds = (
+        _prefetch_seconds(sum(model_bytes.values())) if models
+        else _ceil_seconds(evaluation_wall_ms))
+    deadline = _deadline(now, window_seconds, grace_seconds)
+    cur.execute("UPDATE records SET deadline_at=? WHERE id=?", (deadline, claimed.id))
 
     judge_files = pack.judge_files()
     # The seed: the judge reads `heurena.json` from its working directory to
@@ -292,6 +303,7 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
                 "files": judge_files,
             },
             "players": players,
+            "models": models,
             "limits": dict(pack.limits),
             "judgeMemMb": pack.judge_mem_mb,
             "evaluationWallMs": evaluation_wall_ms,
@@ -339,28 +351,29 @@ def _literal_players(files: dict) -> dict:
 _LANGUAGE_BY_SUFFIX = {"py": "python", "cpp": "cpp", "c": "c"}
 
 
-def _model_ref(cur, model_id: int | None) -> str | None:
-    """The absolute path of a model blob, or None.
+def _model_ref(cur, model_id: int | None) -> tuple[str | None, int]:
+    """The sha256 of a model blob and its size, or (None, 0).
 
-    **A path, not the bytes** (contract §1.3 ①): a model is up to 64 MiB, and
-    the payload that used to inline files is exactly what the isolate migration
-    removed. Same-machine deployment means the driver can read this path
-    directly.
+    **An identifier, not the bytes and not a path** (contract §1.3 ①): a model
+    is up to 64 MiB, and a path would belong to one machine while the payload
+    crosses between two. The driver downloads by this hash and checks that the
+    bytes hash to it.
 
-    The filename is the **model's hash**, not its id: the driver logs the path,
-    and the id would leak how many models the platform has ever stored while a
-    hash says nothing an author did not already upload. `models` keeps both.
+    The hash is also what names the file on disk and keys the driver's cache,
+    so two submissions of the same bytes share one download.
+
+    The size is what the prefetch window is derived from, and only this side
+    knows it -- `models.size_bytes` (`docs/模型就绪预取.md`).
 
     `None` for a model that has been garbage-collected (`content IS NULL`): the
-    row and hash survive, but the file is gone, so the player gets no model
-    directory entry. Contract §1.2 allows a null `modelRef`; a path to a file
-    that does not exist would make the driver reject the whole evaluation, and
-    a collected model is not the player's fault.
+    row and hash survive, but the bytes are gone. Contract §1.2 allows a null
+    `modelRef`; a hash the endpoint answers 404 for would fail the player's
+    spawn, and a collected model is not the player's fault.
     """
     if model_id is None:
-        return None
-    cur.execute("SELECT hash, content IS NOT NULL FROM models WHERE id=?",
-                (model_id,))
+        return None, 0
+    cur.execute("SELECT hash, size_bytes, content IS NOT NULL FROM models"
+                " WHERE id=?", (model_id,))
     row = cur.fetchone()
     if row is None:
         # Cannot happen through the write path: `submissions.model_id`
@@ -371,12 +384,93 @@ def _model_ref(cur, model_id: int | None) -> str | None:
         raise ApiError(
             500, "internal_error",
             f"submission refers to model {model_id}, which does not exist")
-    digest, present = row
+    digest, size, present = row
     if not present:
-        return None
-    # `_driver_models_dir`, not `_models_dir`: the driver reads this path, and
-    # the driver is the process that may spell the directory differently.
-    return f"{_driver_models_dir}/{digest}.bin"
+        return None, 0
+    return digest, size
+
+
+def model_access(cur, *, token: str, digest: str) -> dict:
+    """Where the bytes for `digest` are: a disk path, or the database.
+
+    The disk file is the normal case -- every upload writes one. A migrated
+    database has only `content`, so the endpoint falls back to the BLOB; both
+    absent means collected, and that is the `modelRef: null` case seen from
+    the other side.
+
+    Returns `{"size", "path"}`. `path` is None when the bytes are only in the
+    database, and the caller streams `model_chunk` reads in that case.
+    """
+    _authenticate(cur, token)
+    if not _DIGEST_RE.fullmatch(digest):
+        raise ApiError(404, "model_not_found", "no such model")
+    cur.execute(
+        "SELECT id, size_bytes, content IS NOT NULL, length(content)"
+        " FROM models WHERE hash=?", (digest,))
+    row = cur.fetchone()
+    if row is None or not row[2]:
+        raise ApiError(404, "model_not_found", "no such model")
+    model_id, size, _, in_db = row
+    path = os.path.join(_models_dir, f"{digest}.bin")
+    return {
+        "id": model_id,
+        "size": in_db if in_db is not None else size,
+        "path": path if os.path.isfile(path) else None,
+    }
+
+
+def model_chunk(cur, *, model_id: int, offset: int, length: int) -> bytes:
+    """`length` bytes of `models.content` starting at `offset`, for streaming.
+
+    One slice per call keeps the download out of a single allocation: the
+    endpoint pulls them one at a time and writes each as it arrives, so a
+    64 MiB model costs one slice of memory rather than its whole size. SQLite
+    reads only the pages the slice touches.
+    """
+    cur.execute("SELECT substr(content, ?, ?) FROM models WHERE id=?",
+                (offset + 1, length, model_id))
+    row = cur.fetchone()
+    return (row[0] if row and row[0] is not None else b"")
+
+
+def ready(cur, *, token: str, body: dict, now: str, grace_seconds: int) -> str:
+    """Re-anchor a dispatch at the moment its models are in place.
+
+    Returns the new dispatch moment, or "expired" when the key is no longer
+    this record's current dispatch -- reclaimed, settled, or never known.
+
+    **Every arrival re-anchors.** There is no "already ready" state: the
+    driver sends one ready per dispatch and its retries are the same beat, so
+    the only rule needed is that the key must still be current. A late ready
+    for a reclaimed dispatch therefore cannot resurrect it (`模型就绪预取.md`).
+
+    The evaluation's wall clock comes from the pack, re-read here for the same
+    reason `/work` re-reads it: a pack that changed on disk fails loudly rather
+    than anchoring a window nobody can reproduce.
+    """
+    _authenticate(cur, token)
+
+    if not isinstance(body, dict):
+        raise ApiError(400, "bad_request", "body must be a JSON object")
+    key = body.get("key")
+    if not isinstance(key, str):
+        raise ApiError(400, "bad_request", "missing key")
+
+    cur.execute("SELECT problem_id FROM records WHERE key=? AND state='dispatched'",
+                (key,))
+    row = cur.fetchone()
+    if row is None:
+        return "expired"
+
+    try:
+        pack = packs.load_pack(f"{_problems_dir}/{row[0]}")
+    except packs.LoadError as exc:
+        raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
+
+    deadline = _deadline(now, _ceil_seconds(packs.evaluation_wall_ms(pack.limits)),
+                         grace_seconds)
+    records.reanchor(cur, key=key, now=now, deadline=deadline)
+    return now
 
 
 def result(cur, *, token: str, body: dict, now: str) -> str:
@@ -554,6 +648,20 @@ def _failed(cur, *, key: str, body: dict, now: str) -> str:
     if advancer is not None:
         advancer(cur, record_id=record.id, now=now, gate=_gate)
     return "ok"
+
+
+def _prefetch_seconds(total_bytes: int) -> int:
+    """How long fetching `total_bytes` may take, from the manifest's sizes.
+
+    Derived rather than fixed: models span 65 KB to 64 MiB, and one generous
+    constant would make a small model's failure take an hour to surface while
+    possibly being too short for a large one (`模型就绪预取.md`).
+
+    Rounded up, and at least one second, so a manifest of tiny models still
+    gets a window that contains its own round trips.
+    """
+    return max(1, -(-total_bytes // _prefetch_bytes_per_second)
+               + _prefetch_margin_seconds)
 
 
 def _deadline(now: str, wall_seconds: int, grace_seconds: int) -> str:
