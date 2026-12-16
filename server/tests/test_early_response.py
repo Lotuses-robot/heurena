@@ -32,6 +32,7 @@ import urllib.request
 from heurena_server import config as config_module
 from heurena_server.api.app import ALL_SCHEMAS, create_app
 from heurena_server.core import accounts, db
+import pack_fixture
 
 
 def free_port() -> int:
@@ -66,8 +67,7 @@ class RealServerCase(unittest.TestCase):
         cls.server = subprocess.Popen(
             [sys.executable, "-m", "heurena_server",
              "--db", cls.db_path,
-             "--problems-dir", os.path.join(
-                 os.path.dirname(__file__), "..", "problems"),
+             "--problems-dir", pack_fixture.packs_dir(),
              "--host", "127.0.0.1", "--port", str(cls.port),
              "--log-level", "warning"],
             env=env, stdout=cls.log, stderr=subprocess.STDOUT,

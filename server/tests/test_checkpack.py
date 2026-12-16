@@ -20,8 +20,9 @@ import tempfile
 import unittest
 
 from heurena_server.core import checkpack, packs
+import pack_fixture
 
-PACKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "problems")
+PACKS = pack_fixture.packs_dir()
 
 
 def real_pack(name="gomoku") -> str:
@@ -73,7 +74,8 @@ main()
             "startsAt": "2026-01-01T00:00:00Z",
             "endsAt": "2027-01-01T00:00:00Z",
             "limits": {"cpuMs": 2000, "wallMs": 8000,
-                       "playerMemMb": 1024, "procLimit": 4},
+                       "playerMemMb": 1024, "procLimit": 4,
+                       "evaluationMs": 60000},
             "seeds": ["0", "18446744073709551615"],
         }
         meta.update(overrides)
@@ -118,7 +120,8 @@ class Scratch:
         meta.pop("totalMemoryMb", None)
         meta.pop("languageMemMb", None)
         meta.setdefault("limits", {"cpuMs": 10000, "wallMs": 60000,
-                                   "playerMemMb": 512, "procLimit": 8})
+                                   "playerMemMb": 512, "procLimit": 8,
+                                   "evaluationMs": 155000})
         meta.setdefault("judgeMemMb", 64)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(meta, f, ensure_ascii=False)
@@ -131,13 +134,20 @@ class Scratch:
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(source.replace(old, new, count))
 
-    def edit_meta(self, **changes) -> None:
-        path = os.path.join(self.path, "meta.json")
-        with open(path, encoding="utf-8") as f:
-            meta = json.load(f)
-        meta.update(changes)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
+    def meta(self) -> dict:
+        with open(os.path.join(self.path, "meta.json"),
+                  encoding="utf-8") as f:
+            return json.load(f)
+
+    def write_meta(self, meta: dict) -> None:
+        with open(os.path.join(self.path, "meta.json"), "w",
+                  encoding="utf-8", newline="\n") as f:
             json.dump(meta, f, ensure_ascii=False)
+
+    def edit_meta(self, **changes) -> None:
+        meta = self.meta()
+        meta.update(changes)
+        self.write_meta(meta)
 
     def close(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -200,48 +210,37 @@ class TestTheRealPacksPass(CheckCase):
 
 
 class TestBudgetArithmetic(CheckCase):
-    """The clocks. Memory no longer has a cross-field check: each player has
-    its own box with its own limit, so the fields do not have to add up.
-
-    `evaluationWallMs` is **derived** (`packs.evaluation_wall_ms`) rather than
-    declared, which is what makes the contract's `> 2 x wallMs` rule always
-    true by construction. `checkpack` asserts the derivation still holds --
-    a `packs` change that dropped the reporting term would otherwise ship
-    silently, and every hung player would take the evaluation down.
+    """`evaluationMs` is required and checked for shape in `packs`; the
+    checker reports it and warns about `wallMs < 4 x cpuMs`. It does not
+    enforce a budget inequality.
     """
 
-    def test_a_valid_pack_reports_the_hung_player_is_caught(self):
+    def test_a_valid_pack_reports_the_declared_budget(self):
         report = self.report()
         self.assertTrue(
-            any("hung player is caught" in message
+            any("limits.evaluationMs=" in message
                 for message in report.passed),
-            f"the clock check should pass: {report.passed}")
+            f"the budget check should pass: {report.passed}")
 
-    def test_the_reported_evaluation_clock_is_strictly_above_the_rule(self):
-        """The published number has to satisfy the contract's `>` rule."""
-        limits = {"cpuMs": 10000, "wallMs": 60000,
-                  "playerMemMb": 512, "procLimit": 8}
-        wall = packs.evaluation_wall_ms(limits)
-        self.assertGreater(wall, packs.EVALUATION_WALL_MULTIPLE * 60000)
+    def test_a_missing_evaluation_ms_does_not_load(self):
+        meta = self.scratch.meta()
+        del meta["limits"]["evaluationMs"]
+        self.scratch.write_meta(meta)
+        report = self.report()
+        self.assert_error(report, "evaluationMs")
 
-    def test_a_broken_derivation_is_an_error(self):
-        """If `evaluation_wall_ms` stopped adding the reporting term, the
-        derivation would be exactly `2 x wallMs` -- not `>`, and the failure
-        must be loud rather than shipping as a wall-kill."""
-        from heurena_server.core import packs as packs_module
-
-        original = packs_module.evaluation_wall_ms
-        packs_module.evaluation_wall_ms = lambda limits: (
-            packs_module.EVALUATION_WALL_MULTIPLE * limits["wallMs"])
-        try:
-            report = self.report()
-            self.assert_error(report, "not above")
-        finally:
-            packs_module.evaluation_wall_ms = original
+    def test_a_non_positive_evaluation_ms_does_not_load(self):
+        for value in (0, -1, "60", True):
+            with self.subTest(value=value):
+                meta = self.scratch.meta()
+                meta["limits"]["evaluationMs"] = value
+                self.scratch.write_meta(meta)
+                self.assert_error(self.report(), "evaluationMs")
 
     def test_a_wall_clock_less_than_a_quarter_of_cpu_is_warned_about(self):
-        self.scratch.edit_meta(limits={"cpuMs": 60000, "wallMs": 20000,
-                                       "playerMemMb": 512, "procLimit": 8})
+        self.scratch.edit_meta(
+            limits={"cpuMs": 60000, "wallMs": 20000, "playerMemMb": 512,
+                    "procLimit": 8, "evaluationMs": 155000})
         report = self.report()
         self.assertFalse(report.failed, report.errors)
         self.assertTrue(
@@ -424,11 +423,11 @@ class TestEngineeringPacksAreCheckedByTheirOwnContract(unittest.TestCase):
             f"{report.warnings} {report.errors}")
 
     def test_the_shared_checks_still_run(self):
-        """The clock arithmetic applies to every kind, and skipping the
+        """The budget report applies to every kind, and skipping the
         versus-only checks must not have skipped this one."""
         report = checkpack.check(self.scratch.path)
         self.assertTrue(
-            any("hung player is caught" in message for message in report.passed),
+            any("limits.evaluationMs=" in message for message in report.passed),
             report.passed)
 
     def test_a_broken_budget_is_still_an_error(self):

@@ -25,6 +25,7 @@ from heurena_server import config as config_module
 from heurena_server.api.app import ALL_SCHEMAS, create_app
 from heurena_server.core import accounts, db
 from heurena_server.versus import store
+import pack_fixture
 
 NOW = "2026-11-19T00:00:00Z"
 MIB = 1024 * 1024
@@ -59,8 +60,7 @@ class RouteCase(unittest.TestCase):
                  "2027-11-19T00:00:00Z"))
         self.app = create_app(
             db_path=":memory:", cfg=config_module.Config(),
-            problems_dir=os.path.join(
-                os.path.dirname(__file__), "..", "problems"),
+            problems_dir=pack_fixture.packs_dir(),
             conn=self.conn, models_dir=self.models)
         self.path = "/api/problem/gomoku/tracks/main/mysubmission"
 

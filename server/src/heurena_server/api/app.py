@@ -83,8 +83,6 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                    "engineering": engineering_advance.on_result},
         problems_dir=problems_dir,
         gate=cfg.max_running_per_problem,
-        prefetch_bytes_per_second=cfg.prefetch_bytes_per_second,
-        prefetch_margin_seconds=cfg.prefetch_margin_seconds,
     )
     # What core needs from a problem type: how to register its time events,
     # and how to say what phase each track is in. The HTTP surface, the
@@ -610,7 +608,6 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
                 def work(cur):
                     return dispatch_api.work(
                         cur, token=token, now=clock.now(),
-                        grace_seconds=cfg.key_grace_seconds,
                         # A record may store submission ids rather than code
                         # (L63); this is where the two halves meet, which is
                         # why the resolver is injected here and not imported.
@@ -705,7 +702,6 @@ def create_app(*, db_path: str, cfg: config_module.Config, problems_dir: str,
         def work(cur):
             return dispatch_api.ready(
                 cur, token=token, body=payload, now=clock.now(),
-                grace_seconds=cfg.key_grace_seconds,
             )
         moment = await query(request, work)
         if moment == "expired":

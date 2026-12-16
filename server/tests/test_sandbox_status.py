@@ -47,7 +47,7 @@ class StatusCase(unittest.TestCase):
         dispatch_api.configure(handlers={}, problems_dir=".")
 
     def work(self, now, token=TOKEN):
-        return dispatch_api.work(self.cur, token=token, now=now, grace_seconds=30)
+        return dispatch_api.work(self.cur, token=token, now=now)
 
     def status(self, now):
         return dispatch_api.sandbox_status(self.cur, now=now)

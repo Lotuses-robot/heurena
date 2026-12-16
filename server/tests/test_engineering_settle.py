@@ -290,9 +290,13 @@ class TestSystemPhase(EngineeringCase):
         store.set_status(self.cur, sid, status="done")
         store.mark_pending_system(self.cur, sid)
         pack = self.pack()
-        judge.create_records(self.cur, submission=store.submission(self.cur, sid),
-                             pack=pack, phase="system",
-                             seeds=pack.system_test[0], now=NOW, limit=4)
+        created = judge.create_records(
+            self.cur, submission=store.submission(self.cur, sid),
+            pack=pack, phase="system",
+            seeds=pack.system_test, now=NOW, limit=4)
+        self.assertEqual(len(created), len(pack.system_test))
+        self.assertEqual(len(self.records_of(sid, phase="system")),
+                         len(pack.system_test))
         rid, _index = self.records_of(sid, phase="system")[0]
         self.settle_record(rid, ok(50))
         row = store.submission(self.cur, sid)
@@ -303,20 +307,228 @@ class TestSystemPhase(EngineeringCase):
 
 
 class TestFailureWithNoOutcome(EngineeringCase):
-    def test_a_failed_evaluation_writes_a_zero(self):
-        """`ok:false` never reaches the handler; the advancer records the zero
-        so the submission can finish (X27)."""
+    def test_a_failed_evaluation_writes_evaluation_failed(self):
+        """`ok:false` never reaches the handler; the advancer records
+        evaluation_failed, and the submission enters the terminal state."""
         sid = self.new_submission()
         judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
                             pack=self.pack(), now=NOW)
         rid = self.records_of(sid)[0][0]
-        # Drive it as dispatch._failed does: finish + advancer, no handler.
         self.finish_record(rid)
         advance.on_result(self.cur, record_id=rid, now=NOW, gate=1)
         cases = store.case_results(self.cur, sid, phase="contest")
-        self.assertEqual(cases, [{"index": 0, "verdict": "failed", "score": 0}])
+        self.assertEqual(
+            cases, [{"index": 0, "verdict": "evaluation_failed", "score": 0}])
+        row = store.submission(self.cur, sid)
+        self.assertEqual(row["status"], "evaluation_failed")
+        self.assertEqual(row["score"], 0)
+        self.assertEqual(row["cases_done"], 0)
+        self.assertEqual(row["cases_failed"], 0)
+
+    def test_evaluation_failed_outcome_marks_verdict_and_does_not_score(self):
+        sid = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=self.pack(), now=NOW)
+        rid = self.records_of(sid)[0][0]
+        self.settle_record(rid, {"evaluationFailed": True,
+                                 "score": 999, "reason": "judge_error"})
+        cases = store.case_results(self.cur, sid, phase="contest")
+        self.assertEqual(
+            cases, [{"index": 0, "verdict": "evaluation_failed", "score": 0}])
+        row = store.submission(self.cur, sid)
+        self.assertEqual(row["status"], "evaluation_failed")
+        self.assertEqual(row["score"], 0)
+        self.assertEqual(row["cases_done"], 0)
+        self.assertEqual(row["cases_failed"], 0)
+
+    def test_a_submission_in_evaluation_failed_does_not_issue_more_records(self):
+        sid = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=self.pack(), now=NOW)
+        rid = self.records_of(sid)[0][0]
+        self.settle_record(rid, {"evaluationFailed": True, "reason": "x"})
+        self.assertEqual(len(self.records_of(sid)), 1)
+        self.assertEqual(store.inflight(self.cur, sid, phase="contest"), 0)
 
 
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class TestEvaluationFailed(EngineeringCase):
+    """D15/T1/T2/T4: evaluation failures are not player failures and are not retried."""
+
+    def _start(self):
+        sid = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=self.pack(), now=NOW)
+        return sid
+
+    def test_ok_false_then_advance_writes_evaluation_failed(self):
+        sid = self._start()
+        rid = self.records_of(sid)[0][0]
+        self.finish_record(rid)
+        advance.on_result(self.cur, record_id=rid, now=NOW, gate=1)
+        self.assertEqual(
+            store.case_results(self.cur, sid, phase="contest"),
+            [{"index": 0, "verdict": "evaluation_failed", "score": 0}])
+        row = store.submission(self.cur, sid)
+        self.assertEqual(row["status"], "evaluation_failed")
+        self.assertEqual(row["score"], 0)
+        self.assertEqual(row["cases_done"], 0)
+        self.assertEqual(row["cases_failed"], 0)
+
+    def test_evaluation_failed_carries_truthy_marker_any_shape(self):
+        for marker in (True, {"detail": "sim"}, 1):
+            with self.subTest(marker=marker):
+                sid = self._start()
+                rid = self.records_of(sid)[0][0]
+                settle.apply(self.cur, record_id=rid, outcome={
+                    "evaluationFailed": marker, "score": 50, "reason": "ok",
+                    "tags": ["x"]}, now=NOW)
+                cases = store.case_results(self.cur, sid, phase="contest")
+                self.assertEqual(cases[0]["verdict"], "evaluation_failed")
+                self.assertEqual(cases[0]["score"], 0)
+                self.assertEqual(
+                    store.submission(self.cur, sid)["status"],
+                    "evaluation_failed")
+                self.assertEqual(store.read_tags(self.cur, sid), {})
+
+    def test_a_falsy_marker_is_a_normal_outcome(self):
+        sid = self._start()
+        rid = self.records_of(sid)[0][0]
+        settle.apply(self.cur, record_id=rid, outcome={
+            "evaluationFailed": False, "score": 50, "reason": "ok"}, now=NOW)
+        self.assertEqual(
+            store.submission(self.cur, sid)["score"], 50)
+        self.assertEqual(
+            store.submission(self.cur, sid)["status"], "evaluating")
+
+    def test_no_top_up_after_contest_evaluation_failure(self):
+        sid = self._start()
+        rid = self.records_of(sid)[0][0]
+        self.finish_record(rid)
+        advance.on_result(self.cur, record_id=rid, now=NOW, gate=1)
+        self.assertEqual(len(self.records_of(sid)), 1)
+        self.assertEqual(store.inflight(self.cur, sid, phase="contest"), 0)
+
+    def test_contest_evaluation_failed_falls_off_live_ladder(self):
+        good = self.new_submission()
+        judge.start_contest(self.cur, submission=store.submission(
+            self.cur, good), pack=self.pack(), now=NOW)
+        store.set_status(self.cur, good, status="done")
+        self.cur.execute(
+            "UPDATE engineering_submissions SET score=10 WHERE id=?", (good,))
+        bad = self._start()
+        rid = self.records_of(bad)[0][0]
+        settle.apply(self.cur, record_id=rid, outcome={
+            "evaluationFailed": True, "reason": "x"}, now=NOW)
+        advance.on_result(self.cur, record_id=rid, now=NOW, gate=1)
+        rows = store.live_ladder(
+            self.cur, problem_id=self.problem_id, track=self.track)
+        self.assertEqual([r["submission_id"] for r in rows], [good])
+        self.assertEqual(
+            store.current_submission(
+                self.cur, user_id=self.alice, problem_id=self.problem_id,
+                track=self.track)["id"], good)
+
+    def test_system_evaluation_failed_keeps_batch_incomplete(self):
+        sid = self.new_submission()
+        store.set_status(self.cur, sid, status="done")
+        store.mark_pending_system(self.cur, sid)
+        pack = self.pack()
+        judge.create_records(self.cur, submission=store.submission(self.cur, sid),
+                             pack=pack, phase="system",
+                             seeds=pack.system_test, now=NOW, limit=4)
+        rows = self.records_of(sid, phase="system")
+        first = rows[0][0]
+        settle.apply(self.cur, record_id=first, outcome={
+            "evaluationFailed": True, "reason": "judge"}, now=NOW)
+        advance.on_result(self.cur, record_id=first, now=NOW, gate=1)
+        for rid, _i in self.records_of(sid, phase="system"):
+            if self.state_of(rid) != "finished":
+                self.settle_record(rid, {"score": 3, "reason": "ok"})
+        row = store.submission(self.cur, sid)
+        self.assertNotEqual(row["st_status"], "done")
+        self.assertEqual(row["status"], "done")
+
+
+class TestPlayerFailureVerdict(EngineeringCase):
+    """§2.2: a player killed by a limit, crashed, or exiting at EOF gets
+    verdict='failed' with 0 points and a casesFailed increment; a genuine
+    wrong answer stays 'ok' at 0."""
+
+    def _settle(self, outcome, *, index=0):
+        self.cur.execute(
+            "UPDATE records SET state='finished' WHERE state='created'")
+        sid = self.new_submission()
+        pack = self.pack()
+        judge.start_contest(self.cur, submission=store.submission(self.cur, sid),
+                            pack=pack, now=NOW)
+        rid = self._record_for_index(sid, index, pack)
+        self.settle_record(rid, outcome)
+        return sid
+
+    def _record_for_index(self, sid, index, pack):
+        for rid, case_index in self.records_of(sid):
+            if case_index == index:
+                return rid
+        judge.top_up(self.cur, submission=store.submission(self.cur, sid),
+                     pack=pack, now=NOW)
+        for rid, case_index in self.records_of(sid):
+            if case_index == index:
+                return rid
+        raise AssertionError(f"case {index} was never created")
+
+    def test_a_limit_kill_is_failed_with_zero_and_cases_failed(self):
+        for reason in ("limit:cpu", "limit:wall", "limit:memory",
+                       "crashed", "no_output", "player_eof"):
+            with self.subTest(reason=reason):
+                sid = self._settle({"score": 0, "reason": reason,
+                                    "tags": ["wrong"]})
+                self.assertEqual(
+                    store.case_results(self.cur, sid, phase="contest")[0],
+                    {"index": 0, "verdict": "failed", "score": 0})
+                row = store.submission(self.cur, sid)
+                self.assertEqual(row["cases_failed"], 1)
+                self.assertEqual(row["cases_done"], 1)
+                self.assertEqual(row["score"], 0)
+
+    def test_a_reason_naming_a_limit_caps_a_nonzero_score_to_zero(self):
+        sid = self._settle({"score": 5, "reason": "limit:wall"})
+        self.assertEqual(
+            store.case_results(self.cur, sid, phase="contest")[0],
+            {"index": 0, "verdict": "failed", "score": 0})
+        self.assertEqual(store.submission(self.cur, sid)["cases_failed"], 1)
+        self.assertEqual(store.submission(self.cur, sid)["score"], 0)
+
+    def test_a_genuine_wrong_answer_stays_ok_at_zero(self):
+        for reason in ("wrong_answer", "incomplete", "dnf", "no_valid_lap",
+                       "illegal_move", "ok"):
+            with self.subTest(reason=reason):
+                sid = self._settle({"score": 0, "reason": reason})
+                self.assertEqual(
+                    store.case_results(self.cur, sid, phase="contest")[0],
+                    {"index": 0, "verdict": "ok", "score": 0})
+                row = store.submission(self.cur, sid)
+                self.assertEqual(row["cases_failed"], 0)
+                self.assertEqual(row["cases_done"], 1)
+
+    def test_a_limit_kill_in_system_phase_is_also_failed(self):
+        self.cur.execute(
+            "UPDATE records SET state='finished' WHERE state='created'")
+        sid = self.new_submission()
+        store.set_status(self.cur, sid, status="done")
+        store.mark_pending_system(self.cur, sid)
+        pack = self.pack()
+        judge.create_records(self.cur, submission=store.submission(self.cur, sid),
+                             pack=pack, phase="system",
+                             seeds=pack.system_test, now=NOW, limit=4)
+        rid, _index = self.records_of(sid, phase="system")[0]
+        self.settle_record(rid, {"score": 0, "reason": "limit:wall"})
+        cases = store.case_results(self.cur, sid, phase="system")
+        self.assertEqual(cases[0]["verdict"], "failed")
+        row = store.submission(self.cur, sid)
+        self.assertEqual(row["st_cases_failed"], 1)
+        self.assertEqual(row["st_score"], 0)

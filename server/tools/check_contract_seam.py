@@ -34,6 +34,7 @@ def build_from_server() -> dict:
     sys.path.insert(0, os.path.join(HEURENA, "server", "tests"))
 
     from heurena_server.core import packs
+    from heurena_server.dispatch import api as dispatch_api
 
     with tempfile.TemporaryDirectory() as directory:
         with open(os.path.join(directory, "meta.json"), "w", encoding="utf-8") as f:
@@ -43,7 +44,8 @@ def build_from_server() -> dict:
                 "startsAt": "2026-01-01T00:00:00Z",
                 "endsAt": "2027-01-01T00:00:00Z",
                 "limits": {"cpuMs": 10000, "wallMs": 60000,
-                           "playerMemMb": 512, "procLimit": 8},
+                           "playerMemMb": 512, "procLimit": 8,
+                           "evaluationMs": 130000},
                 "judgeMemMb": 64,
                 "resources": ["renju.py"],
             }, f)
@@ -54,6 +56,7 @@ def build_from_server() -> dict:
                 f.write(body)
 
         pack = packs.load_pack(directory)
+        evaluation_wall_ms = packs.evaluation_wall_ms(pack)
         return {
             "evaluationId": "42",
             "key": "e-seam",
@@ -64,9 +67,10 @@ def build_from_server() -> dict:
                 "b": {"source": "int main(){}\n", "language": "cpp",
                       "modelRef": None, "resources": pack.resources},
             },
-            "limits": pack.limits,
+            "limits": {name: pack.limits[name] for name in packs.LIMIT_NAMES},
             "judgeMemMb": pack.judge_mem_mb,
-            "evaluationWallMs": packs.evaluation_wall_ms(pack.limits),
+            "evaluationWallMs": evaluation_wall_ms,
+            "judgeWallMs": evaluation_wall_ms - dispatch_api.TAIL_MS,
             "maxPlayers": 2,
         }
 
@@ -98,6 +102,7 @@ def main() -> int:
         ("judge.entry", payload["judge"]["entry"]),
         ("limits", payload["limits"]),
         ("evaluationWallMs", payload["evaluationWallMs"]),
+        ("judgeWallMs", payload["judgeWallMs"]),
     ):
         print(f"  {label:20} {value!r}")
 

@@ -17,7 +17,7 @@ is load-bearing:
     players.<side>.source       a player's code, inline, and the only way in
     players.<side>.modelRef     the model's sha256, or null
     models                      those models' hashes and byte counts
-    limits / judgeMemMb / evaluationWallMs / maxPlayers
+    limits / judgeMemMb / evaluationWallMs / judgeWallMs / maxPlayers
 
 It replaced a single flat `files` map that merged the pack and the players
 together. That merge was the whole of Z1: a player could submit a file named
@@ -71,29 +71,26 @@ _models_dir = "/srv/heurena/models"
 _gate = 1
 
 
-#: The prefetch window's two inputs (`docs/模型就绪预取.md`). Defaults match
-#: `config.Config`; the composition point passes the configured values.
-_prefetch_bytes_per_second = 5 * 1024
-_prefetch_margin_seconds = 120
+#: Platform time constants for a dispatch's key lifetime and the judge margin.
+#: `DELIVERY_WALL_MS` covers the sandbox's fetch of the task (and any model
+#: download before `/ready`); `UPLOAD_WALL_MS` covers the return trip
+#: including `/result` retry backoff; `TAIL_MS` is the judge's finishing
+#: margin inside the evaluation's total wall clock.
+DELIVERY_WALL_MS = 120_000
+UPLOAD_WALL_MS = 60_000
+TAIL_MS = 5_000
 
 
 def configure(*, handlers: dict, problems_dir: str,
               advancers: dict | None = None, gate: int = 1,
-              models_dir: str | None = None,
-              prefetch_bytes_per_second: int | None = None,
-              prefetch_margin_seconds: int | None = None) -> None:
+              models_dir: str | None = None) -> None:
     global _handlers, _advancers, _problems_dir, _gate, _models_dir
-    global _prefetch_bytes_per_second, _prefetch_margin_seconds
     _handlers = dict(handlers)
     _advancers = dict(advancers or {})
     _problems_dir = problems_dir
     _gate = gate
     if models_dir is not None:
         _models_dir = models_dir
-    if prefetch_bytes_per_second is not None:
-        _prefetch_bytes_per_second = prefetch_bytes_per_second
-    if prefetch_margin_seconds is not None:
-        _prefetch_margin_seconds = prefetch_margin_seconds
 
 
 def configure_models_dir(path: str) -> None:
@@ -188,7 +185,7 @@ class Dispatch:
     dispatched_at: str
 
 
-def work(cur, *, token: str, now: str, grace_seconds: int,
+def work(cur, *, token: str, now: str,
          resolve_files=None) -> Dispatch | None:
     """Claim one evaluation for this sandbox, or None if there is nothing."""
     digest = _authenticate(cur, token)
@@ -202,7 +199,8 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
     )
 
     claimed = records.claim(
-        cur, token=token, now=now, deadline=_deadline(now, 0, grace_seconds)
+        cur, token=token, now=now,
+        deadline=_deadline(now, _ceil_seconds(DELIVERY_WALL_MS + UPLOAD_WALL_MS)),
     )
     if claimed is None:
         return None
@@ -215,13 +213,8 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
         # judge-less pack.
         raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
 
-    # The whole evaluation's wall clock. One definition (`packs`), checked by
-    # `checkpack`, sent here -- `evaluationWallMs` and the record's deadline
-    # are the same number, and the contract says it must be greater than twice
-    # one player's clock so a hung player is caught before the outer clock
-    # fires. `estimatedDurationMs` is no longer part of this arithmetic: it
-    # was a third clock nobody compared.
-    evaluation_wall_ms = packs.evaluation_wall_ms(pack.limits)
+    evaluation_wall_ms = packs.evaluation_wall_ms(pack)
+    judge_wall_ms = evaluation_wall_ms - TAIL_MS
 
     # `claimed.files` may hold references rather than code (L63). The
     # resolver is injected by the composition point: dispatch must not import
@@ -265,21 +258,9 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
     models = [{"hash": digest, "bytes": size}
               for digest, size in sorted(model_bytes.items())]
 
-    # The deadline depends on the problem, which is only known after the claim.
-    # Setting it now is safe: the caller holds the transaction, so no other
-    # request can observe the provisional value. Rounded up: `clock` has
-    # second resolution, and rounding down would make the record expire before
-    # the evaluation the driver was told to run.
-    #
-    # **One window, and the manifest decides which one.** With models the
-    # driver fetches bytes before it starts the evaluation, so the window
-    # covers the fetch; `ready` replaces it wholesale with the evaluation's own
-    # (`docs/模型就绪预取.md`). Without models it is the evaluation's window,
-    # unchanged.
-    window_seconds = (
-        _prefetch_seconds(sum(model_bytes.values())) if models
-        else _ceil_seconds(evaluation_wall_ms))
-    deadline = _deadline(now, window_seconds, grace_seconds)
+    # The key window is the delivery segment plus the evaluation's total wall
+    # clock plus the upload segment, independent of the model manifest.
+    deadline = _key_deadline(now, evaluation_wall_ms)
     cur.execute("UPDATE records SET deadline_at=? WHERE id=?", (deadline, claimed.id))
 
     judge_files = pack.judge_files()
@@ -290,7 +271,10 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
     # every `judge.files` entry into the judge's directory. A pack file may not
     # be named `heurena.json` (`packs.RESERVED_NAMES`), so nothing can shadow
     # it.
-    judge_files["heurena.json"] = json.dumps({"seed": claimed.seed})
+    judge_files["heurena.json"] = json.dumps({
+        "seed": claimed.seed,
+        "budget": {"judgeWallMs": judge_wall_ms},
+    })
 
     return Dispatch(
         payload={
@@ -304,9 +288,10 @@ def work(cur, *, token: str, now: str, grace_seconds: int,
             },
             "players": players,
             "models": models,
-            "limits": dict(pack.limits),
+            "limits": {name: pack.limits[name] for name in packs.LIMIT_NAMES},
             "judgeMemMb": pack.judge_mem_mb,
             "evaluationWallMs": evaluation_wall_ms,
+            "judgeWallMs": judge_wall_ms,
             "maxPlayers": claimed.players,
         },
         dispatched_at=claimed.dispatched_at,
@@ -362,8 +347,8 @@ def _model_ref(cur, model_id: int | None) -> tuple[str | None, int]:
     The hash is also what names the file on disk and keys the driver's cache,
     so two submissions of the same bytes share one download.
 
-    The size is what the prefetch window is derived from, and only this side
-    knows it -- `models.size_bytes` (`docs/模型就绪预取.md`).
+    The size lets the sandbox report its manifest and the client show it; the
+    dispatch window itself is the platform's fixed delivery allowance.
 
     `None` for a model that has been garbage-collected (`content IS NULL`): the
     row and hash survive, but the bytes are gone. Contract §1.2 allows a null
@@ -433,7 +418,7 @@ def model_chunk(cur, *, model_id: int, offset: int, length: int) -> bytes:
     return (row[0] if row and row[0] is not None else b"")
 
 
-def ready(cur, *, token: str, body: dict, now: str, grace_seconds: int) -> str:
+def ready(cur, *, token: str, body: dict, now: str) -> str:
     """Re-anchor a dispatch at the moment its models are in place.
 
     Returns the new dispatch moment, or "expired" when the key is no longer
@@ -467,8 +452,7 @@ def ready(cur, *, token: str, body: dict, now: str, grace_seconds: int) -> str:
     except packs.LoadError as exc:
         raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
 
-    deadline = _deadline(now, _ceil_seconds(packs.evaluation_wall_ms(pack.limits)),
-                         grace_seconds)
+    deadline = _key_deadline(now, packs.evaluation_wall_ms(pack))
     records.reanchor(cur, key=key, now=now, deadline=deadline)
     return now
 
@@ -493,19 +477,11 @@ def result(cur, *, token: str, body: dict, now: str) -> str:
     if not isinstance(key, str):
         raise ApiError(400, "bad_request", "missing key")
 
-    # Two very different things arrive as ok:false and they must not be
-    # conflated:
-    #
-    #   insufficient_memory  the sandbox declined to start the task. Nothing
-    #                        ran, so the record goes back to the pool and this
-    #                        machine is cooled down (§3.4 / §4.7).
-    #
-    #   anything else        the task ran and failed -- a wall kill, a crashed
-    #                        judge, a memory kill. That is a real result: the
-    #                        record settles as a failure and the scheduler
-    #                        decides whether to try again. Treating it as a
-    #                        refusal would re-dispatch it every cooldown
-    #                        forever, which is exactly what happened.
+    # `ok:false` splits by responsibility. `insufficient_memory` is a refusal
+    # (the task never started): the record returns to the pool and this
+    # machine cools down. Every other kind is an evaluation failure: the
+    # record finishes, the advancer runs, and the problem type records it
+    # where its rules say (engineering: evaluation_failed; versus: no verdict).
     if body.get("ok") is False:
         kind = (body.get("error") or {}).get("kind", "")
         if kind == "insufficient_memory":
@@ -609,22 +585,11 @@ def _refused(cur, *, token: str, key: str, body: dict, now: str) -> str:
 
 
 def _failed(cur, *, key: str, body: dict, now: str) -> str:
-    """A task that ran and failed. Settle it; do not put it back in the pool.
+    """A task that ran and failed with `ok:false`. Settle it; do not requeue.
 
-    The evaluation consumed machine time, so `dispatches` stays as claimed. The
-    record ends with no outcome, which is the truth: there is no verdict to
-    store.
-
-    **The advancer runs here too**, exactly as on the `ok:true` path. A
-    finished game with no verdict is still a game the match has to account
-    for: it needs a replacement, and three in a row must abort the match. Left
-    to the scheduler's one-second sweep, that was true only while the sweep
-    existed -- and a judge that crashes on every game would have stranded its
-    match the moment the sweep went away.
-
-    No try/except around the advancer, because the `ok:true` branch has none
-    either: an exception rolling this transaction back is the behaviour both
-    paths share, and `records.finish` is idempotent when the sandbox retries.
+    The evaluation consumed machine time, so `dispatches` stays as claimed.
+    The record finishes with no outcome; the advancer records the evaluation
+    failure according to the problem type's rules.
     """
     finished = records.finish(cur, key=key, now=now)
     if finished.status != "ok":
@@ -650,23 +615,15 @@ def _failed(cur, *, key: str, body: dict, now: str) -> str:
     return "ok"
 
 
-def _prefetch_seconds(total_bytes: int) -> int:
-    """How long fetching `total_bytes` may take, from the manifest's sizes.
-
-    Derived rather than fixed: models span 65 KB to 64 MiB, and one generous
-    constant would make a small model's failure take an hour to surface while
-    possibly being too short for a large one (`模型就绪预取.md`).
-
-    Rounded up, and at least one second, so a manifest of tiny models still
-    gets a window that contains its own round trips.
-    """
-    return max(1, -(-total_bytes // _prefetch_bytes_per_second)
-               + _prefetch_margin_seconds)
+def _deadline(now: str, wall_seconds: int) -> str:
+    """`now` plus a window in whole seconds."""
+    return clock.plus(now, seconds=wall_seconds)
 
 
-def _deadline(now: str, wall_seconds: int, grace_seconds: int) -> str:
-    """`now` + the evaluation's wall clock + the grace for the return trip (S55)."""
-    return clock.plus(now, seconds=wall_seconds + grace_seconds)
+def _key_deadline(now: str, evaluation_ms: int) -> str:
+    """The dispatch key expiry: delivery + evaluation total + upload."""
+    return _deadline(now, _ceil_seconds(
+        DELIVERY_WALL_MS + evaluation_ms + UPLOAD_WALL_MS))
 
 
 def _ceil_seconds(milliseconds: int) -> int:

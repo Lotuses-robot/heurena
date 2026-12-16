@@ -12,9 +12,8 @@ For versus a bad outcome is "the game cannot be judged"; for engineering it is
 
 **`ok:false` never reaches here.** `dispatch.api._failed` does not call the
 handler: a judge that crashed or was wall-killed produces no outcome at all.
-`advance.on_result` is what writes the zero for that case (X27 says "failure is
-not retried", and the missing result has to be recorded somewhere or the
-submission never finishes).
+`advance.on_result` records that case as `evaluation_failed` through
+`record_failure`; the submission never retries it.
 """
 
 from __future__ import annotations
@@ -30,6 +29,26 @@ log = logging.getLogger(__name__)
 #: rather than clamped -- a number that large is a unit error, and silently
 #: accepting it would put an absurd total on the board.
 MAX_CASE_SCORE = 2**32 - 1
+
+#: The `reason` values that mean this case is the player's failure (§2.2).
+#:
+#: The judge reads `wait()`'s facts and writes the reason; these are the
+#: strings all three engineering packs already emit for the fact statuses
+#: §2.2 names:
+#:
+#:     cpu_exceeded / wall_exceeded / mem_exceeded -> limit:cpu / limit:wall / limit:memory
+#:     nonzero_exit / signaled                    -> crashed
+#:     exited cleanly at EOF with no answer       -> no_output (sum, ohjing), player_eof (gt3)
+#:
+#: A real answer never carries one of these: a wrong answer is `wrong_answer`,
+#: `incomplete`, `dnf`, `no_valid_lap`, etc., and its zero is a real score
+#: (X15). `tags` cannot be the signal -- the packs disagree on it (gt3 uses
+#: `invalid`, sum uses `wrong`, ohjing uses the reason itself).
+PLAYER_FAILURE_REASONS = frozenset({
+    "limit:cpu", "limit:wall", "limit:memory",
+    "crashed",
+    "no_output", "player_eof",
+})
 
 
 def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
@@ -65,6 +84,14 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
         log.error("record %s maps to submission %s, which does not exist",
                   record_id, submission_id)
         return
+    if phase == store.PHASE_CONTEST and submission["status"] == "evaluation_failed":
+        return
+
+    if _evaluation_failed(outcome):
+        mark_evaluation_failed(
+            cur, submission_id=submission_id, phase=phase,
+            case_index=case_index)
+        return
 
     compile_error = _compile_failure(outcome)
     if compile_error is not None and phase == store.PHASE_CONTEST:
@@ -82,21 +109,28 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
 def record_failure(cur, *, record_id: int) -> None:
     """A case whose evaluation failed with no outcome (`ok:false`).
 
-    `dispatch.api._failed` settles the record and calls the advancer; the
-    advancer calls this to write the zero, because the submission has to
-    account for the case or it never finishes (X27). The seed is fixed, so a
-    re-dispatch would be the same input, but X27 says this one is the
-    submission's problem, not the machine's: zero, not a retry.
+    The platform failure is not the player's: the case is recorded as
+    `evaluation_failed` with no score and no counter movement. A contest
+    submission enters the terminal `evaluation_failed` state and stops
+    issuing records; a system-test batch is left incomplete so it does not
+    enter the final board.
     """
     located = store.case_index_of_record(cur, record_id)
     if located is None:
         return
     submission_id, case_index, phase = located
-    # No tags: `ok:false` carries no outcome at all, so there is nothing the
-    # judge said to credit.
+    mark_evaluation_failed(
+        cur, submission_id=submission_id, phase=phase, case_index=case_index)
+
+
+def mark_evaluation_failed(cur, *, submission_id: int, phase: str,
+                           case_index: int) -> None:
+    """Record one case as evaluation_failed and settle contest state."""
     _store_case(
         cur, submission_id=submission_id, phase=phase,
-        case_index=case_index, verdict="failed", score=0)
+        case_index=case_index, verdict="evaluation_failed", score=0)
+    if phase == store.PHASE_CONTEST:
+        store.set_status(cur, submission_id, status="evaluation_failed")
 
 
 def _store_case(cur, *, submission_id: int, phase: str, case_index: int,
@@ -115,11 +149,20 @@ def _store_case(cur, *, submission_id: int, phase: str, case_index: int,
             cur, submission_id, phase=phase, case_index=case_index,
             verdict=verdict, score=score):
         return
+    if verdict == "evaluation_failed":
+        return
     store.add_case_totals(
         cur, submission_id, phase=phase, score=score,
         failed=(verdict == "failed"))
     if tags:
         store.credit_tags(cur, submission_id, phase=phase, tags=tags)
+
+
+def _evaluation_failed(outcome: object) -> bool:
+    """Whether the judge marked this outcome as an evaluation failure."""
+    if not isinstance(outcome, dict):
+        return False
+    return bool(outcome.get("evaluationFailed"))
 
 
 def _tags_of(outcome: object) -> list[str]:
@@ -157,6 +200,11 @@ def _score_of(outcome: object) -> tuple[int, str]:
     Anything else is a failed case, 0 points, no retry (X27). `bool` is refused
     explicitly because `True` is an `int` in Python and a judge that sent one
     meant something other than "one point".
+
+    A valid answer whose reason is one of `PLAYER_FAILURE_REASONS` (the player
+    was killed by a limit, crashed, or exited at EOF without answering) is
+    `failed` with 0 points (§2.2). Everything else valid -- including a
+    genuine zero -- is `ok` with its score.
     """
     if not isinstance(outcome, dict):
         return 0, "failed"
@@ -166,6 +214,8 @@ def _score_of(outcome: object) -> tuple[int, str]:
             or score < 0 or score > MAX_CASE_SCORE):
         return 0, "failed"
     if not isinstance(reason, str) or not reason:
+        return 0, "failed"
+    if reason in PLAYER_FAILURE_REASONS:
         return 0, "failed"
     return score, "ok"
 

@@ -1,12 +1,12 @@
 """The type object: on_load, the end-time event, and the phase it reports.
 
 The end-time event is a state machine that runs for hours, so each edge is a
-place a restart or a deadline can leave the problem stuck:
+place a restart can leave the problem stuck:
 
     no phase row          -> start the test (records + row, one transaction)
     row says 'ended'      -> done, drop the event
     no records out        -> freeze, mark ended, drop the event
-    deadline passed       -> freeze what is there, mark ended (X46)
+    anything else         -> keep polling (natural completion, no deadline)
 
 **X41 is the one that costs the most if it breaks:** the phase row and the
 records it announces must be written in the same transaction, or a restart
@@ -20,7 +20,7 @@ import os
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from engineering_base import EngineeringCase, NOW, write_pack
+from engineering_base import EngineeringCase, NOW
 from heurena_server import config, scheduler
 from heurena_server.core import clock, events
 from heurena_server.engineering import store
@@ -91,25 +91,7 @@ class TestOnEnd(TypeCase):
         self.assertIsNotNone(state)
         self.assertEqual(state["phase"], "ending")
         self.assertEqual(state["system_test_started_at"], END)
-        self.assertIsNotNone(state["system_test_deadline_at"])
-
-    def test_the_deadline_is_ends_at_plus_the_timeout(self):
-        """X46: the deadline is written once at start, from the pack's timeout."""
-        self.mark_done_submission(self.alice)
-        engineering_type.on_end(self.cur, problem_id=self.problem_id, now=END)
-        state = store.problem_state(self.cur, self.problem_id)
-        # The test meta has no timeoutMs -> the default, six hours.
-        expected = clock.plus(
-            END, seconds=engineering_type.DEFAULT_SYSTEM_TEST_TIMEOUT_SECONDS)
-        self.assertEqual(state["system_test_deadline_at"], expected)
-
-    def test_a_pack_timeout_overrides_the_default(self):
-        self._rewrite_pack(systemTest={"seeds": ["1", "2"], "timeoutMs": 60000})
-        self.mark_done_submission(self.alice)
-        engineering_type.on_end(self.cur, problem_id=self.problem_id, now=END)
-        state = store.problem_state(self.cur, self.problem_id)
-        self.assertEqual(state["system_test_deadline_at"],
-                         clock.plus(END, seconds=60))
+        self.assertNotIn("system_test_deadline_at", state)
 
     def test_the_system_batch_is_created_for_the_last_non_ce_submission(self):
         sid = self.mark_done_submission(self.alice)
@@ -261,44 +243,47 @@ class TestOnEnd(TypeCase):
                 return rid
         return None
 
-    # ── X46 deadline ─────────────────────────────────────────────────────────
+    # ── natural completion ───────────────────────────────────────────────────
 
-    def test_a_passed_deadline_forces_the_finish(self):
-        """X46: an unfinished run must not sit in `ending` for ever."""
+    def test_waiting_never_force_finishes(self):
+        """With cases still out, on_end keeps answering False no matter how
+        late it is; there is no deadline and no forced done."""
         sid = self.mark_done_submission(self.alice)
         engineering_type.on_end(self.cur, problem_id=self.problem_id, now=END)
-        state = store.problem_state(self.cur, self.problem_id)
-        deadline = state["system_test_deadline_at"]
-        # One second past the deadline, with records still in flight.
-        self.assertGreater(
-            store.inflight(self.cur, sid, phase="system"), 0)
+        self.assertGreater(store.inflight(self.cur, sid, phase="system"), 0)
         done = engineering_type.on_end(
             self.cur, problem_id=self.problem_id,
-            now=clock.plus(deadline, seconds=1))
-        self.assertTrue(done)
+            now=clock.plus(END, days=30))
+        self.assertFalse(done)
         self.assertEqual(
-            store.problem_state(self.cur, self.problem_id)["phase"], "ended")
-        # The unfinished submissions are marked done with their partial score.
-        self.assertEqual(
+            store.problem_state(self.cur, self.problem_id)["phase"], "ending")
+        self.assertNotEqual(
             store.submission(self.cur, sid)["st_status"], "done")
 
-    def test_a_missing_case_is_absent_not_zero(self):
-        """X46: a case that never came back has no row -- its score is missing,
-        not zero. The final board is built from what arrived."""
+    def test_an_evaluation_failed_system_case_keeps_the_batch_incomplete(self):
+        """A submission with an evaluation_failed case never reaches done and
+        never enters the final board."""
         sid = self.mark_done_submission(self.alice)
         engineering_type.on_end(self.cur, problem_id=self.problem_id, now=END)
-        state = store.problem_state(self.cur, self.problem_id)
-        # Finish one system case, then jump past the deadline.
+        rows = self.records_of(sid, phase="system")
+        self._settle_system(rows[0][0], {"evaluationFailed": True})
+        for rid, _index in rows[1:]:
+            self._settle_system(rid, {"score": 7, "reason": "ok"})
+        self.assertNotEqual(
+            store.submission(self.cur, sid)["st_status"], "done")
+        self.assertEqual(
+            len(store.case_results(self.cur, sid, phase="system")), 3)
+
+    def test_a_missing_case_stays_missing_not_zero(self):
+        """An unfinished batch stays not-done; its missing case has no row."""
+        sid = self.mark_done_submission(self.alice)
+        engineering_type.on_end(self.cur, problem_id=self.problem_id, now=END)
         rid = self.records_of(sid, phase="system")[0][0]
         self._settle_system(rid, {"score": 7, "reason": "ok"})
-        engineering_type.on_end(
-            self.cur, problem_id=self.problem_id,
-            now=clock.plus(state["system_test_deadline_at"], seconds=1))
         cases = store.case_results(self.cur, sid, phase="system")
-        self.assertEqual(len(cases), 1, "only the case that answered is stored")
-        rows = store.final_rows(
-            self.cur, problem_id=self.problem_id, track=self.track)
-        self.assertEqual(rows[0]["score"], 7)
+        self.assertEqual(len(cases), 1)
+        self.assertNotEqual(
+            store.submission(self.cur, sid)["st_status"], "done")
 
     # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -318,9 +303,6 @@ class TestOnEnd(TypeCase):
         records.finish(cur2, key=key, now=NOW)
         settle.apply(cur2, record_id=rid, outcome=outcome, now=NOW)
         advance.on_result(cur2, record_id=rid, now=NOW, gate=1)
-
-    def _rewrite_pack(self, **overrides):
-        write_pack(self.problems_dir, self.problem_id, **overrides)
 
 
 class TestSchedulerIntegration(TypeCase):
@@ -344,19 +326,53 @@ class TestSchedulerIntegration(TypeCase):
                              (self.problem_id,)).fetchone()[0], n)
 
     def test_the_event_keeps_polling_until_done(self):
-        self.mark_done_submission(self.alice)
+        sid = self.mark_done_submission(self.alice)
         events.reset()
         engineering_type.on_load(self.cur, pack=self.pack_obj(), now=NOW)
         scheduler.tick(self.conn, config.Config(), now=END)
         self.assertEqual(len(events.pending()), 1, "still polling")
-        # Force the deadline: the next tick must finish and drop the event.
-        state = store.problem_state(self.cur, self.problem_id)
-        scheduler.tick(
-            self.conn, config.Config(),
-            now=clock.plus(state["system_test_deadline_at"], seconds=1))
+        from heurena_server.engineering import advance, settle
+        from heurena_server.dispatch import record as records
+        for rid, _index in self.records_of(sid, phase="system"):
+            records.claim(self.cur, token="t" * 64, now=NOW,
+                          deadline="2099-01-01T00:00:00Z")
+            self.cur.execute("SELECT key FROM records WHERE id=?", (rid,))
+            key = self.cur.fetchone()[0]
+            records.finish(self.cur, key=key, now=NOW)
+            settle.apply(self.cur, record_id=rid,
+                         outcome={"score": 1, "reason": "ok"}, now=NOW)
+            advance.on_result(self.cur, record_id=rid, now=NOW, gate=1)
+        scheduler.tick(self.conn, config.Config(), now=END)
         self.assertEqual(events.pending(), [], "finished, so dropped")
 
 
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class TestSystemTestCountsByTrack(TypeCase):
+    """D16/T16: /systemtest reports per-track submission counts."""
+
+    def test_counts_are_filtered_by_track(self):
+        self.cur.execute(
+            "UPDATE problems SET tracks=? WHERE id=?",
+            ('[{"id":"main","name":"正式"},{"id":"fun","name":"娱乐"}]',
+             self.problem_id))
+        main_sid = self.new_submission(self.alice)
+        fun_sid = self.new_submission(self.bob)
+        self.cur.execute(
+            "UPDATE engineering_submissions SET track='fun' WHERE id=?",
+            (fun_sid,))
+        self.cur.execute(
+            "UPDATE engineering_submissions SET status='done',"
+            " st_status='done' WHERE id=?", (main_sid,))
+        self.cur.execute(
+            "UPDATE engineering_submissions SET status='done',"
+            " st_status='running' WHERE id=?", (fun_sid,))
+        self.assertEqual(
+            store.system_test_counts(self.cur, self.problem_id, "main"),
+            {"total": 1, "pending": 0, "running": 0, "done": 1})
+        self.assertEqual(
+            store.system_test_counts(self.cur, self.problem_id, "fun"),
+            {"total": 1, "pending": 0, "running": 1, "done": 0})

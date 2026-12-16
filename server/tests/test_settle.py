@@ -489,3 +489,33 @@ class TestTagsAreCredited(VersusCase):
                          {"black_violation": 1, "violation": 1})
         self.assertEqual(self._tags(self.bob),
                          {"white_no_contest": 1, "no_contest": 1})
+
+
+class TestEvaluationFailedIsNoVerdict(VersusCase):
+    """D15/T15: a judge-marked evaluation failure is a no-verdict game."""
+
+    def test_evaluation_failed_outcome_leaves_outcome_null_and_ratings_alone(self):
+        record_id, key = self.start_game()
+        self.finish(key)
+        settle.apply(
+            self.cur, record_id=record_id,
+            outcome={"result": "a_win", "reason": "x", "aTags": [], "bTags": [],
+                     "evaluationFailed": True}, now=NOW)
+        row = self.cur.execute(
+            "SELECT outcome, verdict FROM versus_records WHERE record_id=?",
+            (record_id,)).fetchone()
+        self.assertIsNone(row[0])
+        self.assertIsNone(row[1])
+        for uid in (self.alice, self.bob):
+            value = self.cur.execute(
+                "SELECT value FROM ratings WHERE user_id=? AND problem_id='gomoku'",
+                (uid,)).fetchone()[0]
+            self.assertEqual(value, 1500)
+
+    def test_evaluation_failed_counts_toward_failure_streak(self):
+        record_id, key = self.start_game()
+        self.finish(key)
+        settle.apply(
+            self.cur, record_id=record_id,
+            outcome={"evaluationFailed": True, "reason": "x"}, now=NOW)
+        self.assertEqual(advance._failure_streak(self.cur, self.match), 1)

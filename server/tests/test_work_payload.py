@@ -46,7 +46,7 @@ META = {
     "startsAt": "2026-01-01T00:00:00Z",
     "endsAt": "2027-01-01T00:00:00Z",
     "limits": {"cpuMs": 10000, "wallMs": 60000,
-               "playerMemMb": 512, "procLimit": 8},
+               "playerMemMb": 512, "procLimit": 8, "evaluationMs": 155000},
     "judgeMemMb": 96,
     "resources": ["renju.py"],
 }
@@ -134,7 +134,7 @@ class WorkCase(unittest.TestCase):
 
     def payload(self, **kwargs):
         dispatch = dispatch_api.work(
-            self.cur, token=TOKEN, now=NOW, grace_seconds=30,
+            self.cur, token=TOKEN, now=NOW,
             resolve_files=versus_api.resolve_files, **kwargs)
         self.assertIsNotNone(dispatch, "nothing was claimed")
         return dispatch.payload
@@ -149,7 +149,7 @@ class TestShape(WorkCase):
         self.assertEqual(
             set(payload),
             {"evaluationId", "key", "judge", "players", "models", "limits",
-             "judgeMemMb", "evaluationWallMs", "maxPlayers"},
+             "judgeMemMb", "evaluationWallMs", "judgeWallMs", "maxPlayers"},
             "the driver validates every key; an extra or missing one is a "
             "rejected evaluation")
 
@@ -203,7 +203,8 @@ class TestJudgeBlock(WorkCase):
         self.start_game()
         files = self.payload()["judge"]["files"]
         self.assertIn("heurena.json", files)
-        self.assertEqual(json.loads(files["heurena.json"]), {"seed": "s3ed"})
+        self.assertEqual(json.loads(files["heurena.json"]), {
+            "seed": "s3ed", "budget": {"judgeWallMs": 150000}})
 
 
 class TestPlayersBlock(WorkCase):
@@ -333,9 +334,11 @@ class TestLimits(WorkCase):
     """`limits`, `judgeMemMb`, `evaluationWallMs` -- the numbers the driver
     enforces and the server checked."""
 
-    def test_limits_is_the_packs_four_fields_verbatim(self):
+    def test_limits_is_the_packs_four_player_fields_verbatim(self):
         self.start_game()
-        self.assertEqual(self.payload()["limits"], META["limits"])
+        expected = {name: META["limits"][name]
+                    for name in ("cpuMs", "wallMs", "playerMemMb", "procLimit")}
+        self.assertEqual(self.payload()["limits"], expected)
 
     def test_judge_memory_is_the_packs(self):
         self.start_game()
@@ -348,37 +351,31 @@ class TestLimits(WorkCase):
         self.start_game()
         self.assertEqual(self.payload()["judgeMemMb"], 64)
 
-    def test_the_evaluation_clock_is_the_shared_derivation(self):
-        """One definition (`packs.evaluation_wall_ms`), so `/work`,
-        `checkpack` and the record's deadline cannot disagree."""
+    def test_the_evaluation_clock_is_the_declared_evaluation_ms(self):
         self.start_game()
         payload = self.payload()
         self.assertEqual(
             payload["evaluationWallMs"],
-            packs.evaluation_wall_ms(META["limits"]))
+            META["limits"]["evaluationMs"])
 
-    def test_the_evaluation_clock_is_strictly_above_twice_the_player_clock(self):
-        """The contract's rule (§1.2), on the wire value itself."""
+    def test_the_judge_clock_is_the_total_minus_the_tail_margin(self):
         self.start_game()
         payload = self.payload()
-        self.assertGreater(
-            payload["evaluationWallMs"],
-            packs.EVALUATION_WALL_MULTIPLE * payload["limits"]["wallMs"])
+        self.assertEqual(
+            payload["judgeWallMs"],
+            payload["evaluationWallMs"] - dispatch_api.TAIL_MS)
 
-    def test_the_record_deadline_covers_the_evaluation(self):
-        """A deadline shorter than the evaluation would reclaim a record while
-        the driver is still running it, and re-dispatch the same game."""
+    def test_the_record_deadline_covers_delivery_evaluation_and_upload(self):
         self.start_game()
         payload = self.payload()
         row = self.cur.execute(
             "SELECT dispatched_at, deadline_at FROM records WHERE id=?",
             (int(payload["evaluationId"]),)).fetchone()
         span = (clock.parse(row[1]) - clock.parse(row[0])).total_seconds()
-        self.assertGreaterEqual(span * 1000, payload["evaluationWallMs"])
-        self.assertGreaterEqual(span * 1000,
-                                payload["evaluationWallMs"] + 30 * 1000 - 1000,
-                                "the deadline also has to leave the key's "
-                                "grace for the return trip")
+        expected = -( -(dispatch_api.DELIVERY_WALL_MS
+                        + payload["evaluationWallMs"]
+                        + dispatch_api.UPLOAD_WALL_MS) // 1000)
+        self.assertEqual(span, expected)
 
 
 class TestModelRef(WorkCase):
@@ -512,8 +509,8 @@ class TestModelManifest(WorkCase):
             self.assertEqual(set(entry), {"hash", "bytes"})
 
 
-class TestPrefetchWindow(WorkCase):
-    """The record's deadline while the driver is fetching bytes."""
+class TestKeyWindow(WorkCase):
+    """The record's deadline: delivery + evaluation total + upload."""
 
     def deadline_span(self, payload):
         row = self.cur.execute(
@@ -521,13 +518,18 @@ class TestPrefetchWindow(WorkCase):
             (int(payload["evaluationId"]),)).fetchone()
         return (clock.parse(row[1]) - clock.parse(row[0])).total_seconds()
 
-    def test_a_modelless_dispatch_keeps_the_evaluation_window(self):
+    def expected_span(self, payload):
+        return _ceil(dispatch_api.DELIVERY_WALL_MS
+                     + payload["evaluationWallMs"]
+                     + dispatch_api.UPLOAD_WALL_MS)
+
+    def test_a_modelless_dispatch_gets_the_full_key_window(self):
         self.start_game()
         payload = self.payload()
         self.assertEqual(self.deadline_span(payload),
-                         _ceil(payload["evaluationWallMs"]) + 30)
+                         self.expected_span(payload))
 
-    def test_a_model_dispatch_gets_bytes_over_rate_plus_margin(self):
+    def test_a_model_dispatch_gets_the_same_key_window(self):
         model = b"W" * (5 * 1024 * 40)
         files = {
             "player_a.py": {"submissionId": self.submit(1, model=model)["id"]},
@@ -535,9 +537,10 @@ class TestPrefetchWindow(WorkCase):
         }
         self.start_game(files=files)
         payload = self.payload()
-        self.assertEqual(self.deadline_span(payload), 40 + 120 + 30)
+        self.assertEqual(self.deadline_span(payload),
+                         self.expected_span(payload))
 
-    def test_the_window_grows_with_the_bytes(self):
+    def test_the_window_does_not_grow_with_the_bytes(self):
         spans = []
         for size in (1024, 5 * 1024 * 100):
             with db.transaction(self.conn) as cur:
@@ -549,44 +552,7 @@ class TestPrefetchWindow(WorkCase):
             }
             self.start_game(files=files)
             spans.append(self.deadline_span(self.payload()))
-        self.assertLess(spans[0], spans[1])
-
-    def test_a_tiny_model_still_gets_the_margin(self):
-        files = {
-            "player_a.py": {"submissionId": self.submit(1, model=b"W")["id"]},
-            "player_b.py": {"submissionId": self.submit(2)["id"]},
-        }
-        self.start_game(files=files)
-        self.assertEqual(self.deadline_span(self.payload()), 1 + 120 + 30)
-
-    def test_the_configured_rate_and_margin_are_what_is_used(self):
-        dispatch_api.configure(
-            handlers={}, problems_dir=self.problems, advancers={},
-            prefetch_bytes_per_second=1024, prefetch_margin_seconds=7)
-        self.addCleanup(dispatch_api.configure, handlers={},
-                        problems_dir=self.problems, advancers={})
-        files = {
-            "player_a.py": {"submissionId": self.submit(
-                1, model=b"W" * 4096)["id"]},
-            "player_b.py": {"submissionId": self.submit(2)["id"]},
-        }
-        self.start_game(files=files)
-        self.assertEqual(self.deadline_span(self.payload()), 4 + 7 + 30)
-
-    def test_the_server_window_outlasts_the_drivers(self):
-        """The driver must give up and report before this side reclaims the
-        record; a silent reclaim would re-dispatch the same download."""
-        driver_rate = 10 * 1024
-        driver_margin = 60
-        model = b"W" * (5 * 1024 * 400)
-        files = {
-            "player_a.py": {"submissionId": self.submit(1, model=model)["id"]},
-            "player_b.py": {"submissionId": self.submit(2)["id"]},
-        }
-        self.start_game(files=files)
-        server_span = self.deadline_span(self.payload())
-        driver_span = len(model) // driver_rate + driver_margin
-        self.assertGreater(server_span, driver_span)
+        self.assertEqual(spans[0], spans[1])
 
 
 def _ceil(milliseconds):
@@ -603,7 +569,7 @@ class TestLiteralRecords(WorkCase):
     def test_literal_player_files_become_sides(self):
         self.start_game(files={"player_a.py": "A", "player_b.py": "B"})
         payload = dispatch_api.work(
-            self.cur, token=TOKEN, now=NOW, grace_seconds=30).payload
+            self.cur, token=TOKEN, now=NOW).payload
         self.assertEqual(payload["players"]["a"]["source"], "A")
         self.assertEqual(payload["players"]["b"]["source"], "B")
         self.assertIsNone(payload["players"]["a"]["modelRef"])
@@ -611,7 +577,7 @@ class TestLiteralRecords(WorkCase):
     def test_a_literal_non_player_file_is_not_a_side(self):
         self.start_game(files={"judge.py": "EVIL", "player_a.py": "A"})
         payload = dispatch_api.work(
-            self.cur, token=TOKEN, now=NOW, grace_seconds=30).payload
+            self.cur, token=TOKEN, now=NOW).payload
         self.assertEqual(set(payload["players"]), {"a"})
 
 

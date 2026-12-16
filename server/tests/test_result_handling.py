@@ -223,3 +223,67 @@ class TestUnusableOutcome(ResultCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestEvaluationFailureKindMapping(unittest.TestCase):
+    """D15/T2: every non-refusal ok:false kind goes to the advancer as an
+    evaluation failure, not a failed player score."""
+
+    def setUp(self):
+        from heurena_server.engineering.schema import SCHEMA as ENG_SCHEMA
+        self.conn = sqlite3.connect(":memory:", isolation_level=None)
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        db.create_schema(self.conn, ALL_SCHEMAS + (ENG_SCHEMA,))
+        self.cur = self.conn.cursor()
+        self.calls = []
+        dispatch_api.configure(
+            handlers={}, problems_dir=".",
+            advancers={"engineering": lambda cur, **kw: self.calls.append(kw)})
+        with db.transaction(self.conn) as cur:
+            cur.execute(
+                "INSERT INTO sandboxes (token_hash,label,created_at) VALUES (?,?,?)",
+                (accounts.hash_token(TOKEN), "t", NOW))
+            cur.execute(
+                "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+                " starts_at,ends_at,total_memory_mb,fingerprint,loaded_at)"
+                " VALUES ('p','P','engineering','s.md','j.py',"
+                " '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z',512,'fp',?)",
+                (NOW,))
+
+    def tearDown(self):
+        dispatch_api.configure(handlers={}, problems_dir=".", advancers={})
+        self.conn.close()
+
+    def claim(self):
+        with db.transaction(self.conn) as cur:
+            rid = records.create(
+                cur, problem_id="p", seed="s", files={}, players=1, now=NOW)
+            claimed = records.claim(
+                cur, token=TOKEN, now=NOW, deadline="2026-11-19T10:01:00Z")
+        return rid, claimed.key
+
+    def test_non_refusal_kinds_reach_the_advancer_and_finish(self):
+        for kind in ("wall_killed", "internal_error", "mem_killed",
+                     "judge_crashed", "no_outcome", "key_duplicate"):
+            with self.subTest(kind=kind):
+                self.calls.clear()
+                rid, key = self.claim()
+                status = dispatch_api.result(
+                    self.cur, token=TOKEN, now=NOW,
+                    body={"key": key, "ok": False,
+                          "error": {"kind": kind, "detail": "x"}})
+                self.assertEqual(status, "ok")
+                self.assertEqual(len(self.calls), 1)
+                self.assertEqual(self.state_of(rid), "finished")
+
+    def test_insufficient_memory_is_still_a_refusal(self):
+        self.calls.clear()
+        rid, key = self.claim()
+        dispatch_api.result(
+            self.cur, token=TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "insufficient_memory", "detail": "x"}})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.state_of(rid), "created")
+
+    def state_of(self, rid):
+        return records.get(self.cur, rid).state

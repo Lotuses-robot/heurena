@@ -307,7 +307,7 @@ class TestResourceLimits(unittest.TestCase):
         from heurena_server.core import packs
 
         per_player = self.limits["wallMs"]
-        budget = packs.evaluation_wall_ms(self.limits)
+        budget = self.pack.evaluation_ms
         overhead = 5_000          # discover, collect facts, POST, plenty
         self.assertLess(
             per_player + overhead, budget,
@@ -531,3 +531,37 @@ class TestABlockedFourIsNotOpen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestInternalErrorIsAnEvaluationFailure(unittest.TestCase):
+    """An internal_error fact is the platform's fault, not a player loss."""
+
+    class DeadPlayer:
+        def __init__(self, status):
+            self.status = status
+            self.killed = False
+
+        def write(self, text):
+            pass
+
+        def read_line(self, max_bytes=64):
+            raise judge.Violation("p", "child_gone")
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self):
+            return {"status": self.status, "exitCode": 0, "signal": None,
+                    "cpuMs": 1.0, "wallMs": 2.0, "memPeakKb": 1000,
+                    "reason": "isolate failed", "stderrTail": ""}
+
+    def test_an_internal_error_fact_marks_evaluation_failed(self):
+        a = self.DeadPlayer("internal_error")
+        b = self.DeadPlayer("killed")
+        outcome = judge.play({"a": a, "b": b}, "a", "seed")
+        outcome["players"] = {"a": judge._player_facts(a),
+                              "b": judge._player_facts(b)}
+        judge._refine(outcome)
+        self.assertTrue(outcome.get("evaluationFailed"))
+        self.assertEqual(outcome.get("reason"), "player_internal_error")
+        self.assertNotIn("result", outcome)

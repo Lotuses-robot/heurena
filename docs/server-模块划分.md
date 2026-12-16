@@ -65,7 +65,7 @@ src/heurena_server/
 │   └── api.py            tracks / submission / match / ladder / games
 │
 ├── engineering/
-│   ├── schema.sql        5 张表（submissions / case_results / final / problem_state / jobs）
+│   ├── schema.sql        6 张表（submissions / case_results / submission_stats / final / problem_state / jobs）
 │   ├── judge.py          把评测包成 record、并发上限、探测
 │   ├── advance.py        结果到达后开下一个 case、收尾
 │   ├── settle.py         一例结果 → case 行、合计、系统测试批次
@@ -169,13 +169,13 @@ gate      = 1        # 原样转交，dispatch 不解释
 POST /api/sandbox/ready                        dispatch/api.py
   ├── Bearer 认证
   ├── key 不是当前派发 → 409 key_expired
-  └── 是当前派发 → 读题包算评测墙钟
+  └── 是当前派发 → 读题包的评测总期限 evaluationMs
                   records.reanchor(cur, key, now, deadline)
                   200 {"ok": true, "startedAt": now}
 ```
 
 **没有题型 handler、没有 advancer。** 就绪不结算任何东西，它只把这次派发的起点与
-期限搬到此刻，所以 `dispatch` 不需要知道这是哪一种题——只需要题包的墙钟。
+key 期限搬到此刻，所以 `dispatch` 不需要知道这是哪一种题——只需要题包的总期限。
 新时刻走应答体，`Date` 仍是 `/work` 派单时刻的专用通道。
 
 ### 3.2 `/api/sandbox/work` —— 不经过 versus
@@ -183,17 +183,23 @@ POST /api/sandbox/ready                        dispatch/api.py
 ```
 GET /api/sandbox/work                          dispatch/api.py
   ├── Bearer 认证
-  ├── r = records.claim(cur, token)
+  ├── r = records.claim(cur, token)（初值期限 = 下放 120s + 上传 60s）
   ├── 没抢到 → 204（挂满 30 秒）
-  └── 抢到   → files = {**packs.read_problem_files(problem), **record.files}
-               payload 里的 killLimits 由 problems 的两个预算字段算出：
-                 wallMs = 2 × estimated_duration_ms
-                 memMb  = total_memory_mb
-               maxPlayers = record.players
-               Date 头 = record.dispatched_at
+  └── 抢到   → 读题包：
+                 evaluationWallMs = 题包 limits.evaluationMs（必填）
+                 judgeWallMs = evaluationWallMs − 5s 收尾余量
+                 judge.files = 题包入口 + resources + heurena.json
+                 players = resolver(record.files)（或字面量）
+                 models = 模型清单（hash + bytes）
+                 limits = 题包四个玩家限额
+                 judgeMemMb / maxPlayers = record.players
+                 records.deadline_at = 下放 120s + evaluationMs + 上传 60s
+                 Date 头 = record.dispatched_at
 ```
 
-**`/work` 不需要 versus。** `record.files` 里已经是选手代码内容，`record.players` 里已经是玩家数。
+新总期限契约的字段与常量定义见 `api.md` §9，不在本文复述。
+
+**`/work` 不需要 versus。** `record.files` 里已经是选手代码引用，`record.players` 里已经是玩家数。
 
 **`players` 和 `files` 是同一个模式**：建局那一刻题型决定的东西，写进 record；派发时 dispatch 只读自己的表。所以 `dispatch/` 对 `versus/` 零依赖——连一行 import 都不需要。
 
@@ -342,7 +348,7 @@ $ grep -rniE "opponent|verdict|rating|ladder|elo|match_id|player_a" \
 | `core` | `users` `invites` `sessions` `problems` `sandboxes` |
 | `dispatch` | `records` `refusals` |
 | `versus` | `submissions` `models` `matches` `versus_records` `ratings` `rating_snapshots`、`submission_stats` |
-| `engineering` | `engineering_submissions` `engineering_case_results` `engineering_final` `engineering_problem_state` `engineering_jobs` |
+| `engineering` | `engineering_submissions` `engineering_case_results` `engineering_final` `engineering_problem_state` `engineering_jobs` `engineering_submission_stats` |
 
 > **两处 2026-11-28 更正。** 本文前面把 `refusals` 写成 core 的、把 `models` 漏了。
 > 以代码为准：`refusals` 在 `dispatch/schema.sql`（它回答的是 `/work` 的拒绝，

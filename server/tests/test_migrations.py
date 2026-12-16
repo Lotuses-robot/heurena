@@ -18,9 +18,10 @@ from heurena_server import migrations
 from heurena_server.core.db import create_schema, transaction as db_transaction
 from heurena_server.core.schema import SCHEMA as CORE_SCHEMA
 from heurena_server.dispatch.schema import SCHEMA as DISPATCH_SCHEMA
+from heurena_server.engineering.schema import SCHEMA as ENGINEERING_SCHEMA
 from heurena_server.versus.schema import SCHEMA as VERSUS_SCHEMA
 
-ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA)
+ALL_SCHEMAS = (CORE_SCHEMA, DISPATCH_SCHEMA, VERSUS_SCHEMA, ENGINEERING_SCHEMA)
 V1 = Path(migrations.__file__).parent / "v1.sql"
 NOW = "2026-11-19T10:00:00Z"
 
@@ -526,3 +527,135 @@ class TestModelsTable(UpgradeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestEvaluationFailedAndDroppedDeadline(unittest.TestCase):
+    """v13: `evaluation_failed` in both CHECKs, deadline column dropped.
+
+    A v12 engineering database is built from the frozen v12 schema and seeded
+    with pre-migration rows, then upgraded. The assertions cover the things a
+    table rebuild can break: rows copied, new CHECK values accepted, old
+    values still accepted, the deadline column gone, indices restored, and the
+    upgraded shape equal to a fresh database built from the current schema.
+    """
+
+    ENGINEERING_V12 = (Path(__file__).parent / "fixtures" / "engineering_v12.sql")
+
+    def setUp(self):
+        self.conn = open_memory()
+        self.conn.executescript(CORE_SCHEMA)
+        self.conn.executescript(DISPATCH_SCHEMA)
+        self.conn.executescript(VERSUS_SCHEMA)
+        self.conn.executescript(self.ENGINEERING_V12.read_text(encoding="utf-8"))
+        self.conn.execute("PRAGMA user_version=12")
+        self.conn.execute(
+            "INSERT INTO users (id,username,password_hash,created_at)"
+            " VALUES (1,'alice','x',?)", (NOW,))
+        self.conn.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,total_memory_mb,fingerprint,loaded_at)"
+            " VALUES ('eng','E','engineering','s.md','j.py',?,?,128,'fp',?)",
+            (NOW, NOW, NOW))
+        self.conn.execute(
+            "INSERT INTO engineering_submissions (id,user_id,problem_id,track,"
+            " code,code_hash,size_bytes,language,submitted_at,status,"
+            " cases_done,cases_failed,score)"
+            " VALUES (1,1,'eng','main','code','hash',4,'python',?,'done',"
+            " 1,0,5)", (NOW,))
+        self.conn.execute(
+            "INSERT INTO engineering_case_results"
+            " (submission_id,phase,case_index,verdict,score)"
+            " VALUES (1,'contest',0,'ok',5)")
+        self.conn.execute(
+            "INSERT INTO engineering_problem_state (problem_id,phase,"
+            " system_test_started_at,system_test_done_at,"
+            " system_test_deadline_at) VALUES ('eng','ending',?,?,?)",
+            (NOW, None, NOW))
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_the_version_reaches_thirteen(self):
+        self.assertEqual(migrations.run(self.conn), 13)
+
+    def test_existing_rows_survive(self):
+        migrations.run(self.conn)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT id, status, score FROM engineering_submissions"
+            ).fetchall(), [(1, "done", 5)])
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT submission_id, verdict, score"
+                " FROM engineering_case_results").fetchall(), [(1, "ok", 5)])
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT problem_id, phase FROM engineering_problem_state"
+            ).fetchall(), [("eng", "ending")])
+
+    def test_evaluation_failed_verdict_is_accepted_after_upgrade(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "INSERT INTO engineering_case_results"
+            " (submission_id,phase,case_index,verdict,score)"
+            " VALUES (1,'contest',1,'evaluation_failed',0)")
+
+    def test_evaluation_failed_status_is_accepted_after_upgrade(self):
+        migrations.run(self.conn)
+        self.conn.execute(
+            "UPDATE engineering_submissions SET status='evaluation_failed'"
+            " WHERE id=1")
+
+    def test_unknown_verdict_and_status_are_still_refused(self):
+        migrations.run(self.conn)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO engineering_case_results"
+                " (submission_id,phase,case_index,verdict,score)"
+                " VALUES (1,'contest',2,'nonsense',0)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "UPDATE engineering_submissions SET status='nonsense'"
+                " WHERE id=1")
+
+    def test_the_deadline_column_is_gone(self):
+        migrations.run(self.conn)
+        columns = [row[1] for row in
+                   self.conn.execute("PRAGMA table_info(engineering_problem_state)")]
+        self.assertNotIn("system_test_deadline_at", columns)
+
+    def test_the_indices_are_restored(self):
+        migrations.run(self.conn)
+        names = {row[0] for row in self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'"
+            " AND tbl_name='engineering_submissions'")}
+        self.assertIn("engineering_submissions_by_user", names)
+        self.assertIn("engineering_submissions_by_problem", names)
+
+    def test_no_dangling_references(self):
+        migrations.run(self.conn)
+        self.assertEqual(
+            self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_the_upgraded_shape_matches_a_fresh_one(self):
+        upgraded = open_memory()
+        fresh = open_memory()
+        try:
+            upgraded.executescript(CORE_SCHEMA)
+            upgraded.executescript(DISPATCH_SCHEMA)
+            upgraded.executescript(VERSUS_SCHEMA)
+            upgraded.executescript(
+                self.ENGINEERING_V12.read_text(encoding="utf-8"))
+            upgraded.execute("PRAGMA user_version=12")
+            migrations.run(upgraded)
+            fresh.executescript(CORE_SCHEMA)
+            fresh.executescript(DISPATCH_SCHEMA)
+            fresh.executescript(VERSUS_SCHEMA)
+            fresh.executescript(ENGINEERING_SCHEMA)
+            for table in ("engineering_submissions",
+                          "engineering_case_results",
+                          "engineering_problem_state"):
+                with self.subTest(table=table):
+                    self.assertEqual(shape(upgraded)[table], shape(fresh)[table])
+        finally:
+            upgraded.close()
+            fresh.close()

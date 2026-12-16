@@ -20,7 +20,9 @@ from heurena_server import config as config_module
 from heurena_server.api.app import ALL_SCHEMAS, create_app
 from heurena_server.core import accounts, db
 
-PACKS = os.path.join(os.path.dirname(__file__), "..", "problems")
+import pack_fixture
+
+PACKS = pack_fixture.packs_dir()
 NOW = "2026-11-19T00:00:00Z"
 TWO_TRACKS = '[{"id":"ai","name":"AI","rule":"不限制写法。"},{"id":"human","name":"人类","rule":"只能人类自己写。"}]'
 

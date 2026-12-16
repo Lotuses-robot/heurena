@@ -23,24 +23,6 @@ class Config:
     #: The machinery supports it; the decision does not.
     max_running_per_problem: int = 1
 
-    #: S55. A key stays valid for the evaluation's wall clock plus this.
-    key_grace_seconds: int = 30
-
-    #: How fast a model download is assumed to be, in bytes per second, when
-    #: the dispatch's prefetch window is derived from the manifest's byte
-    #: count (`docs/模型就绪预取.md`). Half the measured 10 KB/s link, so a
-    #: window is generous rather than a guess that fails a slow evaluation.
-    #:
-    #: **The driver derives its own window from a faster rate**, which is what
-    #: makes it give up and report first instead of being silently reclaimed
-    #: here -- the same direction as "read timeout > server hold".
-    prefetch_bytes_per_second: int = 5 * 1024
-
-    #: Added to every prefetch window: TLS handshake, connection setup and the
-    #: round trip of the ready call itself. Per dispatch rather than per model,
-    #: because a dispatch fetches at most two models on one link.
-    prefetch_margin_seconds: int = 120
-
     #: How often the scheduler runs.
     tick_seconds: float = 1.0
 

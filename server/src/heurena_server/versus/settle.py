@@ -41,6 +41,9 @@ def apply(cur, *, record_id: int, outcome: dict, now: str) -> None:
     (match_id, player_a, player_b, _previous_outcome,
      submission_a, submission_b) = row
 
+    if outcomes.is_evaluation_failed(outcome):
+        return
+
     # Step 2 of §4.5, and it cannot be skipped: a match can be aborted or
     # cancelled while one of its games is in flight. That game's result is still
     # stored, for diagnosis, but it must not touch anybody's rating -- the match

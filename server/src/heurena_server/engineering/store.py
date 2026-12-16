@@ -132,16 +132,16 @@ def latest_submission(cur, *, user_id: int, problem_id: str,
 
 def current_submission(cur, *, user_id: int, problem_id: str,
                        track: str) -> dict | None:
-    """The submission the ladder would use: the newest non-CE one (X16).
+    """The submission the ladder would use: the newest valid one (X16).
 
-    `current` in the interface means "the one on the board", and a compile
-    failure never reaches the board -- so the current submission skips them.
-    None when every submission is CE or there are none.
+    Compile failures and evaluation failures never reach the board, so the
+    current submission skips both. None when every submission is one of those
+    or there are none.
     """
     cur.execute(
         f"SELECT {_SUBMISSION_COLUMNS} FROM engineering_submissions"
         " WHERE user_id=? AND problem_id=? AND track=?"
-        "   AND status<>'compile_failed'"
+        "   AND status NOT IN ('compile_failed','evaluation_failed')"
         " ORDER BY id DESC LIMIT 1",
         (user_id, problem_id, track),
     )
@@ -192,7 +192,8 @@ def last_non_ce_per_player(cur, *, problem_id: str, track: str,
     on the live board, but the final board is the program they had when time
     ran out (X19).
     """
-    where = ["problem_id=?", "track=?", "status<>'compile_failed'"]
+    where = ["problem_id=?", "track=?",
+             "status NOT IN ('compile_failed','evaluation_failed')"]
     params: list = [problem_id, track]
     if submitted_at_or_before is not None:
         where.append("submitted_at<=?")
@@ -209,14 +210,12 @@ def last_non_ce_per_player(cur, *, problem_id: str, track: str,
     return [_submission_row(row) for row in cur.fetchall()]
 
 
-def is_latest_non_ce(cur, submission_id: int) -> bool:
-    """Whether this is still its player's most recent non-CE submission.
+def is_latest_non_ce(cur, submission_id: int, *, ends_at: str) -> bool:
+    """Whether this is its player's last valid submission at `endsAt`.
 
-    A system-test batch is created only for such a row (X16/X23). A player who
-    submitted again while a system test was already running for their previous
-    row keeps the running batch -- the earlier row was the last one at the
-    moment the test started -- but a fresh batch is never created for a row
-    that has been superseded.
+    Used when a contest run that was still evaluating at `endsAt` finishes:
+    only the last valid submission made by `endsAt` is re-run, and a later
+    submission must not stop that batch from being created.
     """
     cur.execute(
         "SELECT user_id, problem_id, track FROM engineering_submissions"
@@ -230,8 +229,9 @@ def is_latest_non_ce(cur, submission_id: int) -> bool:
     cur.execute(
         "SELECT MAX(id) FROM engineering_submissions"
         " WHERE user_id=? AND problem_id=? AND track=?"
-        "   AND status<>'compile_failed'",
-        (user_id, problem_id, track),
+        "   AND submitted_at<=?"
+        "   AND status NOT IN ('compile_failed','evaluation_failed')",
+        (user_id, problem_id, track, ends_at),
     )
     return cur.fetchone()[0] == submission_id
 
@@ -530,6 +530,26 @@ def job_count(cur, submission_id: int, *, phase: str) -> int:
     return cur.fetchone()[0]
 
 
+def has_evaluation_failed(cur, submission_id: int, *, phase: str) -> bool:
+    cur.execute(
+        "SELECT 1 FROM engineering_case_results"
+        " WHERE submission_id=? AND phase=? AND verdict='evaluation_failed'",
+        (submission_id, phase),
+    )
+    return cur.fetchone() is not None
+
+
+def case_result_count(cur, submission_id: int, *, phase: str,
+                      verdicts: tuple[str, ...]) -> int:
+    marks = ",".join("?" * len(verdicts))
+    cur.execute(
+        f"SELECT COUNT(*) FROM engineering_case_results"
+        f" WHERE submission_id=? AND phase=? AND verdict IN ({marks})",
+        (submission_id, phase, *verdicts),
+    )
+    return cur.fetchone()[0]
+
+
 def has_case_result(cur, submission_id: int, *, phase: str,
                     case_index: int) -> bool:
     """Whether this case has a stored result yet.
@@ -659,7 +679,8 @@ def final_rows(cur, *, problem_id: str, track: str) -> list[dict]:
     ]
 
 
-def freeze_final(cur, *, problem_id: str, track: str, now: str) -> int:
+def freeze_final(cur, *, problem_id: str, track: str, now: str,
+                 ends_at: str, system_case_count: int) -> int:
     """Copy the system-test scores into `engineering_final`, ranked. Returns rows.
 
     **Who is on it:** submissions whose system run finished (`st_status='done'`)
@@ -676,7 +697,9 @@ def freeze_final(cur, *, problem_id: str, track: str, now: str) -> int:
     Ties share a rank, and the next rank skips (`1, 1, 3`), which is computed
     here so the stored number is the one the client renders.
     """
-    rows = _final_candidates(cur, problem_id=problem_id, track=track)
+    rows = _final_candidates(
+        cur, problem_id=problem_id, track=track, ends_at=ends_at,
+        system_case_count=system_case_count)
     ranked = assign_ranks(rows)
     written = 0
     for row in ranked:
@@ -693,7 +716,8 @@ def freeze_final(cur, *, problem_id: str, track: str, now: str) -> int:
     return written
 
 
-def _final_candidates(cur, *, problem_id: str, track: str) -> list[dict]:
+def _final_candidates(cur, *, problem_id: str, track: str,
+                      ends_at: str, system_case_count: int) -> list[dict]:
     cur.execute(
         """
         SELECT s.user_id, s.id, s.st_score, s.st_cases_failed
@@ -701,13 +725,22 @@ def _final_candidates(cur, *, problem_id: str, track: str) -> list[dict]:
           JOIN (
                 SELECT user_id, MAX(id) AS last_id
                   FROM engineering_submissions
-                 WHERE problem_id=? AND track=? AND status='done'
+                 WHERE problem_id=? AND track=?
+                   AND submitted_at<=?
+                   AND status NOT IN ('compile_failed','evaluation_failed')
                  GROUP BY user_id
                ) last ON last.last_id = s.id
          WHERE s.st_status='done' AND s.st_score IS NOT NULL
+           AND NOT EXISTS (
+                 SELECT 1 FROM engineering_case_results cr
+                  WHERE cr.submission_id=s.id AND cr.phase='system'
+                    AND cr.verdict='evaluation_failed')
+           AND (SELECT COUNT(*) FROM engineering_case_results cr
+                  WHERE cr.submission_id=s.id AND cr.phase='system'
+                    AND cr.verdict IN ('ok','failed')) = ?
          ORDER BY s.st_score DESC, s.user_id
         """,
-        (problem_id, track),
+        (problem_id, track, ends_at, system_case_count),
     )
     return [
         {"user_id": user_id, "submission_id": submission_id,
@@ -744,8 +777,7 @@ def assign_ranks(rows: list[dict]) -> list[dict]:
 def problem_state(cur, problem_id: str) -> dict | None:
     """Engineering's phase row for a problem, or None while the contest runs."""
     cur.execute(
-        "SELECT phase, system_test_started_at, system_test_done_at,"
-        "       system_test_deadline_at"
+        "SELECT phase, system_test_started_at, system_test_done_at"
         "  FROM engineering_problem_state WHERE problem_id=?",
         (problem_id,),
     )
@@ -756,17 +788,11 @@ def problem_state(cur, problem_id: str) -> dict | None:
         "phase": row[0],
         "system_test_started_at": row[1],
         "system_test_done_at": row[2],
-        "system_test_deadline_at": row[3],
     }
 
 
-def system_test_counts(cur, problem_id: str) -> dict:
-    """How many submissions are pending, running and done, for the progress API.
-
-    One query, three counts: the endpoint exists so a client can tell "still
-    running" from "finished with no change", and asking three times would give
-    three answers from three moments.
-    """
+def system_test_counts(cur, problem_id: str, track: str) -> dict:
+    """How many submissions are pending, running and done on one track."""
     cur.execute(
         "SELECT"
         " COALESCE(SUM(CASE WHEN st_status='pending' THEN 1 ELSE 0 END), 0),"
@@ -774,8 +800,8 @@ def system_test_counts(cur, problem_id: str) -> dict:
         " COALESCE(SUM(CASE WHEN st_status='done'    THEN 1 ELSE 0 END), 0),"
         " COUNT(*)"
         "  FROM engineering_submissions"
-        " WHERE problem_id=? AND st_status IS NOT NULL",
-        (problem_id,),
+        " WHERE problem_id=? AND track=? AND st_status IS NOT NULL",
+        (problem_id, track),
     )
     pending, running, done, total = cur.fetchone()
     return {"total": total, "pending": pending, "running": running,

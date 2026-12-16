@@ -86,7 +86,7 @@ def _problem_phase(cur, problem_id: str, track: str) -> str:
     return phases.get(track, "ongoing")
 
 
-def _system_test_phase(cur, problem_id: str, pack) -> str:
+def _system_test_phase(cur, problem_id: str, track: str, pack) -> str:
     """`absent` / `scheduled` / `running` / `done` for the progress endpoint.
 
     Four words, contract §八. They are a different vocabulary from the track
@@ -104,14 +104,15 @@ def _system_test_phase(cur, problem_id: str, pack) -> str:
         return "scheduled"
     if state["phase"] == "ended":
         return "done"
-    counts = store.system_test_counts(cur, problem_id)
+    counts = store.system_test_counts(cur, problem_id, track)
     if counts["running"] or counts["pending"]:
         return "running"
     # `ending` with no system batch started and contest runs still in flight
     # is `scheduled`: the state row exists but the work has not begun.
     cur.execute(
         "SELECT COUNT(*) FROM engineering_submissions"
-        " WHERE problem_id=? AND status='evaluating'", (problem_id,))
+        " WHERE problem_id=? AND track=? AND status='evaluating'",
+        (problem_id, track))
     if cur.fetchone()[0]:
         return "scheduled"
     return "running"
@@ -416,31 +417,30 @@ def final_ladder(cur, *, user_id: int | None, problem_id: str,
 
 
 def system_test_status(cur, *, problem_id: str, track: str) -> dict:
-    """Progress of the system test: the four states of contract §八.
+    """Progress of the system test on one track: the four states of contract §八.
 
     `cases` is `systemTest.seeds.length` -- returned so the frontend does not
-    read the pack itself. `deadlineAt` is X46's forced-finish moment, `null`
-    before the test starts.
+    read the pack itself. There is no deadline: the system test runs to natural
+    completion.
     """
     _require_problem(cur, problem_id)
     _require_track(cur, problem_id, track)
     pack = _pack(problem_id)
-    phase = _system_test_phase(cur, problem_id, pack)
+    phase = _system_test_phase(cur, problem_id, track, pack)
     if phase == "absent":
         return {"status": "absent"}
 
     state = store.problem_state(cur, problem_id)
-    counts = store.system_test_counts(cur, problem_id)
+    counts = store.system_test_counts(cur, problem_id, track)
     return {
         "status": phase,
-        "cases": len(pack.system_test[0]) if pack.system_test else 0,
+        "cases": len(pack.system_test) if pack.system_test else 0,
         "submissions": {
             "total": counts["total"],
             "done": counts["done"],
             "running": counts["running"] + counts["pending"],
         },
         "startedAt": state["system_test_started_at"] if state else None,
-        "deadlineAt": state["system_test_deadline_at"] if state else None,
         "finishedAt": state["system_test_done_at"] if state else None,
     }
 

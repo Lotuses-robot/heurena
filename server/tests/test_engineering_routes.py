@@ -48,7 +48,8 @@ class RouteCase(unittest.TestCase):
                 "startsAt": "2026-01-01T00:00:00Z",
                 "endsAt": "2027-01-01T00:00:00Z",
                 "limits": {"cpuMs": 2000, "wallMs": 4000,
-                           "playerMemMb": 128, "procLimit": 4},
+                           "playerMemMb": 128, "procLimit": 4,
+                           "evaluationMs": 60000},
                 "tracks": [{"id": "main", "name": "正式赛道"}],
             }, f, ensure_ascii=False)
 
@@ -481,3 +482,20 @@ class TestErrors(RouteCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSystemTestPerTrack(RouteCase):
+    def test_systemtest_has_no_deadline_field(self):
+        body = self.client(login=False).get(self.path("systemtest")).json()
+        self.assertNotIn("deadlineAt", body)
+        self.assertIn("submissions", body)
+
+    def test_systemtest_counts_are_scoped_to_the_requested_track(self):
+        sid = self.submit().json()["id"]
+        self.conn.execute(
+            "UPDATE engineering_submissions SET status='done',"
+            " st_status='done' WHERE id=?", (sid,))
+        self.conn.commit()
+        body = self.client(login=False).get(self.path("systemtest")).json()
+        self.assertEqual(body["submissions"], {
+            "total": 1, "done": 1, "running": 0})

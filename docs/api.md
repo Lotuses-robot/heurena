@@ -271,6 +271,7 @@ answers `401`.
 | `GET …/tracks/{track}/systemtest` | — | 系统测试进度 |
 | **判题机** |||
 | `GET /api/sandbox/work` | token | 长轮询取任务 |
+| `POST /api/sandbox/ready` | token | 模型预取完成后重锚派发时刻 |
 | `POST /api/sandbox/result` | token | 交结果 |
 | `GET /api/sandbox/status` | token | 哪些判题机在线 |
 
@@ -508,7 +509,9 @@ is marked inactive. The AI and human tracks hold separate entries, and
 replacing one leaves the other untouched (L48).
 
 For engineering: every submission is kept and evaluated. The live ladder shows
-each player's **last non-CE** submission (X16), not their best.
+each player's **last non-CE** submission (X16), not their best. A submission
+whose run ended in `evaluation_failed` is skipped the same way a CE is, so
+the previous valid submission remains ranked.
 
 ### GET `/api/problem/{id}/tracks/{track}/mysubmission`
 
@@ -562,9 +565,9 @@ submissions with the same hash are the same program.
 | `submittedAt` / `sizeBytes` / `language` | ✅ | ✅ |
 | `frozen` | ✅ violated players are out of the pool until they resubmit | — |
 | `modelBytes` / `modelHash` / `quotaUsedBytes` / `quotaTotalBytes` | ✅ `model.bin` support | — |
-| `status` | — | `evaluating` / `done` / `compile_failed` |
+| `status` | — | `evaluating` / `done` / `compile_failed` / `evaluation_failed` |
 | `score` | — | sum of finished cases; **partial while `evaluating`, and a partial sum is never on the ladder** |
-| `casesTotal` / `casesDone` / `casesFailed` | — | progress |
+| `casesTotal` / `casesDone` / `casesFailed` | — | progress; `evaluation_failed` cases add to neither counter |
 | `systemTest` | — | `null` (not the last one) / `pending` / `running` / `done` |
 | `systemTestScore` | — | non-null once `systemTest == "done"` |
 | `isCurrent` | — | whether this is the submission the ladder ranks |
@@ -1326,8 +1329,9 @@ paginated**: a player's own history is tens to hundreds of rows.
 }
 ```
 
-**Exactly one item has `isCurrent: true`** — the last non-CE submission, which
-is the one the ladder ranks (X16). `systemTest` is non-null only on that one.
+**Exactly one item has `isCurrent: true`** — the last non-CE (and
+non-`evaluation_failed`) submission, which is the one the ladder ranks (X16).
+`systemTest` is non-null only on that one.
 
 Same fields as `GET …/mysubmission`; see §3 for the table.
 
@@ -1379,6 +1383,9 @@ the history carry only `codeHash` and `sizeBytes`.
 |---|---|
 | `ok` | Ran; `score` is what the judge returned |
 | `failed` | Ran but produced nothing usable (crash, timeout, bad output); `score` is always 0 |
+| `evaluation_failed` | The platform or pack failed to evaluate this case; `score` is 0 but it is not counted as a player failure and is never retried |
+
+A contest submission with an `evaluation_failed` case enters the terminal `status: "evaluation_failed"` state. It stays off the live ladder, and `current_submission` / the final-board selection skip it the same way they skip CE, so an earlier valid submission remains the one ranked. A system-test case marked `evaluation_failed` leaves that submission's batch incomplete: it never reaches `st_status: "done"` and is excluded from the final board.
 
 **`cases` is not sorted and not complete while `evaluating`.** It is "the
 results that have come back"; `index` is the only ordering to trust.
@@ -1454,11 +1461,13 @@ rejected.
 
 - **One row per player**: their last **finished** (`status: "done"`)
   submission. A run still `evaluating` is not ranked — a partial sum is not a
-  score (X49).
+  score (X49). `compile_failed` and `evaluation_failed` submissions are skipped.
 - **A player whose every submission is CE is absent**, not zero: they never
-  submitted anything that ran.
+  submitted anything that ran. A player whose latest valid submission was
+  `evaluation_failed` keeps their earlier valid submission on the board.
 - **Zero is a real score.** A submission that ran and answered every case
-  wrongly is on the board with `score: 0` (X15).
+  wrongly is on the board with `score: 0` (X15). An evaluation failure is not a
+  score at all and is not listed.
 - **Ties share a rank** and the next rank skips: `1, 1, 3`.
 - `status` has the same four values as a problem's phase (§2).
 - `me` is `null` when anonymous or when I am not on the board.
@@ -1514,9 +1523,13 @@ empty page.
 **When `done`, the row shape is identical to the live ladder** — the same
 component renders both. Only the numbers come from a different batch.
 
-**Who is on it.** Only submissions that were re-run: the last non-CE
-submission of each player, evaluated before the system test started. A
-submission accepted after `endsAt` is on the live ladder but not here (X19).
+**Who is on it.** Only submissions that were re-run: the last non-CE and
+non-`evaluation_failed` submission of each player as of `endsAt` (the same
+`submitted_at <= endsAt` cut the system test uses), with its system-test batch
+complete. A submission accepted after `endsAt` is on the live ladder but not
+here (X19). A batch that is still running, has a missing case, or has any
+`evaluation_failed` case is not complete and does not appear — missing cases
+are not zero.
 
 **`rank` is frozen at publish time**, not recomputed per request.
 
@@ -1534,7 +1547,6 @@ endpoints.
   "cases": 3000,
   "submissions": {"total": 10, "done": 3, "running": 1},
   "startedAt": "2026-11-28T18:00:00Z",
-  "deadlineAt": "2026-11-29T00:00:00Z",
   "finishedAt": null
 }
 ```
@@ -1548,11 +1560,14 @@ endpoints.
 
 - `cases` is `systemTest.seeds.length` — the number of instances per
   submission, so a client does not have to read the pack.
-- `deadlineAt` is `endsAt + systemTest.timeoutMs` (default 6 hours). **When it
-  passes the server stops waiting** and publishes what arrived (X46); cases
-  that never came back have no row at all, so their score is *missing*, not
-  zero.
-- `startedAt` / `finishedAt` / `deadlineAt` are `null` until they exist.
+- `submissions` counts this track's submissions only: `total` is every
+  submission with a system-test batch, `done` finished batches, `running`
+  pending or running ones. Counts are scoped to the `{track}` in the path.
+- **No deadline.** The system test runs to natural completion and then freezes
+  the final board. Unfinished submissions do not enter the final board — a
+  missing case is not zero. A stalled problem stays `ending` until an operator
+  repairs it; there is no `deadlineAt` field and no `rolled_back` status.
+- `startedAt` / `finishedAt` are `null` until they exist.
 
 **Errors** — `404 problem_not_found`, `404 track_not_found`.
 
@@ -1615,35 +1630,49 @@ holding.
 {
   "evaluationId": "42",
   "key": "kZ8xN3qR7tY2wV5m",
-  "files": {
-    "judge.py": "…",
-    "renju.py": "…",
-    "statement.md": "…",
-    "template.py": "…",
-    "player_a.py": "…",
-    "player_b.py": "…",
-    "heurena.json": "{\"seed\": \"9f3c8a1b2d4e5f60718293a4b5c6d7e8\"}"
+  "judge": {
+    "entry": "judge.py",
+    "files": {
+      "judge.py": "…",
+      "renju.py": "…",
+      "heurena.json": "{\"seed\": \"9f3c8a1b2d4e5f60718293a4b5c6d7e8\", \"budget\": {\"judgeWallMs\": 155000}}"
+    }
   },
-  "entry": "judge.py",
-  "killLimits": { "wallMs": 80000, "memMb": 1024 },
+  "players": {
+    "a": {"source": "…", "language": "python", "modelRef": null, "resources": ["renju.py"]},
+    "b": {"source": "…", "language": "cpp", "modelRef": null, "resources": ["renju.py"]}
+  },
+  "models": [],
+  "limits": {"cpuMs": 10000, "wallMs": 60000, "playerMemMb": 512, "procLimit": 8},
+  "judgeMemMb": 64,
+  "evaluationWallMs": 160000,
+  "judgeWallMs": 155000,
   "maxPlayers": 2
 }
 ```
 
+For the full per-field semantics see the sandbox contract
+(`heurena-sandbox/docs/协议设计.md`) §3.1.
+
 | Field | Notes |
 |---|---|
 | `evaluationId` | The record's id, as a string. A label; not a credential. |
-| `key` | The identity of **this dispatch**. Goes back in `/result`. |
-| `files` | Every pack file, plus one per player, plus `heurena.json`. |
-| `entry` | Which file the sandbox runs. |
-| `killLimits.wallMs` | The whole evaluation. `2 × limits.wallMs + 5000` (`packs.evaluation_wall_ms`). |
-| `killLimits.memMb` | The whole evaluation: judge plus all players share one cgroup. |
-| `maxPlayers` | How many players may be alive at once. |
+| `key` | The identity of **this dispatch**. Goes back in `/result` and `/ready`. |
+| `judge.entry` | Which file the sandbox runs; must be one of `judge.files`. |
+| `judge.files` | The pack's judge entry, its declared `resources`, and the platform-written `heurena.json` (`{"seed", "budget": {"judgeWallMs"}}`). Never any player's code. |
+| `players.<side>` | `source`, `language` (`python`/`cpp`/`c`), `modelRef` (sha256 or null), `resources` (file names copied into the player's directory). |
+| `models` | `[{hash, bytes}]` to prefetch; empty when there is no model. |
+| `limits` | The pack's four player limits, verbatim: `cpuMs`, `wallMs`, `playerMemMb`, `procLimit`. |
+| `judgeMemMb` | The judge's memory ceiling. |
+| `evaluationWallMs` | The evaluation's total wall clock — the pack's required `limits.evaluationMs` (both kinds; no default). |
+| `judgeWallMs` | `evaluationWallMs − 5000` (the judge's finishing margin). The judge reads it from `heurena.json` and sets its own deadline there. |
+| `maxPlayers` | How many players may be alive at once (1 for engineering, 2 for versus). |
 
 **The `Date` header on a 200 is the dispatch moment**, not the moment the
-response was written. It is how the sandbox knows when its deadline started.
-Exactly one `Date` header is sent; a second one would make clients read the
-wrong value.
+response was written. Exactly one `Date` header is sent; a second one would
+make clients read the wrong value. The dispatch key's deadline is
+`dispatch + 120s (delivery) + evaluationWallMs + 60s (upload)`, and `/ready`
+re-anchors both the moment and that deadline when models have been fetched.
 
 **204** — nothing to do. No body. The hold expired.
 
@@ -1652,6 +1681,36 @@ wrong value.
 | Status | `code` | When |
 |---|---|---|
 | 401 | `unauthorized` | Missing or unknown bearer token |
+
+### POST `/api/sandbox/ready`
+
+**sandbox** · Re-anchor the dispatch moment after model prefetch.
+
+Called only when the `/work` payload carried a non-empty `models` manifest.
+The moment travels in the **body**, not the `Date` header.
+
+**Body**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `key` | string | yes | The key from `/work` |
+
+**200**
+
+```json
+{ "ok": true, "startedAt": "2026-11-19T10:00:00Z" }
+```
+
+`startedAt` is the new dispatch moment; the sandbox uses it as the evaluation
+clock's zero point. Every call re-anchors (there is no "already ready" state).
+
+**Errors**
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | Body is not a JSON object, or `key` is missing |
+| 401 | `unauthorized` | Missing or unknown bearer token |
+| 409 | `key_expired` | The key is unknown, was reclaimed, or a restart invalidated it |
 
 ### POST `/api/sandbox/result`
 
@@ -1663,17 +1722,32 @@ wrong value.
 |---|---|---|---|
 | `key` | string | yes | The key from `/work` |
 | `ok` | boolean | yes | See below |
-| `outcome` | object | when `ok: true` | The judge's answer. Must contain `result`, one of `a_win` / `b_win` / `draw` / `a_violation` / `b_violation`. At most 1 MiB. Stored verbatim. |
+| `outcome` | object | when `ok: true` | The judge's answer. Versus needs `result` (`a_win`/`b_win`/`draw`/`a_violation`/`b_violation`), `reason`, `aTags`, `bTags`; engineering needs `score`, `reason`, `tags`. At most 1 MiB. Stored verbatim; the platform reads `result` (versus) and the two responsibility keys below. |
 | `error` | object | when `ok: false` | `{ "kind": "...", "detail": "..." }` |
+
+**Responsibility keys in an outcome.** The platform understands two optional
+keys besides the kind's own fields (all other pack fields pass through and are
+not interpreted): `compileFailed` (this submission failed to compile) and
+`evaluationFailed` (the judge or pack failed to evaluate this case). A truthy
+`evaluationFailed` makes the case an evaluation failure:
+
+- engineering: the case is recorded as `evaluation_failed` (score 0, not summed,
+  not retried); a contest submission enters the terminal `evaluation_failed`
+  status, a system-test batch stays incomplete and is excluded from the final
+  board.
+- versus: the game has no verdict — `versus_records.outcome` stays NULL, no
+  rating moves, no submission freezes. Such games count toward the
+  three-consecutive-failure streak, so three in a row abort the match with
+  `repeated_failure`.
 
 `ok: false` covers two unrelated situations:
 
 | `error.kind` | Meaning | What the server does |
 |---|---|---|
-| `insufficient_memory` | The sandbox declined to start the task. Nothing ran. | Puts the record back in the pool and cools this machine down for 5 seconds. |
-| anything else | The task ran and failed: `wall_killed`, `judge_crashed`, `mem_killed`, `no_outcome`, `bad_outcome`. | Settles the record as a failed evaluation. The match starts a replacement game. |
+| `insufficient_memory` | The sandbox declined to start the task. Nothing ran. | Puts the record back in the pool and cools this machine down for 5 seconds (`refusals`). |
+| `wall_killed`, `mem_killed`, `judge_crashed`, `no_outcome`, `bad_outcome`, `internal_error`, `key_duplicate`, or any other kind | The task ran and failed, or the platform/pack could not evaluate it. | Settles the record as an evaluation failure: the record finishes and the problem type records it where its rules say (engineering: `evaluation_failed`; versus: no verdict). The match starts a replacement game; three in a row abort it. |
 
-Treating the second as a refusal would re-dispatch it every five seconds
+Treating any non-refusal as a refusal would re-dispatch it every five seconds
 forever.
 
 **200**
@@ -1686,6 +1760,17 @@ Also returned for a **duplicate**: the same key arriving twice is accepted and
 ignored, not rejected. Answering 409 would make the sandbox log a rejection for
 something that succeeded.
 
+**200, unusable outcome**
+
+```json
+{ "ok": true, "accepted": false, "note": "outcome did not satisfy the platform contract; the game was settled as a failed evaluation" }
+```
+
+The outcome failed the platform's validation (for versus: missing `result`,
+`reason`, `aTags`/`bTags` or malformed). It is settled as an evaluation failure
+rather than retried; returning 5xx would make the sandbox retry the same bad
+payload and eventually loop through reclaim.
+
 **Errors**
 
 | Status | `code` | When |
@@ -1693,7 +1778,7 @@ something that succeeded.
 | 400 | `bad_request` | Body is not a JSON object, or `key` is missing |
 | 401 | `unauthorized` | Missing or unknown bearer token |
 | 409 | `key_expired` | The key is unknown, was reclaimed after its deadline, or belongs to a dispatch that a restart invalidated |
-| 500 | `internal_error` | No handler registered for the problem's kind, or the outcome failed validation |
+| 500 | `internal_error` | No handler registered for the problem's kind |
 
 **A `409` means "drop this result"**, not "retry". The evaluation has been
 re-dispatched under a new key, and this answer is for a run nobody is waiting
@@ -1765,7 +1850,6 @@ no command-line flag for most of them.
 | Constant | Default | Effect |
 |---|---|---|
 | `max_running_per_problem` | 1 | How many matches may run per **problem per track**. Not global: different problems, and different tracks of one problem, run in parallel. |
-| `key_grace_seconds` | 30 | How long a result may arrive after the evaluation's wall clock. |
 | `tick_seconds` | 1.0 | How often the scheduler runs. It is a backstop, not the main path. |
 | `long_poll_hold_seconds` | 30 | How long `/work` holds an empty poll. |
 | `long_poll_retry_seconds` | 1.0 | How often the holding poll re-checks for work. |
@@ -1775,10 +1859,22 @@ no command-line flag for most of them.
 | `secure_cookies` | false | Set by `--secure-cookies`. |
 | `SANDBOX_ONLINE_WINDOW_SECONDS` | 60 | How recently a sandbox must have polled to count as online. In `dispatch/api.py`, not `config.py`. |
 
+### Platform dispatch constants (`dispatch/api.py`)
+
+| Constant | Value | Effect |
+|---|---|---|
+| `DELIVERY_WALL_MS` | 120000 | Delivery segment included in every dispatch key's lifetime: covers fetching the task and any model prefetch before `/ready`. |
+| `UPLOAD_WALL_MS` | 60000 | Upload segment included in the key lifetime: covers the `/result` retry backoff and connection/read margin. |
+| `TAIL_MS` | 5000 | Judge finishing margin: `judgeWallMs = evaluationWallMs − TAIL_MS`. |
+
+A dispatch key lives `DELIVERY_WALL_MS + evaluationMs + UPLOAD_WALL_MS`.
+
 ### Derived from the problem pack
 
 | Value | Formula | Where |
 |---|---|---|
-| `killLimits.wallMs` | `packs.evaluation_wall_ms(limits)` = `2 × limits.wallMs + 5000` | `/work` |
-| `killLimits.memMb` | `meta.json:totalMemoryMb`, unmodified | `/work` |
+| `evaluationWallMs` | `limits.evaluationMs` from `meta.json` (required; no default; both kinds) | `/work`, `/ready` |
+| `judgeWallMs` | `evaluationWallMs − TAIL_MS`; also written into `heurena.json` as `budget.judgeWallMs` | `/work` |
+| `limits` | `meta.json:limits`'s four player fields, unmodified | `/work` |
+| `judgeMemMb` | `meta.json:judgeMemMb`, default 64 | `/work` |
 | `maxPlayers` | Written by the problem type when it creates the record | `/work` |

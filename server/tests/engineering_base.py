@@ -42,7 +42,8 @@ def meta(**overrides):
         "startsAt": "2026-01-01T00:00:00Z",
         "endsAt": "2027-01-01T00:00:00Z",
         "limits": {"cpuMs": 2000, "wallMs": 4000,
-                   "playerMemMb": 128, "procLimit": 4},
+                   "playerMemMb": 128, "procLimit": 4,
+                   "evaluationMs": 60000},
         "judgeMemMb": 64,
         "tracks": [{"id": "main", "name": "正式赛道"}],
         "seeds": ["0", "1", "2", "3", "4"],
@@ -194,5 +195,5 @@ class EngineeringCase(unittest.TestCase):
         judge.create_records(
             self.cur, submission=store.submission(self.cur, submission_id),
             pack=pack, phase=store.PHASE_SYSTEM,
-            seeds=pack.system_test[0], now=NOW, limit=4)
+            seeds=pack.system_test, now=NOW, limit=4)
         return self.records_of(submission_id, phase=store.PHASE_SYSTEM)

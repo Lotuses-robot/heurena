@@ -13,6 +13,7 @@ import type {
     EngineeringSubmissionList,
     SystemTestProgress,
 } from "./types";
+import { statusLabel } from "./types";
 import type { ProblemDetail } from "../shared/types";
 import { CODE_MAX_BYTES } from "../shared/constants";
 import { isEngineeringSubmitError, type EngineeringActionResult } from "./actions";
@@ -168,7 +169,7 @@ function MySubmissionPanel({ id, track, live }: { id: string, track: string, liv
         <table>
             <tbody>
                 <TableRow a='Status' b={
-                    <Link to={`/problem/${id}/${track}/submission/${my.id}`}>{my.status}</Link>
+                    <Link to={`/problem/${id}/${track}/submission/${my.id}`}>{statusLabel(my.status)}</Link>
                 } />
                 <TableRow a='Score' b={
                     <>
@@ -400,7 +401,6 @@ function FinalPending({ progress, phase }: { progress: SystemTestProgress | null
                     <TableRow a='Submissions' b={`${s.done} / ${s.total}`} />
                     <TableRow a='Running' b={String(s.running)} />
                     <TableRow a='Started' b={progress.startedAt ? when(progress.startedAt) : '—'} />
-                    <TableRow a='Deadline' b={progress.deadlineAt ? when(progress.deadlineAt) : '—'} />
                     <TableRow a='Finished' b={progress.finishedAt ? when(progress.finishedAt) : '—'} />
                 </tbody>
             </table>
@@ -662,7 +662,7 @@ function HistoryTable({ id, track, submissions }: {
                             </th>
                             <th>{when(s.submittedAt)}</th>
                             <th>{s.language}</th>
-                            <th>{s.status}</th>
+                            <th>{statusLabel(s.status)}</th>
                             {/* `…` 是「未完成的状态」（§2.2）：评测中的分数是部分和。 */}
                             <th>{s.status === 'evaluating' ? `${score(s.score)}…` : score(s.score)}</th>
                             <th>{`${s.casesDone} / ${s.casesTotal}`}</th>

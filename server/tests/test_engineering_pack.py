@@ -20,6 +20,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(__file__))
 
 from heurena_server.core import packs
+import pack_fixture
 
 
 def write(root, name, content):
@@ -37,7 +38,8 @@ def meta(**overrides):
         "startsAt": "2026-01-01T00:00:00Z",
         "endsAt": "2027-01-01T00:00:00Z",
         "limits": {"cpuMs": 2000, "wallMs": 4000,
-                   "playerMemMb": 128, "procLimit": 4},
+                   "playerMemMb": 128, "procLimit": 4,
+                   "evaluationMs": 60000},
         "seeds": ["0", "1"],
     }
     base.update(overrides)
@@ -89,10 +91,10 @@ class TestEngineeringRules(PackCase):
         self.write_meta()
         self.assertIsNone(packs.load_pack(self.pack).system_test)
 
-    def test_a_system_test_timeout_is_kept(self):
+    def test_a_system_test_keeps_its_seeds_only(self):
         self.write_meta(systemTest={"seeds": ["9"], "timeoutMs": 60000})
         st = packs.load_pack(self.pack).system_test
-        self.assertEqual(st, (("9",), 60000))
+        self.assertEqual(st, ("9",))
 
     def test_many_tracks_load(self):
         """X20 (revised 2026-11-29): 1..MAX_TRACKS tracks, all sharing seeds.
@@ -132,9 +134,8 @@ class TestEngineeringRules(PackCase):
 
 class TestShippedPack(unittest.TestCase):
     def test_the_example_pack_loads(self):
-        directory = os.path.join(
-            os.path.dirname(__file__), "..", "problems", "sum-engineering")
-        pack = packs.load_pack(os.path.normpath(directory))
+        directory = pack_fixture.pack_dir("sum-engineering")
+        pack = packs.load_pack(directory)
         self.assertEqual(pack.kind, "engineering")
         self.assertTrue(pack.seeds)
         self.assertIsNotNone(pack.system_test)

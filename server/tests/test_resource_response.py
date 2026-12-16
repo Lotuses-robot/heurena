@@ -18,7 +18,9 @@ from heurena_server import config as config_module
 from heurena_server.api.app import ALL_SCHEMAS, create_app
 from heurena_server.core import accounts, db
 
-PACKS = os.path.join(os.path.dirname(__file__), "..", "problems")
+import pack_fixture
+
+PACKS = pack_fixture.packs_dir()
 
 
 class ResourceFileCase(unittest.TestCase):

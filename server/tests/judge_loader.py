@@ -25,7 +25,9 @@ import sys
 import types
 import unittest
 
-PACKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "problems")
+import pack_fixture
+
+PACKS = pack_fixture.packs_dir()
 
 
 def rpc_client():

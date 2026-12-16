@@ -12,13 +12,11 @@ What it checks, and why each one has earned its place:
 2. **The judge can be imported without running.** This is the entry-point
    convention (see `_load_judge`), and it is the difference between "has
    tests" and "cannot be tested".
-3. **The budget arithmetic.** `meta.json`'s `limits` against each other: a
-   player `wallMs` whose doubled value is not above it plus reporting time
-   never fires, and a hung player takes the whole evaluation down as
-   `wall_killed` instead of losing the game. (The memory arithmetic that used
-   to live here is gone: each player has its own box with its own limit, so
-   the fields no longer have to add up. `packs` checks their own bounds at
-   load time.)
+3. **The budget shape.** `meta.json`'s `limits.evaluationMs` must be a
+   positive integer; `packs.load_pack` already enforces that. `wallMs < 4 x
+   cpuMs` is warned about because the wall clock is then doing the work the
+   CPU limit should. No budget inequality is checked: the author accounts for
+   the total budget themselves.
 4. **The outcome contract.** `result`, `reason`, `aTags`, `bTags`. A judge
    missing any of them produces an unusable answer, and until recently that
    wedged the match permanently.
@@ -315,15 +313,10 @@ def _check_budget(pack: packs.Pack, judge, report: Report) -> None:
     judge's `LIMITS` is only compared against them as a **warning** if it
     still exists (it is going away, §三 of the contract).
 
-    The arithmetic that has to hold, per the contract §1.2:
-
-        evaluationWallMs  >  packs.EVALUATION_WALL_MULTIPLE x limits.wallMs
-
-    A player whose wall clock is larger than the evaluation's never fires; the
-    outer clock kills the whole evaluation as `wall_killed` and nobody is
-    blamed. `checkpack` used to compute the evaluation's clock from
-    `estimatedDurationMs`; `/work` now sends `evaluationWallMs` explicitly, so
-    this is the one place that decides it and the one place that checks it.
+    `limits.evaluationMs` is required by `packs.load_pack` and is only
+    validated for shape there: no budget inequality is enforced here because
+    the author computes the budget themselves (D15/T7). A budget that does not
+    fit the evaluation is exposed at runtime as `wall_killed`.
 
     Memory needs no cross-check any more. Each player has its own box with its
     own `--cg-mem = playerMemMb`, so two players cannot crowd each other or the
@@ -336,21 +329,9 @@ def _check_budget(pack: packs.Pack, judge, report: Report) -> None:
     wall = limits["wallMs"]
     cpu = limits["cpuMs"]
 
-    evaluation_wall = packs.evaluation_wall_ms(limits)
-    if not evaluation_wall > packs.EVALUATION_WALL_MULTIPLE * wall:
-        # Cannot happen with the derived value (the overhead term guarantees
-        # it), so this fires only if `packs.evaluation_wall_ms` is changed to
-        # drop that term -- the assertion is here so that change cannot ship
-        # silently.
-        report.error(
-            f"the evaluation clock ({evaluation_wall} ms) is not above "
-            f"{packs.EVALUATION_WALL_MULTIPLE} x limits.wallMs={wall}. A hung "
-            f"player would never be caught. This is a bug in "
-            f"`packs.evaluation_wall_ms`, not in the pack.")
-    else:
-        report.ok(
-            f"a hung player is caught at {wall} ms, inside the evaluation's "
-            f"{evaluation_wall} ms")
+    report.ok(
+        f"the evaluation budget is declared as limits.evaluationMs="
+        f"{pack.evaluation_ms} ms")
 
     if wall < cpu * 4:
         report.warn(

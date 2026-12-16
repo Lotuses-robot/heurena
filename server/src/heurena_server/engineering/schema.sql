@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS engineering_submissions (
   -- lines, and the same X24 argument that hides per-case results hides this.
   compile_error   TEXT,
 
-  CHECK (status IN ('evaluating','done','compile_failed')),
+  CHECK (status IN ('evaluating','done','compile_failed','evaluation_failed')),
   CHECK (st_status IS NULL OR st_status IN ('pending','running','done'))
 );
 
@@ -80,10 +80,10 @@ CREATE TABLE IF NOT EXISTS engineering_case_results (
                 REFERENCES engineering_submissions(id) ON DELETE CASCADE,
   phase         TEXT    NOT NULL,      -- 'contest' / 'system'
   case_index    INTEGER NOT NULL,      -- index into the pack's seed list
-  verdict       TEXT    NOT NULL,      -- 'ok' / 'failed'
+  verdict       TEXT    NOT NULL,      -- 'ok' / 'failed' / 'evaluation_failed'
   score         INTEGER NOT NULL,      -- 0 when failed
   CHECK (phase IN ('contest','system')),
-  CHECK (verdict IN ('ok','failed')),
+  CHECK (verdict IN ('ok','failed','evaluation_failed')),
   PRIMARY KEY (submission_id, phase, case_index)
 );
 
@@ -142,15 +142,14 @@ CREATE TABLE IF NOT EXISTS engineering_final (
 -- state is stored, never inferred. A row means `endsAt` has passed; `phase`
 -- says how far the wind-down got.
 --
--- `system_test_deadline_at` is written once at start (X46), not recomputed:
--- `endsAt + systemTest.timeoutMs` (default 6 h). Without it a platform whose
--- sandboxes are all gone would sit in `ending` for ever.
+-- There is no deadline column: the system test runs to natural completion,
+-- and a stalled wait is a platform bug repaired by the operator (X46 was
+-- abolished by D15).
 CREATE TABLE IF NOT EXISTS engineering_problem_state (
   problem_id              TEXT PRIMARY KEY REFERENCES problems(id),
   phase                   TEXT NOT NULL,   -- 'ending' / 'ended'
   system_test_started_at  TEXT,
   system_test_done_at     TEXT,
-  system_test_deadline_at TEXT,
   CHECK (phase IN ('ending','ended'))
 );
 

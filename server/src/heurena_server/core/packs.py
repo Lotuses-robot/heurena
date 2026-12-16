@@ -84,29 +84,6 @@ DEFAULT_JUDGE_MEM_MB = 64
 MIN_PLAYER_MEM_MB = 64
 MAX_PLAYER_MEM_MB = 4096
 
-#: How much wall clock the whole evaluation gets, as a multiple of one player's
-#: `limits.wallMs`, plus a fixed allowance for the judge to report.
-#:
-#: **The same number in two places is the bug this constant prevents.** The
-#: contract's rule is `evaluationWallMs > 2 x limits.wallMs`, `/work` has to
-#: send the value it checked, and `checkpack` has to check the value `/work`
-#: sends -- so both read this function.
-#:
-#: The multiple is two because the players run concurrently: each gets its own
-#: `wallMs` from its own start, so the outer clock has to be at least their
-#: max. The overhead is what makes the comparison **strict**: after the slower
-#: player is stopped, the judge still has to notice, collect the facts and
-#: answer. A value of exactly `2 x wallMs` would leave that reporting inside
-#: the players' own budget, and a judge that finishes just as the last player
-#: times out would be killed before it could say which player hung -- the
-#: record would say `wall_killed` and blame nobody.
-EVALUATION_WALL_MULTIPLE = 2
-
-#: The judge's reporting window, in milliseconds, on top of the players' max.
-#: It is `checkpack`'s old `REPORT_OVERHEAD_MS`: the number that was already
-#: being subtracted when the comparison lived on the other side.
-EVALUATION_REPORT_OVERHEAD_MS = 5_000
-
 #: The problem types a pack may declare. Each one has its own tables and its
 #: own handler; `problems.kind` has a CHECK mirroring this list, which is why a
 #: new kind is a schema migration and not just a line here.
@@ -162,14 +139,12 @@ class Pack:
     #: such list -- the two kinds are checked against opposite rules below.
     seeds: tuple[str, ...] = ()
 
-    #: An engineering pack's after-the-contest re-run, if it declares one.
-    #:
-    #: `(seeds, timeout_ms)`: a second seed list, and how long the whole system
-    #: test may run past `endsAt` before it is force-finished (X46). `None`
-    #: timeout means "use the default", which belongs to the engineering type
-    #: and not to the loader. `None` for the field itself means "no system
-    #: test", which is a different statement from an empty seed list.
-    system_test: tuple[tuple[str, ...], int | None] | None = None
+    #: An engineering pack's after-the-contest re-run seeds, if it declares one.
+    system_test: tuple[str, ...] | None = None
+
+    #: The whole evaluation's wall-clock budget, in milliseconds. Required in
+    #: `meta.json`'s `limits` for every pack.
+    evaluation_ms: int = 0
 
     #: Memory the judge process may use, in MB. Optional in `meta.json`,
     #: defaulting to `DEFAULT_JUDGE_MEM_MB`.
@@ -288,6 +263,7 @@ def load_pack(directory: str) -> Pack:
     # unexpected crash instead of the name of the field.
 
     limits = _limits(raw["limits"])
+    evaluation_ms = _evaluation_ms(raw["limits"])
     judge_mem_mb = _judge_mem_mb(raw.get("judgeMemMb"))
 
     for field in ("statement", "judge"):
@@ -323,6 +299,7 @@ def load_pack(directory: str) -> Pack:
         view=view,
         stats_tags=tuple(stats_tags),
         judge_mem_mb=judge_mem_mb,
+        evaluation_ms=evaluation_ms,
         fingerprint=fingerprint(directory),
         directory=directory,
         tracks=_tracks(raw.get("tracks")),
@@ -330,7 +307,7 @@ def load_pack(directory: str) -> Pack:
 
 
 def _seeds_and_system_test(
-        kind: str, raw: dict) -> tuple[tuple[str, ...], tuple[tuple[str, ...], int | None] | None]:
+        kind: str, raw: dict) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
     """Validate the fields only an engineering pack may have.
 
     The two kinds are checked against **opposite** rules, and both directions
@@ -390,13 +367,7 @@ def _seeds_and_system_test(
         # the field two spellings and only one of them obvious at a glance.
         raise LoadError("systemTest must declare seeds, or be left out entirely")
     st_seeds = _seed_list("systemTest.seeds", system_test["seeds"])
-
-    timeout = system_test.get("timeoutMs")
-    if timeout is not None and (
-            not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0):
-        raise LoadError(
-            f"systemTest.timeoutMs must be a positive integer, got {timeout!r}")
-    return seeds, (st_seeds, timeout)
+    return seeds, st_seeds
 
 
 def _seed_list(field: str, raw: object) -> tuple[str, ...]:
@@ -469,6 +440,18 @@ def _limits(raw: object) -> dict[str, int]:
     return result
 
 
+def _evaluation_ms(raw: object) -> int:
+    if not isinstance(raw, dict):
+        raise LoadError(f"limits must be an object, got {type(raw).__name__}")
+    if "evaluationMs" not in raw:
+        raise LoadError("limits is missing evaluationMs")
+    value = raw["evaluationMs"]
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise LoadError(
+            f"limits.evaluationMs must be a positive integer, got {value!r}")
+    return value
+
+
 def _judge_mem_mb(raw: object) -> int:
     """Validate `meta.json`'s optional `judgeMemMb`, defaulting to 64.
 
@@ -484,22 +467,9 @@ def _judge_mem_mb(raw: object) -> int:
     return raw
 
 
-def evaluation_wall_ms(limits: dict[str, int]) -> int:
-    """The whole evaluation's wall clock, from one player's.
-
-    **The one definition.** `/work` sends this; `checkpack` checks it; the
-    record's deadline is computed from it. Three places that used to derive
-    the number differently (`estimatedDurationMs x 2`, `LIMITS.wallMs`, and a
-    deadline in `dispatch`) are now one function.
-    `estimatedDurationMs` itself is gone from the pack format (X22): it was the
-    third clock, and the derivative below never actually used it.
-
-    It is `EVALUATION_WALL_MULTIPLE x wallMs + EVALUATION_REPORT_OVERHEAD_MS`,
-    which is strictly greater than `2 x wallMs` -- the contract's rule, and
-    the reason the overhead term exists rather than a bare multiple.
-    """
-    return (EVALUATION_WALL_MULTIPLE * limits["wallMs"]
-            + EVALUATION_REPORT_OVERHEAD_MS)
+def evaluation_wall_ms(pack: Pack) -> int:
+    """The whole evaluation's wall-clock budget declared by the pack."""
+    return pack.evaluation_ms
 
 
 def _check_all_files_readable(directory: str) -> None:

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 
-from heurena_server.core import clock, events
+from heurena_server.core import events
 from heurena_server.core import packs as packs_module
 from heurena_server.engineering import judge, store
 
@@ -36,17 +36,6 @@ log = logging.getLogger(__name__)
 
 #: What this type answers to in `problems.kind` and in the registries.
 KIND = "engineering"
-
-#: How long the whole system test may run past `endsAt` when the pack does not
-#: declare `systemTest.timeoutMs` (X46).
-#:
-#: Six hours is the AHC-shaped number: a 3000-case re-run at a few seconds per
-#: case against a handful of sandboxes. Too short and a slow-but-healthy run is
-#: cut off; there is no correct value, only a bound that stops the platform
-#: sitting in `ending` for ever when every sandbox is gone. A pack that knows
-#: better declares its own.
-DEFAULT_SYSTEM_TEST_TIMEOUT_SECONDS = 6 * 60 * 60
-
 
 def on_load(cur, *, pack, now: str) -> None:
     """Register the system test for this problem's end time.
@@ -71,7 +60,6 @@ def on_end(cur, *, problem_id: str, now: str) -> bool:
         no row                  -> start it, answer False (nothing done yet)
         phase == 'ended'        -> True (this event is finished)
         every case answered     -> freeze, answer True
-        deadline passed         -> freeze what we have, answer True (X46)
         anything else           -> False (still running; ask next tick)
 
     `phase == 'ended'` is checked first so a crash after `_finish` cannot make
@@ -88,18 +76,6 @@ def on_end(cur, *, problem_id: str, now: str) -> bool:
 
     if _system_test_done(cur, problem_id=problem_id):
         _finish(cur, problem_id=problem_id, now=now)
-        return True
-
-    deadline = state["system_test_deadline_at"]
-    if deadline is not None and now >= deadline:
-        # X46. Every sandbox could be offline; without this the problem would
-        # read `ending` for ever. Cases that never came back simply have no
-        # row in `engineering_case_results` -- their score is *missing*, not
-        # zero, and the final board is built from what did arrive.
-        log.warning(
-            "system test for %s passed its deadline %s; freezing what is in",
-            problem_id, deadline)
-        _finish_early(cur, problem_id=problem_id, now=now)
         return True
 
     return False
@@ -144,18 +120,15 @@ def _start_system_test(cur, *, problem_id: str, now: str) -> None:
         # dispatched anyway (`/work` would 500), so the honest move is to mark
         # the wind-down done with no records rather than sit in `ending`.
         log.error("system test for %s: the pack is unreadable", problem_id)
-        _write_state(cur, problem_id=problem_id, now=now, deadline=now)
+        _write_state(cur, problem_id=problem_id, now=now)
         cur.execute(
             "UPDATE engineering_problem_state SET phase='ended',"
             " system_test_done_at=? WHERE problem_id=?", (now, problem_id))
         return
 
-    timeout_seconds = _timeout_seconds(pack)
-    deadline = clock.plus(now, seconds=timeout_seconds)
-
     # 1. The marker. Written first, in this transaction, so the "already
     #    started" test and the work it announces cannot disagree.
-    _write_state(cur, problem_id=problem_id, now=now, deadline=deadline)
+    _write_state(cur, problem_id=problem_id, now=now)
 
     # 2. The work: each player's last non-CE submission made **before
     #    `endsAt`**, re-run on the system seeds. A submission after the end
@@ -170,7 +143,7 @@ def _start_system_test(cur, *, problem_id: str, now: str) -> None:
     if pack.system_test is None:
         return
 
-    system_seeds, _declared_timeout = pack.system_test
+    system_seeds = pack.system_test
     # **Every track, not `pack.tracks[0]`.** Both tracks share the same seed
     # list and the same end time, but each has its own players and its own
     # final board (`engineering_final` is keyed by problem AND track). Walking
@@ -210,28 +183,13 @@ def _pack_track_ids(pack) -> list[str]:
     return [track["id"] for track in pack.tracks]
 
 
-def _write_state(cur, *, problem_id: str, now: str, deadline: str) -> None:
+def _write_state(cur, *, problem_id: str, now: str) -> None:
     cur.execute(
         "INSERT INTO engineering_problem_state"
-        " (problem_id, phase, system_test_started_at, system_test_deadline_at)"
-        " VALUES (?, 'ending', ?, ?)",
-        (problem_id, now, deadline),
+        " (problem_id, phase, system_test_started_at)"
+        " VALUES (?, 'ending', ?)",
+        (problem_id, now),
     )
-
-
-def _timeout_seconds(pack) -> int:
-    """How long the system test may run past `endsAt` (X46).
-
-    The pack's `systemTest.timeoutMs` when it declares one, otherwise the
-    default. Milliseconds in the pack, seconds to the clock -- the conversion
-    lives here so no caller has to know which unit it holds.
-    """
-    if pack.system_test is None:
-        return DEFAULT_SYSTEM_TEST_TIMEOUT_SECONDS
-    _seeds, timeout_ms = pack.system_test
-    if timeout_ms is None:
-        return DEFAULT_SYSTEM_TEST_TIMEOUT_SECONDS
-    return max(1, timeout_ms // 1000)
 
 
 def _system_test_done(cur, *, problem_id: str) -> bool:
@@ -288,29 +246,19 @@ def _finish(cur, *, problem_id: str, now: str) -> None:
     retries `freeze_final`, which is idempotent (`INSERT ... ON CONFLICT DO
     NOTHING`).
     """
+    pack = pack_of(problem_id)
+    ends_at = pack.ends_at if pack is not None else _ends_at_of(cur, problem_id)
+    system_case_count = len(pack.system_test) if (
+        pack is not None and pack.system_test) else 0
     for track in _track_ids_of(cur, problem_id):
-        store.freeze_final(cur, problem_id=problem_id, track=track, now=now)
+        store.freeze_final(
+            cur, problem_id=problem_id, track=track, now=now,
+            ends_at=ends_at, system_case_count=system_case_count)
     cur.execute(
         "UPDATE engineering_problem_state SET phase='ended',"
         " system_test_done_at=? WHERE problem_id=?",
         (now, problem_id),
     )
-
-
-def _finish_early(cur, *, problem_id: str, now: str) -> None:
-    """The deadline passed with cases still out. Close out what we have (X46).
-
-    Submissions still `pending` or `running` become `done` with whatever
-    partial score they earned. A case with no row is a case with no result --
-    not a zero -- so the final board is smaller for everyone who did not
-    finish, which is the honest answer to "the sandbox never came back".
-    """
-    cur.execute(
-        "UPDATE engineering_submissions SET st_status='done'"
-        " WHERE problem_id=? AND st_status IN ('pending','running')",
-        (problem_id,),
-    )
-    _finish(cur, problem_id=problem_id, now=now)
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -346,6 +294,12 @@ def _problems_dir() -> str:
     from heurena_server.core import api as core_api
 
     return core_api._problems_dir
+
+
+def _ends_at_of(cur, problem_id: str) -> str:
+    cur.execute("SELECT ends_at FROM problems WHERE id=?", (problem_id,))
+    row = cur.fetchone()
+    return row[0] if row is not None else ""
 
 
 def _track_ids(tracks_json: str) -> list[str]:

@@ -156,13 +156,13 @@ class TestWhichCasesCount(TagsCase):
         self.assertEqual(self.tags(sid), {})
 
     def test_a_failure_with_no_outcome_credits_nothing(self):
-        """`ok:false` reaches `record_failure`, which has no answer to read."""
+        """`ok:false` reaches `record_failure`, which records evaluation_failed."""
         sid = self.start()
         rid = self.probe(sid)
         settle.record_failure(self.cur, record_id=rid)
         self.assertEqual(self.tags(sid), {})
         self.assertEqual(store.case_results(
-            self.cur, sid, phase="contest")[0]["verdict"], "failed")
+            self.cur, sid, phase="contest")[0]["verdict"], "evaluation_failed")
 
 
 class TestPhases(TagsCase):

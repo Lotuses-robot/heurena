@@ -1,6 +1,7 @@
 import { Link, useLoaderData } from "react-router";
 import { TableRow } from "../../ui/TableRow";
 import type { EngineeringCase, EngineeringSubmissionDetail } from "./types";
+import { statusLabel, verdictLabel } from "./types";
 
 /**
  * 一块词表计数排好序的一行。
@@ -137,7 +138,7 @@ export default function EngineeringSubmissionPage() {
                                                 {cases.map(c => (
                                                     <tr key={c.index}>
                                                         <th>{String(c.index)}</th>
-                                                        <th>{c.verdict}</th>
+                                                        <th>{verdictLabel(c.verdict)}</th>
                                                         <th>{c.score.toLocaleString()}</th>
                                                     </tr>
                                                 ))}
@@ -162,7 +163,7 @@ export default function EngineeringSubmissionPage() {
                         <tbody>
                             <TableRow a='Sid' b={sid} />
                             <TableRow a='By' b={submission.username} />
-                            <TableRow a='Status' b={submission.status} />
+                            <TableRow a='Status' b={statusLabel(submission.status)} />
                             <TableRow a='Score' b={submission.score.toLocaleString()} />
                             <TableRow a='Cases' b={`${submission.casesDone} / ${submission.casesTotal}`} />
                             {/* 系统测试三行只在当前提交上才有意义；其余是 null，

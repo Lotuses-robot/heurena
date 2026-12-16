@@ -27,10 +27,11 @@ from starlette.testclient import TestClient
 from heurena_server import config as config_module
 from heurena_server.api.app import ALL_SCHEMAS, create_app
 from heurena_server.core import accounts, db
+import pack_fixture
 
 #: The real pack: /work reads the judge and statement off disk on every
 #: dispatch, so a fake directory would make it fail for an unrelated reason.
-PACKS = os.path.join(os.path.dirname(__file__), "..", "problems")
+PACKS = pack_fixture.packs_dir()
 
 
 class DateCase(unittest.TestCase):

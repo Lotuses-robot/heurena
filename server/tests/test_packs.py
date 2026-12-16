@@ -42,6 +42,7 @@ def meta(**overrides):
             "wallMs": 60000,
             "playerMemMb": 512,
             "procLimit": 8,
+            "evaluationMs": 155000,
         },
     }
     base.update(overrides)
@@ -402,15 +403,13 @@ class TestEngineeringPacks(PackCase):
         self.expect_error("engineering")
 
     def test_a_system_test_block_with_seeds_loads(self):
-        pack = self.engineering(systemTest={"seeds": ["10", "20"],
-                                            "timeoutMs": 3_600_000})
-        self.assertEqual(pack.system_test, (("10", "20"), 3_600_000))
+        pack = self.engineering(systemTest={"seeds": ["10", "20"]})
+        self.assertEqual(pack.system_test, ("10", "20"))
 
-    def test_a_system_test_without_a_timeout_keeps_none(self):
-        """`None` means "the engineering type's default", which is that type's
-        to own -- the loader does not pick a number."""
-        pack = self.engineering(systemTest={"seeds": ["10"]})
-        self.assertEqual(pack.system_test, (("10",), None))
+    def test_a_legacy_system_test_timeout_is_not_parsed(self):
+        pack = self.engineering(systemTest={"seeds": ["10"],
+                                            "timeoutMs": 3_600_000})
+        self.assertEqual(pack.system_test, ("10",))
 
     def test_an_empty_system_test_is_refused(self):
         """The documented "no system test" is the absent block; `{}` would be
@@ -430,13 +429,19 @@ class TestEngineeringPacks(PackCase):
             systemTest={"seeds": ["2", "2"]})))
         self.expect_error("repeats")
 
-    def test_a_non_positive_system_test_timeout_is_refused(self):
+    def test_limits_must_declare_evaluation_ms(self):
+        limits = dict(meta()["limits"])
+        del limits["evaluationMs"]
+        write(self.pack, "meta.json", json.dumps(meta(limits=limits)))
+        self.expect_error("evaluationMs")
+
+    def test_a_non_positive_evaluation_ms_is_refused(self):
         for value in (0, -1, "60", True):
             with self.subTest(value=value):
-                write(self.pack, "meta.json", json.dumps(meta(
-                    kind="engineering", seeds=["1"],
-                    systemTest={"seeds": ["2"], "timeoutMs": value})))
-                self.expect_error("timeoutMs")
+                limits = dict(meta()["limits"])
+                limits["evaluationMs"] = value
+                write(self.pack, "meta.json", json.dumps(meta(limits=limits)))
+                self.expect_error("evaluationMs")
 
 
 class TestFingerprint(PackCase):

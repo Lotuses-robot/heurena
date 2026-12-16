@@ -110,6 +110,17 @@ def parse_outcome(raw: object) -> tuple[dict, str]:
     return raw, verdict
 
 
+def is_evaluation_failed(raw: object) -> bool:
+    """Whether the judge marked this outcome as an evaluation failure.
+
+    Such a game has no verdict: `versus_records.outcome` stays NULL, no rating
+    moves, no submission freezes, and the failure streak counts it.
+    """
+    if not isinstance(raw, dict):
+        return False
+    return bool(raw.get("evaluationFailed"))
+
+
 def violator_of(verdict: str, player_a: int, player_b: int) -> int | None:
     """Which user the verdict blames, or None for a normal result."""
     if verdict == "a_violation":

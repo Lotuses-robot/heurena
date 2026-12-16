@@ -39,7 +39,7 @@ class TestWorkPayload(EngineeringCase):
         # a dispatcher on file shape. Here the engineering resolver is the one
         # that matches this record's shape.
         return dispatch_api.work(
-            self.cur, token=TOKEN, now=NOW, grace_seconds=30,
+            self.cur, token=TOKEN, now=NOW,
             resolve_files=resolve.resolve_files)
 
     def test_the_payload_is_the_contract(self):
@@ -53,7 +53,7 @@ class TestWorkPayload(EngineeringCase):
         self.assertEqual(
             set(payload),
             {"evaluationId", "key", "judge", "players", "models", "limits",
-             "judgeMemMb", "evaluationWallMs", "maxPlayers"})
+             "judgeMemMb", "evaluationWallMs", "judgeWallMs", "maxPlayers"})
         self.assertEqual(payload["maxPlayers"], 1, "one player")
         self.assertEqual(payload["models"], [], "an engineering player has no model")
         self.assertEqual(set(payload["players"]), {"a"})

@@ -26,6 +26,7 @@ from starlette.testclient import TestClient
 from heurena_server import config as config_module
 from heurena_server.api.app import ALL_SCHEMAS, MODEL_CHUNK_BYTES, create_app
 from heurena_server.core import accounts, db
+import pack_fixture
 
 NOW = "2026-12-11T00:00:00Z"
 TOKEN = "5" * 64
@@ -47,8 +48,7 @@ class DownloadCase(unittest.TestCase):
                 " VALUES (?,?,?)", (accounts.hash_token(TOKEN), "t", NOW))
         self.app = create_app(
             db_path=":memory:", cfg=config_module.Config(),
-            problems_dir=os.path.join(
-                os.path.dirname(__file__), "..", "problems"),
+            problems_dir=pack_fixture.packs_dir(),
             conn=self.conn, models_dir=self.models)
 
     def tearDown(self):

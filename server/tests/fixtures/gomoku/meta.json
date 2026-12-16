@@ -9,7 +9,10 @@
     "cpuMs": 15000,
     "wallMs": 20000,
     "playerMemMb": 512,
-    "procLimit": 8
+    "procLimit": 8,
+    "evaluationMs": 155000
   },
-  "resources": ["template.py"]
+  "resources": [
+    "template.py"
+  ]
 }

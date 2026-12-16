@@ -105,14 +105,24 @@ bob 这份代码   = 单个 submission 的计数
 | `engineering` | `engineering_submissions` | 一次工程题提交；每份都被保留和评测，不在榜上的靠查询筛 |
 | | `engineering_case_results` | 一例的结果（contest / system 两相分开存） |
 | | `engineering_final` | 系统测试结束那一刻的最终榜副本 |
-| | `engineering_problem_state` | 工程题下沉到系统测试后的阶段与截止 |
+| | `engineering_problem_state` | 工程题下沉到系统测试后的阶段 |
 | | `engineering_jobs` | 哪条 record 在跑哪个提交的哪一例 |
+| | `engineering_submission_stats` | 一个提交按阶段计数的标签词 |
 
 **工程题的表都在 `engineering/schema.sql`，都引用 `problems(id)` / `users(id)` /
 `records(id)`**，而 core / dispatch / versus 不引用它们（`server-模块划分.md` §五）。
 `engineering_submissions` 没有 `is_active` / `frozen_at`——那是对战题的概念；
 工程题的「哪份在榜上」是「每人每赛道最新一份非编译失败的提交」这个查询，
 不是一列（X9 / X16）。
+
+**工程题的状态词表**（`engineering/schema.sql`）：
+
+- `engineering_submissions.status`：`evaluating` / `done` / `compile_failed` / `evaluation_failed`。`evaluation_failed` 是终态：竞赛中的某例评测失败（平台或题包故障，不是选手失败）时进入，不进实时榜，`current_submission`、`last_non_ce_per_player` 和 final 榜成员筛选都跳过它，作者此前有效的提交继续保留。
+- `engineering_case_results.verdict`：`ok` / `failed` / `evaluation_failed`。`failed` 是选手这一例 0 分；`evaluation_failed` 是评测失败，落 `score=0` 但不计入求和、不增加 `cases_done` / `cases_failed` 计数、不重测。
+- `engineering_submissions.st_status` 仍是 `pending` / `running` / `done`。系统测试跑到自然完成，`st_status='done'` 只在整批每例都有 `ok`/`failed` 结果且没有 `evaluation_failed` 时写入；带评测失败或缺例的提交停在未完成状态，不进 final 榜。
+- `engineering_problem_state` 只有 `phase`（`ending` / `ended`）与两个时间列；没有截止列。题目停在 `ending` 直到 `_system_test_done` 转真；卡住由站长按 L20 人工处理。
+
+**迁移 013**（`migrations/013_evaluation_failed.sql`，v12 → v13）由三处表重建组成：两个 CHECK 扩值（上述 `status` / `verdict` 新增 `evaluation_failed`）、`engineering_problem_state` 删除 `system_test_deadline_at` 列。SQLite 不能原地修改 CHECK，因此按 012 的先例重建三张表并重放已有行；外键在整个迁移期间关闭，结束后 `PRAGMA foreign_key_check` 验证无悬空引用。
 
 **`records.files` 存代码内容，不存 id。** 理由见 `server-模块划分.md` §四：这样 `/api/sandbox/work` 不需要读 `versus` 的表，也没有回调。
 
@@ -352,7 +362,7 @@ CREATE TABLE records (
   key            TEXT,                       -- 当前这次派发的 key
   sandbox_token  TEXT,                       -- 最后派给哪台
   dispatched_at  TEXT,
-  deadline_at    TEXT,                       -- 派发时刻 + 墙钟 + grace（S55）
+  deadline_at    TEXT,                       -- key 期限 = 派发时刻 + 下放 120s + evaluationMs + 上传 60s
   dispatches     INTEGER NOT NULL DEFAULT 0, -- 发出过几次
 
   created_at     TEXT    NOT NULL,
@@ -724,7 +734,7 @@ UPDATE records
    SET state        = 'dispatched',
        key          = :new_key,
        dispatched_at = :now,
-       deadline_at   = :now + :wall_ms + :grace,
+       deadline_at   = :now + 120s + evaluationMs + 60s,
        sandbox_token = :token,
        dispatches    = dispatches + 1
  WHERE id = (
@@ -750,7 +760,9 @@ RETURNING *;
 | 一条语句 | 两个并发的取任务请求只有一个能改到那行 |
 | `RETURNING *` | 拿到 `key` 和整行的字段来构建派发包 |
 
-**`grace` 从哪来**：S55 建议 30 秒，和一个长轮询周期同量级。存在配置里，不存库。
+**`deadline_at` 是这次派发的 key 期限**：派发时刻 + 下放 120 秒 + 题包声明的评测总期限 `evaluationMs` + 上传 60 秒。下放与上传是平台常量（`dispatch/api.py` 的 `DELIVERY_WALL_MS` / `UPLOAD_WALL_MS`）；`evaluationMs` 是题包 `limits` 里的必填字段，两题型共用、没有默认值。有模型的派发在 `/ready` 时把 `dispatched_at` 与 `deadline_at` 重锚到就绪时刻。
+
+**`deadline_at` 过期后 `reclaim_expired` 把记录改回 `created`、清掉 key**（见 §4.8）。这是「判断机器没回话」的路径，不算评测失败、不产生 verdict：结果迟到会拿到 409，记录被重派。
 
 **改到 0 行时**：说明此刻没有可派的，挂住等下一轮或者返回 204。
 
@@ -762,47 +774,50 @@ RETURNING *;
 {
   "evaluationId": "42",              // records.id 的字符串
   "key": "<新 key>",
-  "files": {
-    "judge.py": "<题目目录的 judge 文件>",
-    "<题目目录里的其他文件>": "...",
-    "player_a.py": "<records.files 里的内容>",
-    "player_b.py": "<records.files 里的内容>",
-    "heurena.json": "{\"seed\": \"...\"}"     // 见下
+  "judge": {
+    "entry": "<meta.json 的 judge 字段>",
+    "files": {
+      "judge.py": "<题目目录的 judge 文件>",
+      "<resources 声明的文件>": "...",
+      "heurena.json": "{\"seed\": \"...\", \"budget\": {\"judgeWallMs\": 155000}}"
+    }
   },
-  "entry": "<meta.json 的 judge 字段>",
-  "killLimits": { "wallMs": 2 * limits.wallMs + 5000, "memMb": totalMemoryMb },
+  "players": {
+    "a": {"source": "...", "language": "python", "modelRef": null, "resources": [...]},
+    "b": {"source": "...", "language": "cpp", "modelRef": null, "resources": [...]}
+  },
+  "models": [],                       // [{hash, bytes}]，无模型为空数组
+  "limits": {"cpuMs": 10000, "wallMs": 60000, "playerMemMb": 512, "procLimit": 8, "evaluationMs": 160000},
+  "judgeMemMb": 64,
+  "evaluationWallMs": 160000,         // 题包 limits.evaluationMs
+  "judgeWallMs": 155000,              // 总期限 − 5 秒收尾余量
   "maxPlayers": "<records.players 的值>"
 }
 ```
 
-**组装方式**：`records.files`（选手代码）覆盖题目目录里的同名文件。
+**`judge.files` 只含题包入口、它的 `resources` 和平台写的 `heurena.json`**，不含选手代码；选手代码只经 `players.<side>.source` 进入（Z1）。`resources` 同时挂在每个 player 上，沙箱据此复制给玩家目录。
 
-```python
-files = {**packs.read_problem_files(problem), **json.loads(record.files)}
-```
-
-题目目录里不允许有 `player_a.py` / `player_b.py` / `heurena.json` 这些保留名（题包格式文档已规定），所以覆盖只会发生在选手代码上。
-
-**`/work` 不读 `submissions` 表。** 代码内容已经在 `records.files` 里。
+**`/work` 不读 `submissions` 表。** 选手代码通过题型注入的 resolver 从 `records.files`（提交 id 引用）解析成 `players`。
 
 **`heurena.json` 是平台给 Judge 的一封信。** 里面只有平台自己的数据，不含游戏规则：
 
 ```json
-{ "seed": "9f3c8a1b2d4e5f60718293a4b5c6d7e8" }
+{ "seed": "9f3c8a1b2d4e5f60718293a4b5c6d7e8",
+  "budget": { "judgeWallMs": 155000 } }
 ```
 
-- 建局时生成，存在 `records.seed`
-- **重派时发同一个**——所以同一局跑几遍，游戏内的随机决定不变
+- `seed`：建局时生成（工程题取题包固定种子），存在 `records.seed`；**重派时发同一个**——同一局跑几遍，游戏内的随机决定不变
+- `budget.judgeWallMs`：判题程序自己的期限 = `evaluationMs − 5 秒`，judge 读它自设 deadline，在收尾余量内完成归责并调用 `finish`
 - Judge 读它、用 `random.Random(seed)` 决定谁先手（或任何它想随机化的事）
 - 题目目录里不允许有同名文件（保留文件名，和 `player_a.py` / `player_b.py` 一样）
 
-将来如果平台要告诉 Judge 更多东西（比如这一局的时限），往这个 JSON 里加字段即可，不需要抢文件名。
-
-**`Date` 响应头用 `dispatched_at` 的值，不是「现在」。** 两者差几个微秒，但语义不同——Sandbox 用这个头校准评测墙钟的起点（S80）。用错会让每次 `wall_killed` 都晚到。
+**`Date` 响应头用 `dispatched_at` 的值，不是「现在」。** 两者差几个微秒，但语义不同——Sandbox 用这个头校准评测墙钟的起点（S80）。用错会让每次 `wall_killed` 都晚到。有模型的派发在 `/ready` 应答里用 `startedAt` 给出重锚时刻。
 
 ### 4.4 结果处理：完整分支
 
 这是整个 Server 最容易出错的地方。判题机 POST 一个结果，带着它那次派发的 `key`。
+
+**`ok:false` 先按 `error.kind` 分流**：`insufficient_memory` 走拒收回池（§4.7）；其余 kind 是评测失败——record 照常置 `finished`，问题类型按自己的规则记录（工程题 case 记 `evaluation_failed`，versus 保持 `outcome` 为 NULL 的无判决），不重派、不算选手 0 分。
 
 **第一步：原子地尝试落库**
 
@@ -991,6 +1006,7 @@ UPDATE records
 | 派发 | 1 条 UPDATE | 单语句，天然原子 |
 | 正常结果 | UPDATE records + UPDATE versus_records(outcome) + 2×UPDATE ratings + UPDATE versus_records(rating_*) + UPDATE matches | **是** |
 | 违规结果 | UPDATE records + UPDATE versus_records(outcome) + UPDATE submissions + UPDATE matches | **是** |
+| 评测失败（`ok:false` 非拒收，或 outcome 带 `evaluationFailed`） | UPDATE records(finished) + 问题类型按规则记录：工程题 case 行 `evaluation_failed` / versus 留 `outcome` NULL | **是** |
 | 拒收 | INSERT refusals + UPDATE records | **是** |
 | 超时回收 | 1 条 UPDATE | 单语句 |
 | 取消 match | 1 条 UPDATE matches | 单语句 |

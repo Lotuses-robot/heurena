@@ -183,7 +183,7 @@ def top_up_system(cur, *, submission: dict, pack, now: str) -> list[int]:
     """The same, for the system-test batch."""
     if pack.system_test is None:
         return []
-    system_seeds, _timeout = pack.system_test
+    system_seeds = pack.system_test
     return create_records(
         cur,
         submission=submission,

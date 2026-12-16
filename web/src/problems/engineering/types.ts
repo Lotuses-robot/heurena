@@ -12,8 +12,20 @@
 
 import type { ProblemStatus } from '../shared/types.js';
 
-/** 一份提交的状态。`compile_failed` 的那份不进榜、不参与系统测试（X16/X25）。 */
-export type EngineeringSubmissionStatus = 'evaluating' | 'done' | 'compile_failed';
+/** 一份提交的状态。`compile_failed` 与 `evaluation_failed` 都不进榜、不参与系统测试（X16/X25）。 */
+export type EngineeringSubmissionStatus =
+    | 'evaluating'
+    | 'done'
+    | 'compile_failed'
+    | 'evaluation_failed';
+
+export function statusLabel(status: EngineeringSubmissionStatus): string {
+    return status === 'evaluation_failed' ? '评测失败' : status;
+}
+
+export function verdictLabel(verdict: EngineeringCase['verdict']): string {
+    return verdict === 'evaluation_failed' ? '评测失败' : verdict;
+}
 
 /**
  * 系统测试（赛后重测）的状态。只有「当前提交」（榜单用的那一份）上非 null。
@@ -59,11 +71,12 @@ export type EngineeringSubmissionList = {
  *
  * `index` 是唯一可信的顺序：**评测中是不完整、无序的**（`docs/api.md` §6），
  * 客户端按 `index` 排序后再显示。
- * `verdict`：`ok` 跑出了结果；`failed` 跑了但没产出可用的结果，分数恒为 0。
+ * `verdict`：`ok` 跑出了结果；`failed` 跑了但没产出可用的结果，分数恒为 0；
+ * `evaluation_failed` 是平台或题包故障，分数恒为 0 且不计为选手失败。
  */
 export type EngineeringCase = {
     index: number;
-    verdict: 'ok' | 'failed';
+    verdict: 'ok' | 'failed' | 'evaluation_failed';
     score: number;
 };
 
@@ -156,7 +169,6 @@ export type EngineeringFinalLadder =
  * `absent` 时只有 `status`；其余三态带进度。`submissions.running` 在服务端
  * 是 `running + pending` 的和（`engineering/api.py` 的 `system_test_status`），
  * 也就是「还没出结果、正在处理」的提交数。
- * `deadlineAt` 是强制收卷的时刻（X46），在此之前没回来的例算「缺」不算 0。
  */
 export type SystemTestProgress =
     | { status: 'absent' }
@@ -166,7 +178,6 @@ export type SystemTestProgress =
         cases: number;
         submissions: { total: number; done: number; running: number };
         startedAt: string | null;
-        deadlineAt: string | null;
         finishedAt: string | null;
     };
 

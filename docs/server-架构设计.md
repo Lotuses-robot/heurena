@@ -333,26 +333,35 @@ RETURNING *;
 ### 4.4 派发包怎么组装
 
 ```python
-files = {**core.packs.read_problem_files(problem), **json.loads(record.files)}
+players = resolve_files(cur, record.files)     # 题型注入的解析器（或字面量）
+evaluation_wall_ms = packs.evaluation_wall_ms(pack)   # 题包 limits.evaluationMs
+judge_wall_ms = evaluation_wall_ms - TAIL_MS          # 总期限 − 5s 收尾余量
 
 pack = {
     "evaluationId": str(record.id),
     "key": record.key,
-    "files": {**files, "heurena.json": json.dumps({"seed": record.seed})},
-    "entry": problem.judge_path,
-    "killLimits": {
-        "wallMs": 2 * problem.estimated_duration_ms,   # E9
-        "memMb":  problem.total_memory_mb,             # E11a
+    "judge": {
+        "entry": pack.judge_path,
+        "files": {**pack.judge_files(),
+                  "heurena.json": json.dumps({
+                      "seed": record.seed,
+                      "budget": {"judgeWallMs": judge_wall_ms}})},
     },
+    "players": players,                 # 由解析器从 record.files 得到
+    "models": models,                   # 模型清单 [{hash, bytes}]
+    "limits": {name: pack.limits[name] for name in packs.LIMIT_NAMES},
+    "judgeMemMb": pack.judge_mem_mb,
+    "evaluationWallMs": evaluation_wall_ms,
+    "judgeWallMs": judge_wall_ms,
     "maxPlayers": record.players,
 }
 ```
 
-**`/work` 不读 `submissions` 表**——选手代码已经在 `record.files` 里。
+**`/work` 不读 `submissions` 表**——选手代码的引用在 `record.files` 里，解析器按题型把它变成 `players`。`judge.files` 只含题包入口、`resources` 和 `heurena.json`，`judgeWallMs` 也写进 `heurena.json` 供 judge 自设 deadline（时限契约见 `api.md` §9 与 `server-数据模型.md` §4.8）。
 
 **`maxPlayers` 也从 `records` 读**，不从题型取。建 record 时由题型填（`versus` 填 2），之后 dispatch 只存和读。
 
-这和 `files` 是同一个模式：**建局那一刻题型决定的东西，写进 record；派发时 dispatch 只读自己的表。** 所以 `dispatch/` 对 `versus/` 零依赖，连一行 import 都不需要。
+这和 `players` 是同一个模式：**建局那一刻题型决定的东西，写进 record；派发时 dispatch 只读自己的表。** 所以 `dispatch/` 对 `versus/` 零依赖，连一行 import 都不需要。
 
 ### 4.5 `Date` 头
 
@@ -420,7 +429,7 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 | 常量 | 默认 | 出处 |
 |---|---|---|
 | `MAX_RUNNING_PER_PROBLEM` | 1 | 已定：可配。按题，不是全局 |
-| `KEY_GRACE_SECONDS` | 30 | S55 |
+| `DELIVERY_WALL_MS` / `UPLOAD_WALL_MS` / `TAIL_MS` | 120000 / 60000 / 5000 | `dispatch/api.py`：key 期限与 judge 收尾余量 |
 | `REFUSAL_COOLDOWN_SECONDS` | 5 | 对接报告 §2.6 |
 | `TICK_SECONDS` | 1 | 本文 |
 | `LONG_POLL_HOLD_SECONDS` | 30 | 协议 §3.1 |
@@ -439,7 +448,7 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 | `ELO_K` | 32 | `versus/rules/elo.py` | L6 |
 | `MATCHMAKING_SIGMA` | 200 | `versus/rules/matchmaking.py` | L9 |
 
-**`killLimits` 由题目算出来**，不是常量（见 §4.4）。
+**评测总期限由题包声明**：`limits.evaluationMs` 必填、无默认值，两题型共用；`judgeWallMs = evaluationWallMs − TAIL_MS`。字段定义与常量见 `api.md` §9。
 
 ---
 

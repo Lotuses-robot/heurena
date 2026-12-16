@@ -56,14 +56,17 @@ def on_result(cur, *, record_id: int, now: str, gate: int) -> None:
         _abandon(cur, submission=submission)
         return
 
-    # 2. A failed evaluation wrote no case row. Record the zero, so the
-    #    counters this function reads below include it. `settle.apply` already
+    # 2. A failed evaluation wrote no case row. Record it as evaluation_failed
+    #    so the submission or batch accounts for it. `settle.apply` already
     #    wrote a row for the paths it handled, and asking first is what stops
-    #    this from overwriting a real score on those.
+    #    this from overwriting a real result on those.
     if not store.has_case_result(
             cur, submission_id, phase=phase, case_index=case_index):
         settle.record_failure(cur, record_id=record_id)
         submission = store.submission(cur, submission_id) or submission
+
+    if phase == store.PHASE_CONTEST and submission["status"] == "evaluation_failed":
+        return
 
     if phase == store.PHASE_SYSTEM:
         _advance_system(cur, submission=submission, now=now)
@@ -132,7 +135,8 @@ def _finish_contest(cur, *, submission: dict, now: str) -> None:
         return
     if state["phase"] != "ending":
         return
-    if not store.is_latest_non_ce(cur, submission["id"]):
+    if not store.is_latest_non_ce(
+            cur, submission["id"], ends_at=pack.ends_at):
         # Superseded by a later submission. The system test runs the *last*
         # non-CE program, and that later row has its own batch (or will get
         # one when its contest run finishes).
@@ -151,9 +155,7 @@ def _give_system_batch(cur, *, submission: dict, pack, now: str) -> None:
     refreshed = store.submission(cur, submission["id"])
     if refreshed is None or refreshed["st_status"] is None:
         return
-    if not pack.system_test:
-        return
-    system_seeds, _timeout = pack.system_test
+    system_seeds = pack.system_test
     judge.create_records(
         cur,
         submission=refreshed,
@@ -222,13 +224,22 @@ def _advance_system(cur, *, submission: dict, now: str) -> None:
         store.finish_system_test(cur, submission["id"])
         return
 
+    if submission["status"] == "evaluation_failed":
+        return
     judge.top_up_system(cur, submission=submission, pack=pack, now=now)
 
-    system_seeds, _timeout = pack.system_test
+    system_seeds = pack.system_test
     if store.job_count(cur, submission["id"], phase=store.PHASE_SYSTEM) < len(
             system_seeds):
         return
     if store.inflight(cur, submission["id"], phase=store.PHASE_SYSTEM) != 0:
+        return
+    if store.has_evaluation_failed(
+            cur, submission["id"], phase=store.PHASE_SYSTEM):
+        return
+    if store.case_result_count(
+            cur, submission["id"], phase=store.PHASE_SYSTEM,
+            verdicts=("ok", "failed")) != len(system_seeds):
         return
 
     total = store.total_score(cur, submission["id"], phase=store.PHASE_SYSTEM)

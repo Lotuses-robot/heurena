@@ -42,7 +42,7 @@ META = {
     "startsAt": "2026-01-01T00:00:00Z",
     "endsAt": "2027-01-01T00:00:00Z",
     "limits": {"cpuMs": 10000, "wallMs": 60000,
-               "playerMemMb": 512, "procLimit": 8},
+               "playerMemMb": 512, "procLimit": 8, "evaluationMs": 155000},
     "judgeMemMb": 96,
     "resources": [],
 }
@@ -119,7 +119,6 @@ class ReadyCase(unittest.TestCase):
                            players=2, now=now)
             dispatch = dispatch_api.work(
                 cur, token=TOKEN, now=now,
-                grace_seconds=self.cfg.key_grace_seconds,
                 resolve_files=versus_api.resolve_files)
         self.assertIsNotNone(dispatch)
         return dispatch
@@ -139,11 +138,13 @@ class ReadyCase(unittest.TestCase):
         return (clock.parse(row.deadline_at)
                 - clock.parse(row.dispatched_at)).total_seconds()
 
-    def evaluation_seconds(self):
+    def key_window_seconds(self):
         with open(os.path.join(self.problems, "gomoku", "meta.json"),
                   encoding="utf-8") as f:
-            limits = json.load(f)["limits"]
-        return -(-packs.evaluation_wall_ms(limits) // 1000)
+            meta = json.load(f)
+        evaluation_ms = meta["limits"]["evaluationMs"]
+        return -(-(dispatch_api.DELIVERY_WALL_MS + evaluation_ms
+                   + dispatch_api.UPLOAD_WALL_MS) // 1000)
 
 
 class TestReadyRoute(ReadyCase):
@@ -158,15 +159,12 @@ class TestReadyRoute(ReadyCase):
                          moment)
         self.assertGreaterEqual(clock.parse(moment), clock.parse(NOW))
 
-    def test_the_window_after_ready_is_the_evaluations_own(self):
+    def test_the_window_after_ready_is_delivery_plus_evaluation_plus_upload(self):
         dispatch = self.claim(model=b"W" * (5 * 1024 * 40))
         record_id = int(dispatch.payload["evaluationId"])
-        before = self.span(record_id)
-        self.assertEqual(before, 40 + self.cfg.prefetch_margin_seconds
-                         + self.cfg.key_grace_seconds)
+        self.assertEqual(self.span(record_id), self.key_window_seconds())
         self.assertEqual(self.ready(dispatch.payload["key"]).status_code, 200)
-        self.assertEqual(self.span(record_id),
-                         self.evaluation_seconds() + self.cfg.key_grace_seconds)
+        self.assertEqual(self.span(record_id), self.key_window_seconds())
 
     def test_the_record_stays_dispatched_and_keeps_its_key(self):
         dispatch = self.claim(model=b"WEIGHTS")
@@ -193,8 +191,7 @@ class TestReadyRoute(ReadyCase):
         second = self.ready(dispatch.payload["key"]).json()["startedAt"]
         self.assertGreaterEqual(clock.parse(second), clock.parse(first))
         self.assertEqual(self.row(record_id).dispatched_at, second)
-        self.assertEqual(self.span(record_id),
-                         self.evaluation_seconds() + self.cfg.key_grace_seconds)
+        self.assertEqual(self.span(record_id), self.key_window_seconds())
 
     def test_an_unknown_key_is_409(self):
         self.claim(model=b"WEIGHTS")
@@ -248,8 +245,7 @@ class TestReadyRoute(ReadyCase):
         dispatch = self.claim()
         record_id = int(dispatch.payload["evaluationId"])
         self.assertEqual(dispatch.payload["models"], [])
-        self.assertEqual(self.span(record_id),
-                         self.evaluation_seconds() + self.cfg.key_grace_seconds)
+        self.assertEqual(self.span(record_id), self.key_window_seconds())
 
 
 class TestServerRestart(unittest.TestCase):
@@ -305,7 +301,6 @@ class TestServerRestart(unittest.TestCase):
                            players=2, now=NOW)
             self.dispatch = dispatch_api.work(
                 cur, token=TOKEN, now=NOW,
-                grace_seconds=self.cfg.key_grace_seconds,
                 resolve_files=versus_api.resolve_files)
         conn.close()
         self.addCleanup(self._tmp.cleanup)
@@ -356,7 +351,6 @@ class TestServerRestart(unittest.TestCase):
         with db.transaction(conn) as cur:
             again = dispatch_api.work(
                 cur, token=TOKEN, now=later(10),
-                grace_seconds=self.cfg.key_grace_seconds,
                 resolve_files=versus_api.resolve_files)
         self.assertIsNotNone(again)
         self.assertEqual(int(again.payload["evaluationId"]), self.record_id())

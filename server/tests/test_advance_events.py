@@ -405,3 +405,42 @@ class TestTickIsolation(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestNoVerdictThroughEventPath(Base):
+    """D15/T15: non-refusal ok:false kinds produce a no-verdict game in versus
+    and still advance the match through the event path."""
+
+    TOKEN = "f" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.cur.execute(
+            "INSERT INTO sandboxes (token_hash,label,created_at) VALUES (?,?,?)",
+            (accounts.hash_token(self.TOKEN), "t", NOW))
+        dispatch_api.configure(handlers={}, problems_dir=".",
+                               advancers={"versus": advance.on_result})
+
+    def dispatch(self, record_id):
+        claimed = records.claim(
+            self.cur, token=self.TOKEN, now=NOW, deadline=iso(60))
+        self.assertEqual(claimed.id, record_id)
+        return claimed.key
+
+    def test_wall_killed_leaves_no_verdict_and_advances(self):
+        alice, bob, match_id, record_id = self.running_match_with_one_game()
+        key = self.dispatch(record_id)
+        status = dispatch_api.result(
+            self.cur, token=self.TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "wall_killed", "detail": "expired"}})
+        self.assertEqual(status, "ok")
+        row = self.cur.execute(
+            "SELECT outcome, verdict FROM versus_records WHERE record_id=?",
+            (record_id,)).fetchone()
+        self.assertEqual(row, (None, None))
+        self.assertEqual(len(self.records_of(match_id)), 2)
+        for uid in (alice, bob):
+            value = self.cur.execute(
+                "SELECT value FROM ratings WHERE user_id=? AND problem_id='gomoku'",
+                (uid,)).fetchone()[0]
+            self.assertEqual(value, 1500)
