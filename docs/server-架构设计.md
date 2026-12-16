@@ -334,8 +334,9 @@ RETURNING *;
 
 ```python
 players = resolve_files(cur, record.files)     # 题型注入的解析器（或字面量）
-evaluation_wall_ms = packs.evaluation_wall_ms(pack)   # 题包 limits.evaluationMs
-judge_wall_ms = evaluation_wall_ms - TAIL_MS          # 总期限 − 5s 收尾余量
+evaluation_ms = packs.evaluation_wall_ms(pack)         # 题包 limits.evaluationMs
+judge_wall_ms = evaluation_ms                         # judge 拿声明值原值
+evaluation_wall_ms = hard_wall_ms(evaluation_ms)      # 沙箱硬钟 = 声明值 + 外加余量
 
 pack = {
     "evaluationId": str(record.id),
@@ -429,7 +430,7 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 | 常量 | 默认 | 出处 |
 |---|---|---|
 | `MAX_RUNNING_PER_PROBLEM` | 1 | 已定：可配。按题，不是全局 |
-| `DELIVERY_WALL_MS` / `UPLOAD_WALL_MS` / `TAIL_MS` | 120000 / 60000 / 5000 | `dispatch/api.py`：key 期限与 judge 收尾余量 |
+| `DELIVERY_WALL_MS` / `UPLOAD_WALL_MS` / `TAIL_RATIO` / `TAIL_MIN_MS` | 120000 / 60000 / 0.05 / 2000 | `dispatch/api.py`：key 期限与外加的 judge 收尾余量（`hard_wall_ms`） |
 | `REFUSAL_COOLDOWN_SECONDS` | 5 | 对接报告 §2.6 |
 | `TICK_SECONDS` | 1 | 本文 |
 | `LONG_POLL_HOLD_SECONDS` | 30 | 协议 §3.1 |
@@ -448,7 +449,7 @@ Sandbox 用它校准评测墙钟的起点（S80）。差了这几十微秒，最
 | `ELO_K` | 32 | `versus/rules/elo.py` | L6 |
 | `MATCHMAKING_SIGMA` | 200 | `versus/rules/matchmaking.py` | L9 |
 
-**评测总期限由题包声明**：`limits.evaluationMs` 必填、无默认值，两题型共用；`judgeWallMs = evaluationWallMs − TAIL_MS`。字段定义与常量见 `api.md` §9。
+**评测总期限由题包声明**：`limits.evaluationMs` 必填、无默认值，两题型共用；`judgeWallMs` 即该声明值，沙箱硬钟 `evaluationWallMs = evaluationMs + max(TAIL_MIN_MS, ceil(evaluationMs × TAIL_RATIO))`。字段定义与常量见 `api.md` §9。
 
 ---
 

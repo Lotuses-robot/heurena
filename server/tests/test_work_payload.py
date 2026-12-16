@@ -204,7 +204,7 @@ class TestJudgeBlock(WorkCase):
         files = self.payload()["judge"]["files"]
         self.assertIn("heurena.json", files)
         self.assertEqual(json.loads(files["heurena.json"]), {
-            "seed": "s3ed", "budget": {"judgeWallMs": 150000}})
+            "seed": "s3ed", "budget": {"judgeWallMs": 155000}})
 
 
 class TestPlayersBlock(WorkCase):
@@ -351,19 +351,28 @@ class TestLimits(WorkCase):
         self.start_game()
         self.assertEqual(self.payload()["judgeMemMb"], 64)
 
-    def test_the_evaluation_clock_is_the_declared_evaluation_ms(self):
+    def test_the_evaluation_clock_is_the_declared_value_plus_the_tail(self):
         self.start_game()
         payload = self.payload()
+        evaluation_ms = META["limits"]["evaluationMs"]
         self.assertEqual(
             payload["evaluationWallMs"],
-            META["limits"]["evaluationMs"])
+            evaluation_ms + max(2000, -(-evaluation_ms * 5 // 100)))
 
-    def test_the_judge_clock_is_the_total_minus_the_tail_margin(self):
+    def test_the_judge_clock_is_the_declared_evaluation_ms(self):
         self.start_game()
         payload = self.payload()
         self.assertEqual(
-            payload["judgeWallMs"],
-            payload["evaluationWallMs"] - dispatch_api.TAIL_MS)
+            payload["judgeWallMs"], META["limits"]["evaluationMs"])
+
+    def test_the_tail_is_proportional_above_the_floor(self):
+        self.assertEqual(dispatch_api.hard_wall_ms(100_000), 105_000)
+        self.assertEqual(dispatch_api.hard_wall_ms(162_750), 170_888)
+
+    def test_the_tail_never_falls_below_the_floor(self):
+        self.assertEqual(dispatch_api.hard_wall_ms(10_000), 12_000)
+        self.assertEqual(dispatch_api.hard_wall_ms(40_000), 42_000)
+        self.assertEqual(dispatch_api.hard_wall_ms(1), 2_001)
 
     def test_the_record_deadline_covers_delivery_evaluation_and_upload(self):
         self.start_game()

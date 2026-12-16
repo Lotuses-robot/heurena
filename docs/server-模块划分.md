@@ -186,14 +186,14 @@ GET /api/sandbox/work                          dispatch/api.py
   ├── r = records.claim(cur, token)（初值期限 = 下放 120s + 上传 60s）
   ├── 没抢到 → 204（挂满 30 秒）
   └── 抢到   → 读题包：
-                 evaluationWallMs = 题包 limits.evaluationMs（必填）
-                 judgeWallMs = evaluationWallMs − 5s 收尾余量
+                 evaluationWallMs = 题包 limits.evaluationMs + 外加收尾余量（5%，下限 2s）
+                 judgeWallMs = 题包 limits.evaluationMs（声明值原值）
                  judge.files = 题包入口 + resources + heurena.json
                  players = resolver(record.files)（或字面量）
                  models = 模型清单（hash + bytes）
                  limits = 题包四个玩家限额
                  judgeMemMb / maxPlayers = record.players
-                 records.deadline_at = 下放 120s + evaluationMs + 上传 60s
+                 records.deadline_at = 下放 120s + evaluationWallMs + 上传 60s
                  Date 头 = record.dispatched_at
 ```
 

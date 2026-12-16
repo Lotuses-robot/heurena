@@ -1635,7 +1635,7 @@ holding.
     "files": {
       "judge.py": "…",
       "renju.py": "…",
-      "heurena.json": "{\"seed\": \"9f3c8a1b2d4e5f60718293a4b5c6d7e8\", \"budget\": {\"judgeWallMs\": 155000}}"
+      "heurena.json": "{\"seed\": \"9f3c8a1b2d4e5f60718293a4b5c6d7e8\", \"budget\": {\"judgeWallMs\": 160000}}"
     }
   },
   "players": {
@@ -1645,8 +1645,8 @@ holding.
   "models": [],
   "limits": {"cpuMs": 10000, "wallMs": 60000, "playerMemMb": 512, "procLimit": 8},
   "judgeMemMb": 64,
-  "evaluationWallMs": 160000,
-  "judgeWallMs": 155000,
+  "evaluationWallMs": 168000,
+  "judgeWallMs": 160000,
   "maxPlayers": 2
 }
 ```
@@ -1664,8 +1664,8 @@ For the full per-field semantics see the sandbox contract
 | `models` | `[{hash, bytes}]` to prefetch; empty when there is no model. |
 | `limits` | The pack's four player limits, verbatim: `cpuMs`, `wallMs`, `playerMemMb`, `procLimit`. |
 | `judgeMemMb` | The judge's memory ceiling. |
-| `evaluationWallMs` | The evaluation's total wall clock — the pack's required `limits.evaluationMs` (both kinds; no default). |
-| `judgeWallMs` | `evaluationWallMs − 5000` (the judge's finishing margin). The judge reads it from `heurena.json` and sets its own deadline there. |
+| `evaluationWallMs` | The sandbox's hard wall clock for the evaluation — the pack's required `limits.evaluationMs` plus the platform's finishing tail (`max(2000, ceil(evaluationMs × 0.05))`). |
+| `judgeWallMs` | The judge's wall clock — the pack's declared `limits.evaluationMs` itself (both kinds; no default). The judge reads it from `heurena.json` and sets its own deadline there. |
 | `maxPlayers` | How many players may be alive at once (1 for engineering, 2 for versus). |
 
 **The `Date` header on a 200 is the dispatch moment**, not the moment the
@@ -1865,16 +1865,16 @@ no command-line flag for most of them.
 |---|---|---|
 | `DELIVERY_WALL_MS` | 120000 | Delivery segment included in every dispatch key's lifetime: covers fetching the task and any model prefetch before `/ready`. |
 | `UPLOAD_WALL_MS` | 60000 | Upload segment included in the key lifetime: covers the `/result` retry backoff and connection/read margin. |
-| `TAIL_MS` | 5000 | Judge finishing margin: `judgeWallMs = evaluationWallMs − TAIL_MS`. |
+| `TAIL_RATIO` / `TAIL_MIN_MS` | 0.05 / 2000 | The finishing tail added **outside** the declared `evaluationMs`: `evaluationWallMs = evaluationMs + max(TAIL_MIN_MS, ceil(evaluationMs × TAIL_RATIO))`. |
 
-A dispatch key lives `DELIVERY_WALL_MS + evaluationMs + UPLOAD_WALL_MS`.
+A dispatch key lives `DELIVERY_WALL_MS + evaluationWallMs + UPLOAD_WALL_MS`.
 
 ### Derived from the problem pack
 
 | Value | Formula | Where |
 |---|---|---|
-| `evaluationWallMs` | `limits.evaluationMs` from `meta.json` (required; no default; both kinds) | `/work`, `/ready` |
-| `judgeWallMs` | `evaluationWallMs − TAIL_MS`; also written into `heurena.json` as `budget.judgeWallMs` | `/work` |
+| `evaluationWallMs` | `limits.evaluationMs + max(TAIL_MIN_MS, ceil(evaluationMs × TAIL_RATIO))` | `/work`, `/ready` |
+| `judgeWallMs` | `limits.evaluationMs` (the declared value, unmodified); also written into `heurena.json` as `budget.judgeWallMs` | `/work` |
 | `limits` | `meta.json:limits`'s four player fields, unmodified | `/work` |
 | `judgeMemMb` | `meta.json:judgeMemMb`, default 64 | `/work` |
 | `maxPlayers` | Written by the problem type when it creates the record | `/work` |

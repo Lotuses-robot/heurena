@@ -69,8 +69,8 @@ def build_from_server() -> dict:
             },
             "limits": {name: pack.limits[name] for name in packs.LIMIT_NAMES},
             "judgeMemMb": pack.judge_mem_mb,
-            "evaluationWallMs": evaluation_wall_ms,
-            "judgeWallMs": evaluation_wall_ms - dispatch_api.TAIL_MS,
+            "evaluationWallMs": dispatch_api.hard_wall_ms(evaluation_wall_ms),
+            "judgeWallMs": evaluation_wall_ms,
             "maxPlayers": 2,
         }
 

@@ -362,7 +362,7 @@ CREATE TABLE records (
   key            TEXT,                       -- 当前这次派发的 key
   sandbox_token  TEXT,                       -- 最后派给哪台
   dispatched_at  TEXT,
-  deadline_at    TEXT,                       -- key 期限 = 派发时刻 + 下放 120s + evaluationMs + 上传 60s
+  deadline_at    TEXT,                       -- key 期限 = 派发时刻 + 下放 120s + 沙箱硬钟（evaluationMs + 5%）+ 上传 60s
   dispatches     INTEGER NOT NULL DEFAULT 0, -- 发出过几次
 
   created_at     TEXT    NOT NULL,
@@ -734,7 +734,7 @@ UPDATE records
    SET state        = 'dispatched',
        key          = :new_key,
        dispatched_at = :now,
-       deadline_at   = :now + 120s + evaluationMs + 60s,
+       deadline_at   = :now + 120s + 硬钟(evaluationMs + 5%, 下限 2s) + 60s,
        sandbox_token = :token,
        dispatches    = dispatches + 1
  WHERE id = (
@@ -760,7 +760,7 @@ RETURNING *;
 | 一条语句 | 两个并发的取任务请求只有一个能改到那行 |
 | `RETURNING *` | 拿到 `key` 和整行的字段来构建派发包 |
 
-**`deadline_at` 是这次派发的 key 期限**：派发时刻 + 下放 120 秒 + 题包声明的评测总期限 `evaluationMs` + 上传 60 秒。下放与上传是平台常量（`dispatch/api.py` 的 `DELIVERY_WALL_MS` / `UPLOAD_WALL_MS`）；`evaluationMs` 是题包 `limits` 里的必填字段，两题型共用、没有默认值。有模型的派发在 `/ready` 时把 `dispatched_at` 与 `deadline_at` 重锚到就绪时刻。
+**`deadline_at` 是这次派发的 key 期限**：派发时刻 + 下放 120 秒 + 沙箱硬钟（`evaluationMs` 外加 5% 余量，下限 2 秒）+ 上传 60 秒。下放与上传是平台常量（`dispatch/api.py` 的 `DELIVERY_WALL_MS` / `UPLOAD_WALL_MS`）；`evaluationMs` 是题包 `limits` 里的必填字段，两题型共用、没有默认值。有模型的派发在 `/ready` 时把 `dispatched_at` 与 `deadline_at` 重锚到就绪时刻。
 
 **`deadline_at` 过期后 `reclaim_expired` 把记录改回 `created`、清掉 key**（见 §4.8）。这是「判断机器没回话」的路径，不算评测失败、不产生 verdict：结果迟到会拿到 409，记录被重派。
 
@@ -779,7 +779,7 @@ RETURNING *;
     "files": {
       "judge.py": "<题目目录的 judge 文件>",
       "<resources 声明的文件>": "...",
-      "heurena.json": "{\"seed\": \"...\", \"budget\": {\"judgeWallMs\": 155000}}"
+      "heurena.json": "{\"seed\": \"...\", \"budget\": {\"judgeWallMs\": 160000}}"
     }
   },
   "players": {
@@ -789,8 +789,8 @@ RETURNING *;
   "models": [],                       // [{hash, bytes}]，无模型为空数组
   "limits": {"cpuMs": 10000, "wallMs": 60000, "playerMemMb": 512, "procLimit": 8, "evaluationMs": 160000},
   "judgeMemMb": 64,
-  "evaluationWallMs": 160000,         // 题包 limits.evaluationMs
-  "judgeWallMs": 155000,              // 总期限 − 5 秒收尾余量
+  "evaluationWallMs": 168000,         // limits.evaluationMs + 5% 外加收尾余量
+  "judgeWallMs": 160000,              // 题包 limits.evaluationMs 原值
   "maxPlayers": "<records.players 的值>"
 }
 ```
@@ -803,11 +803,11 @@ RETURNING *;
 
 ```json
 { "seed": "9f3c8a1b2d4e5f60718293a4b5c6d7e8",
-  "budget": { "judgeWallMs": 155000 } }
+  "budget": { "judgeWallMs": 160000 } }
 ```
 
 - `seed`：建局时生成（工程题取题包固定种子），存在 `records.seed`；**重派时发同一个**——同一局跑几遍，游戏内的随机决定不变
-- `budget.judgeWallMs`：判题程序自己的期限 = `evaluationMs − 5 秒`，judge 读它自设 deadline，在收尾余量内完成归责并调用 `finish`
+- `budget.judgeWallMs`：判题程序自己的期限 = 题包声明的 `evaluationMs` 原值，judge 读它自设 deadline；沙箱硬钟在 `evaluationMs` 之外另加收尾余量（`max(2000, ceil(evaluationMs × 0.05))`），judge 在余量内完成归责并调用 `finish`
 - Judge 读它、用 `random.Random(seed)` 决定谁先手（或任何它想随机化的事）
 - 题目目录里不允许有同名文件（保留文件名，和 `player_a.py` / `player_b.py` 一样）
 

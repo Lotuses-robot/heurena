@@ -143,7 +143,8 @@ class ReadyCase(unittest.TestCase):
                   encoding="utf-8") as f:
             meta = json.load(f)
         evaluation_ms = meta["limits"]["evaluationMs"]
-        return -(-(dispatch_api.DELIVERY_WALL_MS + evaluation_ms
+        return -(-(dispatch_api.DELIVERY_WALL_MS
+                   + dispatch_api.hard_wall_ms(evaluation_ms)
                    + dispatch_api.UPLOAD_WALL_MS) // 1000)
 
 

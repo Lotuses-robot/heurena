@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -71,14 +72,22 @@ _models_dir = "/srv/heurena/models"
 _gate = 1
 
 
-#: Platform time constants for a dispatch's key lifetime and the judge margin.
-#: `DELIVERY_WALL_MS` covers the sandbox's fetch of the task (and any model
-#: download before `/ready`); `UPLOAD_WALL_MS` covers the return trip
-#: including `/result` retry backoff; `TAIL_MS` is the judge's finishing
-#: margin inside the evaluation's total wall clock.
+#: Platform time constants for a dispatch's key lifetime and the finishing
+#: tail. `DELIVERY_WALL_MS` covers the sandbox's fetch of the task (and any
+#: model download before `/ready`); `UPLOAD_WALL_MS` covers the return trip
+#: including `/result` retry backoff. The judge gets the full declared
+#: `evaluationMs`; the sandbox's hard clock adds the tail *outside* it, by
+#: `TAIL_RATIO` of the declared value with a `TAIL_MIN_MS` floor.
 DELIVERY_WALL_MS = 120_000
 UPLOAD_WALL_MS = 60_000
-TAIL_MS = 5_000
+TAIL_RATIO = 0.05
+TAIL_MIN_MS = 2_000
+
+
+def hard_wall_ms(evaluation_ms: int) -> int:
+    """The sandbox's hard wall clock: the declared evaluation plus the tail."""
+    return evaluation_ms + max(TAIL_MIN_MS,
+                               math.ceil(evaluation_ms * TAIL_RATIO))
 
 
 def configure(*, handlers: dict, problems_dir: str,
@@ -213,8 +222,8 @@ def work(cur, *, token: str, now: str,
         # judge-less pack.
         raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
 
-    evaluation_wall_ms = packs.evaluation_wall_ms(pack)
-    judge_wall_ms = evaluation_wall_ms - TAIL_MS
+    evaluation_wall_ms = hard_wall_ms(packs.evaluation_wall_ms(pack))
+    judge_wall_ms = packs.evaluation_wall_ms(pack)
 
     # `claimed.files` may hold references rather than code (L63). The
     # resolver is injected by the composition point: dispatch must not import
@@ -452,7 +461,7 @@ def ready(cur, *, token: str, body: dict, now: str) -> str:
     except packs.LoadError as exc:
         raise ApiError(500, "internal_error", f"problem unreadable: {exc}") from exc
 
-    deadline = _key_deadline(now, packs.evaluation_wall_ms(pack))
+    deadline = _key_deadline(now, hard_wall_ms(packs.evaluation_wall_ms(pack)))
     records.reanchor(cur, key=key, now=now, deadline=deadline)
     return now
 
@@ -620,10 +629,10 @@ def _deadline(now: str, wall_seconds: int) -> str:
     return clock.plus(now, seconds=wall_seconds)
 
 
-def _key_deadline(now: str, evaluation_ms: int) -> str:
-    """The dispatch key expiry: delivery + evaluation total + upload."""
+def _key_deadline(now: str, hard_wall_ms: int) -> str:
+    """The dispatch key expiry: delivery + sandbox hard clock + upload."""
     return _deadline(now, _ceil_seconds(
-        DELIVERY_WALL_MS + evaluation_ms + UPLOAD_WALL_MS))
+        DELIVERY_WALL_MS + hard_wall_ms + UPLOAD_WALL_MS))
 
 
 def _ceil_seconds(milliseconds: int) -> int:
