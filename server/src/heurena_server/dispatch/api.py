@@ -574,9 +574,10 @@ def _refused(cur, *, token: str, key: str, body: dict, now: str) -> str:
     kind = (body.get("error") or {}).get("kind", "")
     detail = (body.get("error") or {}).get("detail", "")[:500]
     cur.execute(
-        "INSERT INTO refusals (sandbox_token, record_id, refused_at, detail)"
+        "INSERT INTO refusals (sandbox_token_hash, record_id, refused_at, detail)"
         " VALUES (?,?,?,?)",
-        (token, record_id, now, f"{kind}: {detail}" if kind else detail),
+        (records.token_hash(token), record_id, now,
+         f"{kind}: {detail}" if kind else detail),
     )
     cur.execute(
         "UPDATE records SET state='created', key=NULL"

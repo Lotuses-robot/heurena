@@ -89,7 +89,7 @@ create(cur, problem_id: str, seed: str, files: dict[str, str],
     """建一条 state='created' 的 record。
     files 和 players 原样存进 records，dispatch 之后只读不解释。"""
 
-claim(cur, sandbox_token: str) -> Record | None
+claim(cur, token: str, *_rest) -> Record | None
     """挑一条可派的、这台机器没拒过的，改成 dispatched。一条 UPDATE 完成。"""
 
 finish(cur, key: str, payload: dict) -> FinishResult

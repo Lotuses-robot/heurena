@@ -95,11 +95,21 @@ class TestClaim(DbCase):
         claimed = self.claim()
         self.assertEqual(claimed.id, record_id)
         self.assertEqual(claimed.state, "dispatched")
-        self.assertEqual(claimed.sandbox_token, "A")
+        self.assertEqual(claimed.sandbox_token_hash, rec.token_hash("A"))
         self.assertEqual(claimed.dispatches, 1)
         self.assertIsNotNone(claimed.key)
         self.assertEqual(claimed.dispatched_at, NOW)
         self.assertEqual(claimed.deadline_at, iso(90))
+
+    def test_the_stored_token_is_a_hash_not_plaintext(self):
+        record_id = self.make()
+        self.claim(token="A" * 64)
+        stored = self.conn.execute(
+            "SELECT sandbox_token_hash FROM records WHERE id=?", (record_id,)
+        ).fetchone()[0]
+        self.assertEqual(stored, rec.token_hash("A" * 64))
+        self.assertEqual(len(stored), 64)
+        self.assertNotIn("A" * 64, stored)
 
     def test_each_claim_gets_a_new_key(self):
         self.make(seed="s1")
@@ -123,8 +133,8 @@ class TestClaim(DbCase):
     def test_a_sandbox_that_refused_cannot_claim_it_again(self):
         record_id = self.make()
         self.conn.execute(
-            "INSERT INTO refusals (sandbox_token, record_id, refused_at) VALUES (?,?,?)",
-            ("A", record_id, iso(0)),
+            "INSERT INTO refusals (sandbox_token_hash, record_id, refused_at) VALUES (?,?,?)",
+            (rec.token_hash("A"), record_id, iso(0)),
         )
         self.assertIsNone(
             self.claim(token="A"), "A refused it moments ago and must be passed over"
@@ -133,16 +143,16 @@ class TestClaim(DbCase):
     def test_the_refusal_cools_down(self):
         record_id = self.make()
         self.conn.execute(
-            "INSERT INTO refusals (sandbox_token, record_id, refused_at) VALUES (?,?,?)",
-            ("A", record_id, iso(-60)),
+            "INSERT INTO refusals (sandbox_token_hash, record_id, refused_at) VALUES (?,?,?)",
+            (rec.token_hash("A"), record_id, iso(-60)),
         )
         self.assertEqual(self.claim(token="A").id, record_id)
 
     def test_another_sandbox_can_still_claim_it(self):
         record_id = self.make()
         self.conn.execute(
-            "INSERT INTO refusals (sandbox_token, record_id, refused_at) VALUES (?,?,?)",
-            ("A", record_id, iso(0)),
+            "INSERT INTO refusals (sandbox_token_hash, record_id, refused_at) VALUES (?,?,?)",
+            (rec.token_hash("A"), record_id, iso(0)),
         )
         self.assertEqual(self.claim(token="B").id, record_id)
 

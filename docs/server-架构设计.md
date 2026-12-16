@@ -315,12 +315,12 @@ async def handle_work(request, token):
 ```sql
 UPDATE records
    SET state='dispatched', key=?, dispatched_at=?, deadline_at=?,
-       sandbox_token=?, dispatches=dispatches+1
+       sandbox_token_hash=?, dispatches=dispatches+1
  WHERE id = (
    SELECT r.id FROM records r
     WHERE r.state='created'
       AND NOT EXISTS (SELECT 1 FROM refusals f
-                       WHERE f.record_id=r.id AND f.sandbox_token=?
+                       WHERE f.record_id=r.id AND f.sandbox_token_hash=?
                          AND f.refused_at > ?)
     ORDER BY r.created_at, r.id LIMIT 1)
 RETURNING *;

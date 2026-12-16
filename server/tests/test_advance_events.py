@@ -376,7 +376,7 @@ class TestTickIsolation(Base):
         # An expired dispatch that the reclaim must return to the pool.
         self.cur.execute(
             "INSERT INTO records (problem_id,seed,files,players,state,key,"
-            " sandbox_token,dispatched_at,deadline_at,dispatches,created_at)"
+            " sandbox_token_hash,dispatched_at,deadline_at,dispatches,created_at)"
             " VALUES ('gomoku','s','{}',2,'dispatched','k','t',?,?,1,?)",
             (iso(-600), iso(-300), iso(-700)))
         expired = self.cur.lastrowid

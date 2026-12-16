@@ -539,11 +539,12 @@ class TestEvaluationFailedAndDroppedDeadline(unittest.TestCase):
     """
 
     ENGINEERING_V12 = (Path(__file__).parent / "fixtures" / "engineering_v12.sql")
+    DISPATCH_V13 = (Path(__file__).parent / "fixtures" / "dispatch_v13.sql")
 
     def setUp(self):
         self.conn = open_memory()
         self.conn.executescript(CORE_SCHEMA)
-        self.conn.executescript(DISPATCH_SCHEMA)
+        self.conn.executescript(self.DISPATCH_V13.read_text(encoding="utf-8"))
         self.conn.executescript(VERSUS_SCHEMA)
         self.conn.executescript(self.ENGINEERING_V12.read_text(encoding="utf-8"))
         self.conn.execute("PRAGMA user_version=12")
@@ -575,7 +576,7 @@ class TestEvaluationFailedAndDroppedDeadline(unittest.TestCase):
         self.conn.close()
 
     def test_the_version_reaches_thirteen(self):
-        self.assertEqual(migrations.run(self.conn), 13)
+        self.assertGreaterEqual(migrations.run(self.conn), 13)
 
     def test_existing_rows_survive(self):
         migrations.run(self.conn)
@@ -641,7 +642,8 @@ class TestEvaluationFailedAndDroppedDeadline(unittest.TestCase):
         fresh = open_memory()
         try:
             upgraded.executescript(CORE_SCHEMA)
-            upgraded.executescript(DISPATCH_SCHEMA)
+            upgraded.executescript(
+                self.DISPATCH_V13.read_text(encoding="utf-8"))
             upgraded.executescript(VERSUS_SCHEMA)
             upgraded.executescript(
                 self.ENGINEERING_V12.read_text(encoding="utf-8"))
@@ -654,6 +656,85 @@ class TestEvaluationFailedAndDroppedDeadline(unittest.TestCase):
             for table in ("engineering_submissions",
                           "engineering_case_results",
                           "engineering_problem_state"):
+                with self.subTest(table=table):
+                    self.assertEqual(shape(upgraded)[table], shape(fresh)[table])
+        finally:
+            upgraded.close()
+            fresh.close()
+
+
+class TestSandboxTokenHash(unittest.TestCase):
+    """v14: `records.sandbox_token` / `refusals.sandbox_token` become hash columns.
+
+    A v13 database is built from the frozen v1 schema plus every migration up
+    to 13, then seeded with the plaintext values v13 really wrote. The upgrade
+    must rename both columns, clear runtime state that cannot be hashed in SQL,
+    and leave the upgraded shape identical to a fresh database.
+    """
+
+    DISPATCH_V13 = (Path(__file__).parent / "fixtures" / "dispatch_v13.sql")
+
+    def setUp(self):
+        self.conn = open_memory()
+        self.conn.executescript(CORE_SCHEMA)
+        self.conn.executescript(self.DISPATCH_V13.read_text(encoding="utf-8"))
+        self.conn.execute("PRAGMA user_version=13")
+        self.conn.execute(
+            "INSERT INTO problems (id,title,kind,statement_path,judge_path,"
+            " starts_at,ends_at,total_memory_mb,fingerprint,loaded_at)"
+            " VALUES ('p','P','versus','s.md','j.py',?,?,512,'fp',?)",
+            (NOW, NOW, NOW))
+        self.conn.execute(
+            "INSERT INTO records (id,problem_id,seed,files,players,state,"
+            " sandbox_token,created_at)"
+            " VALUES (1,'p','s','{}',2,'created','plaintext-token',?)", (NOW,))
+        self.conn.execute(
+            "INSERT INTO refusals (sandbox_token,record_id,refused_at,detail)"
+            " VALUES ('plaintext-token',1,?,'x')", (NOW,))
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_the_version_reaches_fourteen(self):
+        self.assertEqual(migrations.run(self.conn), 14)
+
+    def test_columns_are_renamed(self):
+        migrations.run(self.conn)
+        for table in ("records", "refusals"):
+            with self.subTest(table=table):
+                columns = [row[1] for row in
+                           self.conn.execute(f"PRAGMA table_info({table})")]
+                self.assertIn("sandbox_token_hash", columns)
+                self.assertNotIn("sandbox_token", columns)
+
+    def test_existing_runtime_values_are_cleared(self):
+        migrations.run(self.conn)
+        values = self.conn.execute(
+            "SELECT sandbox_token_hash FROM records").fetchall()
+        self.assertEqual(values, [(None,)])
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM refusals").fetchone()[0], 0)
+
+    def test_refusals_primary_key_uses_the_hash_column(self):
+        migrations.run(self.conn)
+        info = list(self.conn.execute("PRAGMA table_info(refusals)"))
+        pk_columns = [row[1] for row in sorted(info, key=lambda r: r[5])
+                      if row[5] > 0]
+        self.assertEqual(pk_columns, ["sandbox_token_hash", "record_id",
+                                      "refused_at"])
+
+    def test_the_upgraded_shape_matches_a_fresh_one(self):
+        upgraded = open_memory()
+        fresh = open_memory()
+        try:
+            upgraded.executescript(CORE_SCHEMA)
+            upgraded.executescript(
+                self.DISPATCH_V13.read_text(encoding="utf-8"))
+            upgraded.execute("PRAGMA user_version=13")
+            migrations.run(upgraded)
+            fresh.executescript(CORE_SCHEMA)
+            fresh.executescript(DISPATCH_SCHEMA)
+            for table in ("records", "refusals"):
                 with self.subTest(table=table):
                     self.assertEqual(shape(upgraded)[table], shape(fresh)[table])
         finally:

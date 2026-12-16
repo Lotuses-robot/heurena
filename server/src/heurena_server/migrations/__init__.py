@@ -50,6 +50,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (11, "011_models.sql"),
     (12, "012_problem_kinds.sql"),
     (13, "013_evaluation_failed.sql"),
+    (14, "014_sandbox_token_hash.sql"),
 )
 
 

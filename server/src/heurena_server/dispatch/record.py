@@ -11,6 +11,7 @@ problem type's data, stored at create time and handed back by `get`/`claim`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from dataclasses import dataclass
@@ -34,7 +35,7 @@ class Record:
     players: int
     state: str
     key: str | None
-    sandbox_token: str | None
+    sandbox_token_hash: str | None
     dispatched_at: str | None
     deadline_at: str | None
     dispatches: int
@@ -52,7 +53,7 @@ class FinishResult:
 
 
 _COLUMNS = (
-    "id, problem_id, seed, files, players, state, key, sandbox_token, "
+    "id, problem_id, seed, files, players, state, key, sandbox_token_hash, "
     "dispatched_at, deadline_at, dispatches, created_at, finished_at"
 )
 
@@ -66,7 +67,7 @@ def _row(row: tuple) -> Record:
         players=row[4],
         state=row[5],
         key=row[6],
-        sandbox_token=row[7],
+        sandbox_token_hash=row[7],
         dispatched_at=row[8],
         deadline_at=row[9],
         dispatches=row[10],
@@ -105,6 +106,11 @@ def get(cur, record_id: int) -> Record:
     return _row(row)
 
 
+def token_hash(token: str) -> str:
+    """What goes in `records.sandbox_token_hash` and `refusals.sandbox_token_hash`."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def claim(cur, *, token: str, now: str, deadline: str) -> Record | None:
     """Hand the oldest dispatchable record to `token`, or None.
 
@@ -116,12 +122,13 @@ def claim(cur, *, token: str, now: str, deadline: str) -> Record | None:
     to be enforced here.
     """
     key = secrets.token_urlsafe(16)
+    digest = token_hash(token)
     cur.execute(
         """
         UPDATE records
            SET state         = 'dispatched',
                key           = ?,
-               sandbox_token = ?,
+               sandbox_token_hash = ?,
                dispatched_at = ?,
                deadline_at   = ?,
                dispatches    = dispatches + 1
@@ -131,13 +138,13 @@ def claim(cur, *, token: str, now: str, deadline: str) -> Record | None:
               AND NOT EXISTS (
                 SELECT 1 FROM refusals f
                  WHERE f.record_id = r.id
-                   AND f.sandbox_token = ?
+                   AND f.sandbox_token_hash = ?
                    AND f.refused_at > ?)
             ORDER BY r.created_at, r.id
             LIMIT 1)
         RETURNING id
         """,
-        (key, token, now, deadline, token, _cooldown_start(now)),
+        (key, digest, now, deadline, digest, _cooldown_start(now)),
     )
     row = cur.fetchone()
     if row is None:

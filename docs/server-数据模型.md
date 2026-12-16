@@ -360,7 +360,7 @@ CREATE TABLE records (
   -- 机器状态（派发、重派、过期）
   state          TEXT    NOT NULL,           -- created / dispatched / finished
   key            TEXT,                       -- 当前这次派发的 key
-  sandbox_token  TEXT,                       -- 最后派给哪台
+  sandbox_token_hash TEXT,                    -- 最后派给哪台的 token 的 SHA-256
   dispatched_at  TEXT,
   deadline_at    TEXT,                       -- key 期限 = 派发时刻 + 下放 120s + 沙箱硬钟（evaluationMs + 5%）+ 上传 60s
   dispatches     INTEGER NOT NULL DEFAULT 0, -- 发出过几次
@@ -485,12 +485,12 @@ Judge 读到种子之后自己决定：`random.Random(seed).random() < 0.5` 决�
 
 **「状态是 finished 的一定有 verdict」这条不变量跨了两张表**，SQLite 的 CHECK 只看本行，所以它由应用层保证，测试断言（§六 I4）。
 
-#### `dispatches` 和 `sandbox_token` 为什么保留
+#### `dispatches` 和 `sandbox_token_hash` 为什么保留
 
 这两个是本模型里唯一无法从别处推导的「计数/状态」：
 
 - `dispatches`：没有派发历史表，它是「发出去过几次」的唯一记录。
-- `sandbox_token`：最后一次派给哪台机器，只有当场写才知道。
+- `sandbox_token_hash`：最后一次派给哪台机器，只有当场写才知道。存的是 token 的 SHA-256（与 `sandboxes.token_hash` 同口径），库泄露不泄明文凭据。
 
 要删掉它们就需要再开一张「派发历史表」，那就是为诊断信息拆表，不值得。
 
@@ -513,11 +513,11 @@ CREATE TABLE sandboxes (
 );
 
 CREATE TABLE refusals (
-  sandbox_token TEXT    NOT NULL,
+  sandbox_token_hash TEXT    NOT NULL,
   record_id     INTEGER NOT NULL REFERENCES records(id),
   refused_at    TEXT    NOT NULL,
   detail        TEXT,                        -- 判题机给的原因
-  PRIMARY KEY (sandbox_token, record_id, refused_at)
+  PRIMARY KEY (sandbox_token_hash, record_id, refused_at)
 );
 
 CREATE TABLE rating_snapshots (
@@ -589,7 +589,7 @@ CREATE INDEX sessions_by_user ON sessions(user_id);
 CREATE INDEX sessions_expiry  ON sessions(expires_at);
 
 -- 拒收冷却查询
--- No extra index: the primary key is already (sandbox_token, record_id,
+-- No extra index: the primary key is already (sandbox_token_hash, record_id,
 -- refused_at), which is exactly the lookup order.
 
 -- 工程题：这台提交的提交，按时间倒序（榜与「最新一份」都问这个）
@@ -735,7 +735,7 @@ UPDATE records
        key          = :new_key,
        dispatched_at = :now,
        deadline_at   = :now + 120s + 硬钟(evaluationMs + 5%, 下限 2s) + 60s,
-       sandbox_token = :token,
+       sandbox_token_hash = :token_hash,
        dispatches    = dispatches + 1
  WHERE id = (
    SELECT r.id FROM records r
@@ -743,7 +743,7 @@ UPDATE records
       AND NOT EXISTS (
         SELECT 1 FROM refusals f
          WHERE f.record_id = r.id
-           AND f.sandbox_token = :token
+           AND f.sandbox_token_hash = :token_hash
            AND f.refused_at > :cool_down_start)
     ORDER BY r.created_at, r.id
     LIMIT 1)
@@ -965,8 +965,8 @@ L26：对手继续，这一局不算数，继续抽，直到打满 10 局**有�
 ### 4.7 拒收
 
 ```sql
-INSERT INTO refusals (sandbox_token, record_id, refused_at, detail)
-VALUES (:token, :record_id, :now, :detail);
+INSERT INTO refusals (sandbox_token_hash, record_id, refused_at, detail)
+VALUES (:token_hash, :record_id, :now, :detail);
 
 UPDATE records
    SET state = 'created', key = NULL
@@ -1258,7 +1258,7 @@ SELECT :problem_id, r.user_id, r.track, r.value,
 | 字段 | 为什么算不出来 |
 |---|---|
 | `records.dispatches` | 没有派发历史表 |
-| `records.sandbox_token` | 最后一次派给谁只有当场知道 |
+| `records.sandbox_token_hash` | 最后一次派给谁只有当场知道 |
 
 ### 为什么不限重派次数
 

@@ -63,6 +63,47 @@ class ResultCase(unittest.TestCase):
 
 
 class TestRefusal(ResultCase):
+    def test_the_refusal_is_stored_as_a_token_hash(self):
+        record_id, key = self.make_claimed()
+        dispatch_api.result(
+            self.cur, token=TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "insufficient_memory", "detail": "x"}},
+        )
+        stored = self.cur.execute(
+            "SELECT sandbox_token_hash FROM refusals WHERE record_id=?",
+            (record_id,)).fetchone()[0]
+        self.assertEqual(stored, accounts.hash_token(TOKEN))
+        self.assertNotEqual(stored, TOKEN)
+
+    def test_no_plaintext_token_exists_in_records_or_refusals(self):
+        record_id, key = self.make_claimed()
+        dispatch_api.result(
+            self.cur, token=TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "insufficient_memory", "detail": "x"}},
+        )
+        self.assertEqual(
+            self.cur.execute(
+                "SELECT COUNT(*) FROM records WHERE sandbox_token_hash=?",
+                (TOKEN,)).fetchone()[0], 0)
+        self.assertEqual(
+            self.cur.execute(
+                "SELECT COUNT(*) FROM refusals WHERE sandbox_token_hash=?",
+                (TOKEN,)).fetchone()[0], 0)
+
+    def test_the_refusing_machine_still_cools_down_after_hashing(self):
+        record_id, key = self.make_claimed()
+        dispatch_api.result(
+            self.cur, token=TOKEN, now=NOW,
+            body={"key": key, "ok": False,
+                  "error": {"kind": "insufficient_memory", "detail": "x"}},
+        )
+        self.assertIsNone(
+            records.claim(self.cur, token=TOKEN, now=NOW,
+                          deadline="2026-11-19T10:01:00Z"),
+            "the cooldown comparison must hash both sides")
+
     def test_insufficient_memory_returns_the_record_to_the_pool(self):
         record_id, key = self.make_claimed()
         status = dispatch_api.result(
